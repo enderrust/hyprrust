@@ -1,2 +1,3 @@
-# hyprrust
-my own bar in rust
+# HyprRust
+
+A lightweight native Wayland bar for Hyprland, written in Rust.
