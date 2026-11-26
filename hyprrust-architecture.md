@@ -253,6 +253,58 @@ Do not implement a plugin manager or marketplace early. Native extensions would 
 
 **Open:** widget logic language/runtime, API contracts, capabilities, validation/preview environment, package format, version compatibility, and security model.
 
+### Lightweight declarative widget model
+
+**Direction:** ordinary widgets should be described declaratively and run through one small native runtime. Optimize for maintainability and low idle resource use rather than inventing a new language or embedding a general-purpose scripting engine.
+
+The initial model should have three distinct parts:
+
+1. **Widget manifest** — stable identity, name, version, description, and declared compatibility.
+2. **Widget definition** — a declarative component tree describing the UI and its layout.
+3. **Runtime bindings and actions** — narrowly defined connections between UI properties, typed state, events, and supported operations.
+
+The main configuration continues to decide whether a widget instance is enabled and where it is placed. A widget definition describes what that widget presents; it must not independently start services or own platform connections.
+
+#### Composition and format
+
+- Represent ordinary widget UI as data, not executable code.
+- Use a deliberately small set of reusable components and composition primitives.
+- Prefer an established, well-maintained serialization/parser library over a custom grammar or parser.
+- Do not force TOML into deeply nested component trees merely because TOML is used for the main configuration. The widget-definition format should be selected by a small prototype that compares readability, parser/dependency cost, validation, and ease of editing.
+- Keep the component tree independent of the eventual file syntax so the format can change without redesigning runtime ownership or widget behavior.
+- Do not require Rust compilation to create, edit, validate, or use an ordinary widget.
+
+#### Bindings, state, and actions
+
+- Bindings expose selected, typed runtime or shared-service state to component properties.
+- Shared services remain the authoritative owners of external data; widgets must not create duplicate collectors, connections, or copies of service state.
+- Widget-local state is limited to presentation and interaction state that does not belong in a shared service.
+- Components emit typed actions. The runtime validates and performs supported operations through declared capabilities.
+- Widget definitions cannot execute arbitrary shell commands, open arbitrary system connections, create unmanaged threads, or install their own polling loops.
+- Event subscriptions and scheduled updates are owned by the runtime and exist only while there is an active consumer. Periodic updates must use the shared scheduler where required.
+- Static widgets should require no background work. A widget that only displays state should not receive a timer merely because it exists.
+
+The initial binding/action vocabulary should remain small and cover real built-in and user-widget requirements. New capabilities should be added deliberately, with ownership, validation, failure behavior, and lifecycle defined before exposure.
+
+#### Custom logic and extension boundary
+
+The initial ordinary-widget path will not embed JavaScript, Lua, or another general-purpose scripting engine, and will not load arbitrary native code. It will also not introduce a custom widget programming language or a Rust macro that forces users to rebuild Hyprrust.
+
+Simple behavior should be expressed through the declarative binding/action contract. More complex user-authored logic remains a later extension question: investigate it only when real widget use cases cannot be expressed cleanly with the initial model, and compare its maintenance, security, startup, memory, and idle costs before choosing a mechanism. Do not imply that the initial declarative model provides unrestricted custom programming.
+
+#### Templates
+
+Blank, Scaffold, and Prebuilt remain three starting points for the same widget format and runtime contract:
+
+- **Blank:** minimum valid manifest and definition.
+- **Scaffold:** annotated examples of components, bindings, local state, and supported actions.
+- **Prebuilt:** a complete working widget assembled from the same supported primitives.
+
+Templates must not introduce separate execution models or privileged behavior. All templates follow the same validate → preview/test → enable workflow.
+
+**Open:** exact serialization format and file layout; initial component inventory; binding and action schema; validation diagnostics; preview implementation; and whether a later advanced-logic extension is justified.
+
+
 ## 11. Configuration architecture
 
 ### Configuration principles
@@ -497,7 +549,9 @@ Prototype/investigate before locking:
 - Async runtime/dependency cost
 - Hyprland IPC event integration
 - Configuration reload atomicity
-- Widget language/runtime and capability boundaries
+- Declarative widget component, binding, and action contracts
+- Prototype existing widget-definition formats and measure parser/dependency/runtime costs
+- Advanced custom-logic and capability boundaries (deferred; investigate only if required)
 - Resource tracking without excessive overhead
 - Cross-provider error/reconnect behavior
 
@@ -523,7 +577,10 @@ Prototype/investigate before locking:
 | Profiles | Alternative roots initially | Proposal |
 | Workspace | Modular monolith/small purposeful workspace | Proposal |
 | Async/runtime/scheduler | To be selected after investigation | Open |
-| Widget logic language | To be selected | Open |
+| Widget authoring model | Lightweight declarative composition with constrained bindings/actions | Direction |
+| Ordinary widget execution | Shared native runtime; no scripting engine or Rust compilation | Direction |
+| Widget definition syntax | Existing serialization format selected by prototype; no custom DSL | Open |
+| Advanced custom widget logic | Deferred until demonstrated need | Open |
 | Exact config schema | To be designed | Open |
 | Rendering/text stack | To be prototyped/validated | Open |
 | Performance budgets | Set after baseline measurements | Open |
