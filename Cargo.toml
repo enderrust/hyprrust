@@ -1,0 +1,8 @@
+[package]
+name = "hyprrust"
+version = "0.1.0"
+edition = "2024"
+description = "A resource-conscious native Wayland shell"
+license = "MIT"
+
+[dependencies]
