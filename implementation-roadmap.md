@@ -76,3 +76,14 @@ For each slice, record:
 - Remaining failures, risks, and deferred work
 
 Do not mark acceptance items as passed without observed evidence.
+
+
+## Progress — Lifecycle slice implementation (repository-level)
+
+- Added `src/lifecycle.rs` with the `Active`, `Suspended`, and `Disabled` states and a transition API.
+- Repeated transitions to the current state are idempotent no-ops.
+- Allowed transitions: Disabled → Active; Active → Suspended or Disabled; Suspended → Active or Disabled.
+- Disabled → Suspended is rejected; rejected transitions preserve the current state.
+- Added seven unit tests covering allowed transitions, resume, direct disable, idempotency, invalid transition, and state preservation.
+- `src/main.rs` now uses the lifecycle state for the bootstrap path.
+- **Not yet build/test verified:** the available session can inspect and commit repository files but cannot execute Cargo locally. Run `cargo test` in the user's environment to confirm compile and test results.
