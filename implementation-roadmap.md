@@ -87,3 +87,15 @@ Do not mark acceptance items as passed without observed evidence.
 - Added seven unit tests covering allowed transitions, resume, direct disable, idempotency, invalid transition, and state preservation.
 - `src/main.rs` now uses the lifecycle state for the bootstrap path.
 - **Not yet build/test verified:** the available session can inspect and commit repository files but cannot execute Cargo locally. Run `cargo test` in the user's environment to confirm compile and test results.
+
+
+## Progress — Resource ownership and cancellation slice (repository-level)
+
+- Added `src/resources.rs` with a cloneable cancellation-observation token and an owner-bound `ResourceScope`.
+- Scope shutdown signals cancellation before running cleanup callbacks, in reverse registration order.
+- Shutdown is idempotent; dropping a scope runs cleanup.
+- Registering cleanup after shutdown executes it immediately rather than retaining it.
+- Cleanup panics are caught individually so remaining cleanup callbacks still run; explicit shutdown reports the panic count.
+- Added six unit tests for token signaling, cleanup order, idempotency, drop cleanup, late registration, and panic containment.
+- Bootstrap creates a scope, observes its token, and explicitly shuts it down.
+- **Not yet build/test verified:** run `cargo test` locally. No async tasks, subscriptions, timers, or provider resources are introduced in this slice.
