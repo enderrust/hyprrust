@@ -62,6 +62,7 @@ use std::{
     },
     path::PathBuf,
     process::{self, Child, ChildStdout, Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -212,6 +213,8 @@ struct State {
     panel_released: bool,
     panel_configured: bool,
     panel_detached: bool,
+    /// Last size the compositor configured for the panel overlay.
+    panel_size: (u32, u32),
     // True when visible text changed and a redraw is pending.
     dirty: bool,
     argb8888_supported: bool,
@@ -219,6 +222,9 @@ struct State {
     workspace: String,
     clock: String,
     metrics: String,
+    /// Slow-changing metrics (temperature, storage, battery), sampled every
+    /// fifth tick.
+    slow_metrics: (Option<u32>, Option<u32>, Option<u32>),
     /// Previous `/proc/stat` CPU sample, used to compute a delta percentage.
     cpu_prev: Option<(u64, u64)>,
     /// Seconds since startup, used to refresh Bluetooth state periodically.
@@ -235,11 +241,36 @@ struct State {
     notifications: u32,
     notif_monitor: Option<NotificationMonitor>,
     notif_buffer: Vec<u8>,
+    /// Hyprland event socket; when present it drives workspace updates.
+    hypr_events: Option<UnixStream>,
+    /// Partial `.socket2.sock` line carried across reads.
+    hypr_event_buffer: Vec<u8>,
+}
+
+/// Set by SIGINT/SIGTERM so the loop can exit and run teardown.
+static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn request_shutdown(_: libc::c_int) {
+    SHUTDOWN.store(true, Ordering::Relaxed);
+}
+
+/// Installs handlers that interrupt `poll` instead of terminating immediately.
+fn install_shutdown_handlers() {
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = request_shutdown as *const () as usize;
+        action.sa_flags = 0; // No SA_RESTART: `poll` must return `EINTR`.
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut());
+        libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut());
+    }
 }
 
 /// Connects to Wayland, creates the top-centered layer surface, and runs the
 /// event loop until the compositor closes the surface or a fatal error occurs.
 fn main() -> Result<(), Box<dyn Error>> {
+    install_shutdown_handlers();
+
     let conn = Connection::connect_to_env()?;
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
@@ -247,6 +278,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let registry = conn.display().get_registry(&qh, ());
 
     let mut cpu_prev = cpu_sample();
+    let slow_metrics = (
+        temperature_celsius(),
+        storage_percent().map(u32::from),
+        battery_percent().map(u32::from),
+    );
     let mut state = State {
         running: true,
         compositor: None,
@@ -264,11 +300,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         panel_released: false,
         panel_configured: false,
         panel_detached: false,
+        panel_size: (PANEL_WIDTH, PANEL_HEIGHT),
         dirty: true,
         argb8888_supported: false,
         workspace: workspace_status(),
         clock: local_clock(),
-        metrics: system_status(&mut cpu_prev),
+        metrics: system_status(&mut cpu_prev, slow_metrics),
+        slow_metrics,
         cpu_prev,
         ticks: 0,
         bluetooth_on: bluetooth_powered(),
@@ -281,6 +319,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         notifications: 0,
         notif_monitor: NotificationMonitor::start(),
         notif_buffer: Vec::new(),
+        hypr_events: hypr_subscribe(),
+        hypr_event_buffer: Vec::new(),
     };
 
     queue.roundtrip(&mut state)?;
@@ -364,6 +404,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     // the one-second deadline, redraw if needed, then flush and poll until the
     // next event or tick. `prepare_read` ensures only one read guard exists.
     while state.running {
+        if SHUTDOWN.load(Ordering::Relaxed) {
+            state.running = false;
+            break;
+        }
+
         queue.dispatch_pending(&mut state)?;
 
         if !state.running {
@@ -378,22 +423,31 @@ fn main() -> Result<(), Box<dyn Error>> {
                 state.dirty = true;
             }
 
-            // shortcut: Hyprland state is polled on the one-second clock tick
-            // instead of subscribed via `.socket2.sock`; upgrade when the
-            // per-second IPC cost becomes measurable.
-            let updated_workspace = workspace_status();
-            if updated_workspace != state.workspace {
-                state.workspace = updated_workspace;
-                state.dirty = true;
+            state.ticks = state.ticks.saturating_add(1);
+
+            // The Hyprland event socket drives workspace updates; query only
+            // as a fallback when it could not be opened.
+            if state.hypr_events.is_none() {
+                let updated_workspace = workspace_status();
+                if updated_workspace != state.workspace {
+                    state.workspace = updated_workspace;
+                    state.dirty = true;
+                }
             }
 
-            let updated_metrics = system_status(&mut state.cpu_prev);
+            if state.ticks.is_multiple_of(5) {
+                state.slow_metrics = (
+                    temperature_celsius(),
+                    storage_percent().map(u32::from),
+                    battery_percent().map(u32::from),
+                );
+            }
+
+            let updated_metrics = system_status(&mut state.cpu_prev, state.slow_metrics);
             if updated_metrics != state.metrics {
                 state.metrics = updated_metrics;
                 state.dirty = true;
             }
-
-            state.ticks = state.ticks.saturating_add(1);
 
             // `bluetoothctl` spawns a process, so sample it every 5 seconds
             // instead of once per one-second tick.
@@ -467,8 +521,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             .notif_monitor
             .as_ref()
             .map(|monitor| monitor.stdout.as_raw_fd());
+        let hypr_fd = state.hypr_events.as_ref().map(|stream| stream.as_raw_fd());
 
-        let mut fds: [libc::pollfd; 2] = [
+        let mut fds: [libc::pollfd; 3] = [
             libc::pollfd {
                 fd: wayland_fd,
                 events: libc::POLLIN,
@@ -479,15 +534,32 @@ fn main() -> Result<(), Box<dyn Error>> {
                 events: 0,
                 revents: 0,
             },
+            libc::pollfd {
+                fd: -1,
+                events: 0,
+                revents: 0,
+            },
         ];
 
-        if let Some(fd) = monitor_fd {
-            fds[1].fd = fd;
-            fds[1].events = libc::POLLIN;
-        }
+        let mut count = 1;
+        let monitor_index = if let Some(fd) = monitor_fd {
+            fds[count].fd = fd;
+            fds[count].events = libc::POLLIN;
+            count += 1;
+            Some(count - 1)
+        } else {
+            None
+        };
+        let hypr_index = if let Some(fd) = hypr_fd {
+            fds[count].fd = fd;
+            fds[count].events = libc::POLLIN;
+            count += 1;
+            Some(count - 1)
+        } else {
+            None
+        };
 
-        let count = if monitor_fd.is_some() { 2 } else { 1 };
-        let result = unsafe { libc::poll(fds.as_mut_ptr(), count, timeout_ms) };
+        let result = unsafe { libc::poll(fds.as_mut_ptr(), count as libc::nfds_t, timeout_ms) };
 
         if result < 0 {
             let error = io::Error::last_os_error();
@@ -507,23 +579,96 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
 
             if fds[0].revents & libc::POLLIN != 0 {
-                guard.read()?;
+                if let Err(error) = guard.read() {
+                    // A shutdown signal may surface as an interrupted read.
+                    if SHUTDOWN.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    return Err(error.into());
+                }
             } else {
                 drop(guard);
             }
 
-            if count == 2 && fds[1].revents & libc::POLLIN != 0 {
+            if let Some(index) = monitor_index
+                && fds[index].revents & libc::POLLIN != 0
+            {
                 let mut chunk = [0u8; 4096];
-                let monitor = state.notif_monitor.as_mut().unwrap();
-                loop {
-                    match monitor.stdout.read(&mut chunk) {
-                        Ok(0) => break,
-                        Ok(n) => state.notif_buffer.extend_from_slice(&chunk[..n]),
-                        Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                        Err(_) => break,
+                let mut closed = false;
+                if let Some(monitor) = state.notif_monitor.as_mut() {
+                    loop {
+                        match monitor.stdout.read(&mut chunk) {
+                            Ok(0) => {
+                                closed = true;
+                                break;
+                            }
+                            Ok(n) => state.notif_buffer.extend_from_slice(&chunk[..n]),
+                            Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                            Err(_) => {
+                                closed = true;
+                                break;
+                            }
+                        }
                     }
                 }
+                // Drop a dead monitor; otherwise its fd stays ready forever.
+                if closed {
+                    state.notif_monitor = None;
+                }
                 drain_notifications(&mut state);
+            }
+
+            if let Some(index) = hypr_index
+                && fds[index].revents & libc::POLLIN != 0
+            {
+                let mut chunk = [0u8; 4096];
+                let mut closed = false;
+                let mut incoming = Vec::new();
+                if let Some(events) = state.hypr_events.as_mut() {
+                    loop {
+                        match events.read(&mut chunk) {
+                            Ok(0) => {
+                                closed = true;
+                                break;
+                            }
+                            Ok(n) => incoming.extend_from_slice(&chunk[..n]),
+                            Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                            Err(_) => {
+                                closed = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                let mut refresh = false;
+                state.hypr_event_buffer.extend_from_slice(&incoming);
+                while let Some(end) = state
+                    .hypr_event_buffer
+                    .iter()
+                    .position(|byte| *byte == b'\n')
+                {
+                    let line: Vec<u8> = state.hypr_event_buffer.drain(..=end).collect();
+                    refresh |= hypr_event_refreshes_label(&line);
+                }
+                // Do not let a malformed stream grow without a newline.
+                if state.hypr_event_buffer.len() > 64 * 1024 {
+                    state.hypr_event_buffer.clear();
+                    refresh = true;
+                }
+
+                if closed {
+                    state.hypr_events = None;
+                    state.hypr_event_buffer.clear();
+                }
+
+                if refresh {
+                    let updated_workspace = workspace_status();
+                    if updated_workspace != state.workspace {
+                        state.workspace = updated_workspace;
+                        state.dirty = true;
+                    }
+                }
             }
         } else {
             drop(guard);
@@ -649,7 +794,10 @@ fn memory_percent(total: u64, available: u64) -> Option<u8> {
 /// CPU is a percentage derived from the change since the previous sample. The
 /// first sample has no baseline, so CPU shows `--` until the second tick. Any
 /// unavailable metric also shows `--` and never stops the bar.
-fn system_status(cpu_prev: &mut Option<(u64, u64)>) -> String {
+fn system_status(
+    cpu_prev: &mut Option<(u64, u64)>,
+    slow: (Option<u32>, Option<u32>, Option<u32>),
+) -> String {
     let current = cpu_sample();
     let cpu = match (*cpu_prev, current) {
         (Some(previous), Some(current)) => cpu_percent(previous, current).map(u32::from),
@@ -661,9 +809,9 @@ fn system_status(cpu_prev: &mut Option<(u64, u64)>) -> String {
         "{} {} {} {} {}",
         metric('C', cpu),
         metric('R', memory_percent_now().map(u32::from)),
-        metric('T', temperature_celsius()),
-        metric('S', storage_percent().map(u32::from)),
-        metric('B', battery_percent().map(u32::from)),
+        metric('T', slow.0),
+        metric('S', slow.1),
+        metric('B', slow.2),
     )
 }
 
@@ -896,6 +1044,50 @@ fn battery_percent() -> Option<u8> {
     None
 }
 
+/// Resolves one Hyprland IPC socket path under the current instance directory.
+fn hypr_socket(name: &str) -> Option<PathBuf> {
+    let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
+    let runtime = std::env::var("XDG_RUNTIME_DIR").ok()?;
+    Some(
+        PathBuf::from(runtime)
+            .join("hypr")
+            .join(signature)
+            .join(name),
+    )
+}
+
+/// Subscribes to Hyprland's event socket so workspace changes are push-driven.
+fn hypr_subscribe() -> Option<UnixStream> {
+    let stream = UnixStream::connect(hypr_socket(".socket2.sock")?).ok()?;
+    stream.set_nonblocking(true).ok()?;
+    Some(stream)
+}
+
+/// Whether one `.socket2.sock` line can change the workspace/window label.
+///
+/// shortcut: allowlist of Hyprland events that can change the label; add newer
+/// events here when Hyprland starts emitting them.
+fn hypr_event_refreshes_label(line: &[u8]) -> bool {
+    let event = line.split(|byte| *byte == b'>').next().unwrap_or(line);
+    matches!(
+        event,
+        b"workspace"
+            | b"workspacev2"
+            | b"renameworkspace"
+            | b"activespecial"
+            | b"activespecialv2"
+            | b"focusedmon"
+            | b"activewindow"
+            | b"activewindowv2"
+            | b"windowtitle"
+            | b"windowtitlev2"
+            | b"openwindow"
+            | b"closewindow"
+            | b"movewindow"
+            | b"movewindowv2"
+    )
+}
+
 /// Reads one JSON command from the Hyprland IPC socket.
 ///
 /// Hyprland exposes `.socket.sock` at
@@ -903,12 +1095,7 @@ fn battery_percent() -> Option<u8> {
 /// used per query because the socket has no response delimiter. This avoids
 /// spawning `hyprctl` every second. Returns `None` outside Hyprland.
 fn hypr_json(query: &str) -> Option<String> {
-    let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
-    let runtime = std::env::var("XDG_RUNTIME_DIR").ok()?;
-    let path = PathBuf::from(runtime)
-        .join("hypr")
-        .join(signature)
-        .join(".socket.sock");
+    let path = hypr_socket(".socket.sock")?;
 
     let mut stream = UnixStream::connect(path).ok()?;
     // Keep a stalled compositor from freezing the bar's event loop.
@@ -1124,6 +1311,10 @@ fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
                 surface.attach(None, 0, 0);
                 surface.commit();
                 state.panel_detached = true;
+            }
+            // Free the frame once the compositor has released it.
+            if state.panel_released {
+                state.panel_buffer = None;
             }
         } else if state.panel_released
             && let Some(surface) = state.panel_surface.as_ref()
@@ -1547,7 +1738,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
         event: wl_pointer::Event,
         _: &(),
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         match event {
             wl_pointer::Event::Button {
@@ -1567,6 +1758,23 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                         state.animation_deadline = Some(Instant::now());
                         state.panel_detached = false;
                         state.dirty = true;
+
+                        if state.panel_open && state.panel_buffer.is_none() {
+                            let created = state.shm.as_ref().and_then(|shm| {
+                                create_shm_buffer(
+                                    shm,
+                                    state.panel_size.0,
+                                    state.panel_size.1,
+                                    qh,
+                                    PanelRole,
+                                )
+                                .ok()
+                            });
+                            if let Some(buffer) = created {
+                                state.panel_buffer = Some(buffer);
+                                state.panel_released = true;
+                            }
+                        }
                     }
                 }
             }
@@ -1689,6 +1897,27 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, PanelRole> for State {
                     return;
                 }
 
+                state.panel_size = (width, height);
+                state.panel_configured = true;
+
+                // Allocate only while the panel is open. Hyprland may first
+                // configure the full output size, which a closed panel must
+                // not turn into an allocation.
+                if !state.panel_open {
+                    return;
+                }
+
+                // Rebuild the buffer when the configured size changes so a
+                // full-screen frame is never painted.
+                if state
+                    .panel_buffer
+                    .as_ref()
+                    .is_some_and(|buffer| buffer.width != width || buffer.height != height)
+                    && let Some(old) = state.panel_buffer.take()
+                {
+                    old.proxy.destroy();
+                }
+
                 if state.panel_buffer.is_none() {
                     let Some(shm) = state.shm.as_ref() else {
                         state.running = false;
@@ -1745,6 +1974,9 @@ impl Dispatch<wl_buffer::WlBuffer, PanelRole> for State {
     ) {
         if let wl_buffer::Event::Release = event {
             state.panel_released = true;
+            if !state.panel_open && state.panel_detached {
+                state.panel_buffer = None;
+            }
         }
     }
 }
@@ -1838,5 +2070,16 @@ mod tests {
         let mut buffer = b"member=Notify\nstring \"app\"\nmember=Notify\n".to_vec();
         assert_eq!(take_notifications(&mut buffer), 2);
         assert!(buffer.is_empty());
+    }
+
+    #[test]
+    fn hypr_event_filter_ignores_unrelated_events() {
+        assert!(hypr_event_refreshes_label(b"workspace>>2\n"));
+        assert!(hypr_event_refreshes_label(
+            b"activewindow>>kitty,Terminal\n"
+        ));
+        assert!(!hypr_event_refreshes_label(b"configreloaded>>\n"));
+        assert!(!hypr_event_refreshes_label(b"monitoradded>>HDMI-A-1\n"));
+        assert!(!hypr_event_refreshes_label(b"unterminated"));
     }
 }
