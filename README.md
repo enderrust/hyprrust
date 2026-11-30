@@ -102,24 +102,31 @@ The longer-term rendering direction is CPU-first, with tiny-skia identified as t
 
 ## Current implementation status
 
-### P3 — minimal Wayland widget proof of concept
+### P3 — Wayland bar prototype
 
-P3 is being developed separately in `~/Projects/hyprrust-p3-prototype`; it is not yet integrated into this repository's main application.
+P3 lives in `prototypes/p3/` in this repository; it is not yet integrated into the main application.
 
-Its deliberately limited scope is:
+Its current scope is:
 
 - One Rust process and one event-loop thread.
-- A 480×32 XDG toplevel window.
-- Three visible elements: a fixed workspace placeholder, a clock, and static system-status placeholders.
-- Direct Wayland shared-memory drawing with an embedded bitmap font.
-- One deadline-based clock update per second.
-- No Hyprland IPC, system sensor polling, networking, widget cache, animation, configuration, dynamic loading or plugin system.
+- A 1000×32 top-anchored `zwlr_layer_shell_v1` bar, plus a separate 240×76 overlay panel.
+- Workspace and focused-window label from Hyprland IPC.
+- Clock, CPU, RAM, temperature, storage, battery, Bluetooth status and a notification counter.
+- Direct Wayland shared-memory drawing with an embedded 5×7 bitmap font.
+- One deadline-based tick per second; redraw only when content changed and the compositor released the buffer.
+- Pointer click toggles the Bluetooth device panel.
 
-**Window behavior:** the XDG toplevel is an ordinary application window. The compositor places it like a normal window (currently in the center of the screen and only on the active workspace). It is not an edge-anchored desktop bar. Anchoring is outside P3's current scope; this prototype should not be mistaken for a finished panel.
+Known prototype shortcuts:
+
+- Hyprland state is polled on the one-second clock tick instead of subscribed via `.socket2.sock`.
+- `bluetoothctl` is spawned every 5 seconds, and `dbus-monitor` runs for notifications.
+- No configuration, dynamic loading, plugin system, or shared renderer.
+
+**Window behavior:** the bar is an edge-anchored layer surface, not an ordinary XDG window. The panel is a separate overlay surface positioned below the bar.
 
 ### Initial idle measurement
 
-A 60-second sample was reported for the running P3 process:
+A 60-second sample was reported for an earlier, smaller P3 build:
 
 | Measurement | Observed result |
 |---|---:|
@@ -138,15 +145,15 @@ Graceful shutdown and resource release are **not yet verified**. The latest manu
 
 ### P3 acceptance checklist
 
-- [x] Window renders and displays the three placeholder elements.
-- [x] Initial 60-second idle sample collected.
+- [x] Bar renders workspace/window, clock, metrics, Bluetooth and notifications.
+- [x] Initial 60-second idle sample collected (predates the current feature set).
 - [x] Single application thread observed in that sample.
 - [ ] Confirm clock updates without busy-waiting under a focused event-loop test.
-- [ ] Verify no continuous rendering while the UI is unchanged.
+- [ ] Verify redraws happen only when content changes and the buffer is released.
 - [ ] Confirm graceful shutdown and resource release.
-- [ ] Repeat measurements over a longer session.
+- [ ] Repeat measurements over a longer session and with the current features.
 
-P3 should remain intentionally small until its behavior is validated. Do not add sensors, IPC, configuration, plugins or additional background workers just to make the prototype look more complete.
+P3 should remain intentionally small until its behavior is validated. Do not add configuration, plugins or additional background workers just to make the prototype look more complete.
 
 ## Development sequence
 
