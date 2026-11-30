@@ -229,7 +229,6 @@ struct State {
     panel_open: bool,
     panel_progress: f32,
     animation_deadline: Option<Instant>,
-    input_dirty: bool,
     pointer_x: f64,
     pointer_y: f64,
     // Notification count and the monitor feeding it.
@@ -277,7 +276,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         panel_open: false,
         panel_progress: 0.0,
         animation_deadline: None,
-        input_dirty: false,
         pointer_x: -1.0,
         pointer_y: -1.0,
         notifications: 0,
@@ -380,6 +378,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                 state.dirty = true;
             }
 
+            // shortcut: Hyprland state is polled on the one-second clock tick
+            // instead of subscribed via `.socket2.sock`; upgrade when the
+            // per-second IPC cost becomes measurable.
             let updated_workspace = workspace_status();
             if updated_workspace != state.workspace {
                 state.workspace = updated_workspace;
@@ -393,17 +394,22 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
 
             state.ticks = state.ticks.saturating_add(1);
-            let updated_bt = bluetooth_powered();
-            if updated_bt != state.bluetooth_on {
-                state.bluetooth_on = updated_bt;
-                state.dirty = true;
-            }
 
-            if state.panel_open {
-                let updated_devices = bluetooth_devices();
-                if updated_devices != state.bluetooth_devices {
-                    state.bluetooth_devices = updated_devices;
+            // `bluetoothctl` spawns a process, so sample it every 5 seconds
+            // instead of once per one-second tick.
+            if state.ticks.is_multiple_of(5) {
+                let updated_bt = bluetooth_powered();
+                if updated_bt != state.bluetooth_on {
+                    state.bluetooth_on = updated_bt;
                     state.dirty = true;
+                }
+
+                if state.panel_open {
+                    let updated_devices = bluetooth_devices();
+                    if updated_devices != state.bluetooth_devices {
+                        state.bluetooth_devices = updated_devices;
+                        state.dirty = true;
+                    }
                 }
             }
 
@@ -688,21 +694,29 @@ impl NotificationMonitor {
     }
 }
 
+/// Consumes complete lines from `buffer` and returns the notification count.
+///
+/// A partial trailing line is kept so a notification split across two reads is
+/// still counted on the next drain.
+fn take_notifications(buffer: &mut Vec<u8>) -> u32 {
+    let Some(end) = buffer.iter().rposition(|&byte| byte == b'\n') else {
+        return 0;
+    };
+
+    let count = String::from_utf8_lossy(&buffer[..=end])
+        .lines()
+        .filter(|line| line.contains("member=Notify"))
+        .count() as u32;
+    buffer.drain(..=end);
+    count
+}
+
 /// Drains the notification monitor's buffer and counts new notifications.
 ///
 /// Each `member=Notify` line in the dbus-monitor output marks one notification.
 fn drain_notifications(state: &mut State) {
-    if state.notif_buffer.is_empty() {
-        return;
-    }
-
-    let text = String::from_utf8_lossy(&state.notif_buffer);
-    let count = text
-        .lines()
-        .filter(|line| line.contains("member=Notify"))
-        .count();
-    state.notifications = state.notifications.saturating_add(count as u32);
-    state.notif_buffer.clear();
+    let count = take_notifications(&mut state.notif_buffer);
+    state.notifications = state.notifications.saturating_add(count);
     if count > 0 {
         state.dirty = true;
     }
@@ -1064,7 +1078,7 @@ where
 /// This gate prevents drawing into a buffer the compositor still displays.
 /// After a commit the buffer is marked busy until `wl_buffer::Release` arrives.
 fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
-    if !state.running || (!state.dirty && !state.input_dirty) {
+    if !state.running || !state.dirty {
         return Ok(());
     }
 
@@ -1073,6 +1087,8 @@ fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         Some(false) => "BT OFF",
         None => "BT --",
     };
+
+    let mut pending = false;
 
     if state.buffer_released
         && let Some(surface) = state.surface.as_ref()
@@ -1093,11 +1109,15 @@ fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         surface.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
         surface.commit();
         state.buffer_released = false;
+    } else if state.buffer.is_some() {
+        // Content is dirty but the compositor still owns the frame.
+        pending = true;
     }
 
-    if state.panel_released && state.panel_configured {
+    if state.panel_configured {
         if state.panel_progress <= 0.0 {
             // Fully closed: detach the buffer once so the overlay draws nothing.
+            // Detaching submits no buffer, so it does not need the release gate.
             if !state.panel_detached
                 && let Some(surface) = state.panel_surface.as_ref()
             {
@@ -1105,8 +1125,8 @@ fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
                 surface.commit();
                 state.panel_detached = true;
             }
-            state.panel_released = false;
-        } else if let Some(surface) = state.panel_surface.as_ref()
+        } else if state.panel_released
+            && let Some(surface) = state.panel_surface.as_ref()
             && let Some(buffer) = state.panel_buffer.as_mut()
         {
             draw_panel(
@@ -1121,11 +1141,15 @@ fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             surface.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
             surface.commit();
             state.panel_released = false;
+        } else {
+            // Panel is visible but its frame is still in flight.
+            pending = true;
         }
     }
 
-    state.dirty = false;
-    state.input_dirty = false;
+    if !pending {
+        state.dirty = false;
+    }
 
     Ok(())
 }
@@ -1542,7 +1566,6 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                         state.panel_open = !state.panel_open;
                         state.animation_deadline = Some(Instant::now());
                         state.panel_detached = false;
-                        state.panel_released = true;
                         state.dirty = true;
                     }
                 }
@@ -1554,25 +1577,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
             } => {
                 state.pointer_x = surface_x;
                 state.pointer_y = surface_y;
-
-                // Debug: hovering the Bluetooth area opens the device panel.
-                let hovering_bt = surface_y < BAR_HEIGHT as f64
-                    && surface_x >= BT_HIT_LEFT as f64
-                    && surface_x <= BT_HIT_RIGHT as f64;
-
-                if hovering_bt != state.panel_open {
-                    state.panel_open = hovering_bt;
-                    state.animation_deadline = Some(Instant::now());
-                    state.panel_detached = false;
-                    state.panel_released = true;
-                    state.dirty = true;
-                }
             }
             wl_pointer::Event::Leave { .. } => {
                 if state.panel_open {
                     state.panel_open = false;
                     state.animation_deadline = Some(Instant::now());
-                    state.panel_released = true;
                     state.dirty = true;
                 }
             }
@@ -1813,12 +1822,21 @@ mod tests {
     }
 
     #[test]
-    fn notif_monitor_counts_notify_lines() {
-        let sample = "member=Notify\n   string \"app\"\nmember=Notify\n";
-        let count = sample
-            .lines()
-            .filter(|l| l.contains("member=Notify"))
-            .count();
-        assert_eq!(count, 2);
+    fn notification_count_keeps_partial_trailing_line() {
+        let mut buffer = b"member=Notify\nmember=No".to_vec();
+        assert_eq!(take_notifications(&mut buffer), 1);
+        assert_eq!(buffer.as_slice(), b"member=No");
+        assert_eq!(take_notifications(&mut buffer), 0);
+
+        buffer.extend_from_slice(b"tify\n");
+        assert_eq!(take_notifications(&mut buffer), 1);
+        assert!(buffer.is_empty());
+    }
+
+    #[test]
+    fn notification_count_counts_complete_notify_lines() {
+        let mut buffer = b"member=Notify\nstring \"app\"\nmember=Notify\n".to_vec();
+        assert_eq!(take_notifications(&mut buffer), 2);
+        assert!(buffer.is_empty());
     }
 }
