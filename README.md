@@ -118,7 +118,7 @@ Its current scope is:
 
 Known prototype shortcuts:
 
-- Hyprland state is polled on the one-second clock tick instead of subscribed via `.socket2.sock`.
+- Workspace/window updates use the Hyprland event socket; per-tick polling is only a fallback.
 - `bluetoothctl` is spawned every 5 seconds, and `dbus-monitor` runs for notifications.
 - No configuration, dynamic loading, plugin system, or shared renderer.
 
@@ -141,7 +141,7 @@ This is an encouraging initial idle baseline for the minimal prototype, not a ge
 
 ### Shutdown validation
 
-Graceful shutdown and resource release are **not yet verified**. The latest manual test used Ctrl+C but did not produce a confirmed clean-exit message. A successful process interruption is not sufficient evidence that the application's cleanup path ran. This remains an open P3 acceptance check.
+Graceful shutdown is verified. `SIGINT` and `SIGTERM` set a flag that interrupts the event-loop `poll`; the loop exits through the normal teardown path, destroys the buffers and layer surfaces, and logs `Hyprrust P3 exited cleanly.` A manual Ctrl+C and `kill -TERM` both produced that message with exit status 0.
 
 ### P3 acceptance checklist
 
@@ -150,7 +150,7 @@ Graceful shutdown and resource release are **not yet verified**. The latest manu
 - [x] Single application thread observed in that sample.
 - [ ] Confirm clock updates without busy-waiting under a focused event-loop test.
 - [ ] Verify redraws happen only when content changes and the buffer is released.
-- [ ] Confirm graceful shutdown and resource release.
+- [x] Confirm graceful shutdown and resource release.
 - [ ] Repeat measurements over a longer session and with the current features.
 
 P3 should remain intentionally small until its behavior is validated. Do not add configuration, plugins or additional background workers just to make the prototype look more complete.
