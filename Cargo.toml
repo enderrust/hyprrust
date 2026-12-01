@@ -1,8 +1,13 @@
 [package]
-name = "hyprrust"
+name = "hyprrust-p3-prototype"
 version = "0.1.0"
 edition = "2024"
-description = "A resource-conscious native Wayland shell"
-license = "MIT"
 
 [dependencies]
+libc = "0.2"
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+zbus = "5.5.0"
+
+[profile.release]
+strip = true
