@@ -1,186 +1,188 @@
-# HyprRust
+# Hyprrust P3
 
-A lightweight, native Wayland shell/bar project written in Rust, designed around one central rule:
+Small top-centered Wayland status bar prototype. It uses a
+`zwlr_layer_surface_v1` layer surface, direct shared-memory rendering, and a
+single-threaded event loop. No GPU renderer, font library, config parser, or
+background threads.
 
-> **If a feature isn't being used, it shouldn't consume resources as though it were being used.**
+## Requirements
 
-HyprRust is being developed incrementally. The architecture below records the intended direction; prototype results are kept separate from features that are not implemented yet.
+- A compositor with `zwlr_layer_shell_v1` support, such as Hyprland.
+- A Rust toolchain compatible with edition 2024.
+- A D-Bus session bus and BlueZ on the system bus for notifications and
+  Bluetooth status.
+- Cargo dependencies `libc`, `wayland-client`, `wayland-protocols-wlr`, and
+  `zbus`.
 
-## Project priorities
+## Build and run from source
 
-1. Low idle CPU: no needless polling, wakeups, background loops or repeated work.
-2. Low idle RAM: avoid redundant state, unnecessary caches and inactive features held in memory.
-3. Demand-driven behavior: activate functionality when it has a consumer, and suspend or release it when it does not.
-4. Predictable resource use: resource ownership and costs should be understandable.
-5. Stability and usability before visual polish or feature count.
-6. Measure real behavior rather than describing the project as lightweight without evidence.
+```sh
+cargo build --release
+cargo run --release
+```
 
-## Resource-conscious architecture
+Running from a terminal is only for development. For normal use, install the
+user service below.
 
-### Feature lifecycle
+## Install as a user service
 
-Features are intended to have three explicit resource states:
+The bar is a session application. A systemd user service starts it with the
+Hyprland session and stops it with the session.
 
-- **Active** — currently visible or otherwise needed; receives relevant events and owns the resources required to work.
-- **Suspended** — temporarily unused; timers and expensive activity stop, subscriptions are reduced, and temporary allocations are released where practical.
-- **Disabled** — not configured or not wanted; optional services and resources are not initialized.
+```sh
+cd ~/Projects/hyprrust-p3-prototype
+cargo build --release
+install -Dm755 target/release/hyprrust-p3-prototype ~/.local/bin/hyprrust-p3
+install -Dm644 packaging/hyprrust-p3.service ~/.config/systemd/user/hyprrust-p3.service
+systemctl --user daemon-reload
+systemctl --user enable --now hyprrust-p3.service
+```
 
-Shared services must remain alive while at least one consumer needs them. A resource should have a clear owner, and multiple widgets that need the same data should share one provider rather than creating duplicate connections or collectors.
+It starts now and on every graphical login. The unit is `PartOf` and
+`WantedBy=graphical-session.target`, has `Restart=on-failure`, and runs only
+when `WAYLAND_DISPLAY` exists.
 
-### Services, modules, widgets and components
+Useful commands:
 
-These are separate responsibilities:
+```sh
+systemctl --user status hyprrust-p3.service
+systemctl --user restart hyprrust-p3.service
+journalctl --user -u hyprrust-p3.service -f
+```
 
-- **Service:** obtains data or performs an operation, and owns the relevant external connection or collector.
-- **Module:** coordinates a feature's configuration, availability and lifecycle.
-- **Widget:** presents information and exposes interaction.
-- **Component:** a reusable visual building block.
+After changing the source, rebuild, reinstall, and restart:
 
-Built-in features and user-created widgets should use the same underlying state, component, service and lifecycle infrastructure. The distinction should primarily be who maintains and distributes them, not separate runtime systems.
+```sh
+cargo build --release
+install -Dm755 target/release/hyprrust-p3-prototype ~/.local/bin/hyprrust-p3
+systemctl --user restart hyprrust-p3.service
+```
 
-### Cache policy
+Uninstall:
 
-Caching is not a default optimization. Every cache must have a concrete reason to exist and a defined lifecycle.
+```sh
+systemctl --user disable --now hyprrust-p3.service
+rm ~/.local/bin/hyprrust-p3 ~/.config/systemd/user/hyprrust-p3.service
+systemctl --user daemon-reload
+```
 
-- Do not cache data that is cheap to retrieve.
-- Do not duplicate authoritative service state.
-- Do not retain hidden widget output indefinitely without a reason.
-- Do not preload optional features unnecessarily.
-- Keep caches bounded, invalidatable and measurable.
-- Release temporary data when its purpose ends.
+## Layout
 
-Any future cache should document its purpose, maximum size, invalidation rules, lifetime, clearing behavior and measured benefit.
+- The bar is a `1000x32` pill anchored to the top edge, centered
+  horizontally, with a 6px top margin and 16px corner radius.
+- The exclusive zone is `38` pixels (`32 + 6`), so tiled windows start below
+  the pill instead of under it.
+- The Bluetooth panel is a separate `Overlay` layer surface. Its height grows
+  with the visible rows (title plus up to four connected devices) and its
+  width follows the longest label.
+- Both surfaces are transparent outside the drawn shapes.
+- The bar uses the `Overlay` layer because the `Top` layer was click-through
+  on the tested Hyprland version.
 
-### Runtime rules
+## What is displayed
 
-- Prefer events over recurring polling.
-- Share collectors and external connections between consumers.
-- Keep one authoritative owner for each piece of state.
-- Make asynchronous work owned, cancellable and lifecycle-aware.
-- Centralize necessary timers and use deadlines where practical.
-- Stop animation scheduling when animation ends.
-- Avoid continuous redraws when nothing has changed.
-- Avoid accumulating historical data unless a feature explicitly needs it.
-- Make resource usage measurable.
+- Left: active workspace and focused-window title, for example
+  `WS 3 GEOMETRY DASH`. The title is uppercased, stripped to drawable
+  characters, and truncated to 23 characters.
+- Center: local wall-clock time in `HH:MM:SS`.
+- Right: five compact metrics, for example `C43 R59 T54 S37 B--`.
+  - `C`: busy CPU percentage from the `/proc/stat` delta since the last tick.
+  - `R`: used RAM percentage, `MemTotal - MemAvailable` from `/proc/meminfo`.
+  - `T`: CPU temperature in degrees Celsius from
+    `/sys/class/thermal/thermal_zone*/temp`.
+  - `S`: used space on `/` as a percentage, read with `libc::statvfs`.
+  - `B`: system battery percentage from `/sys/class/power_supply`. Only
+    supplies with `type=Battery` and `scope=System` count, so peripheral
+    batteries are ignored. A desktop without a system battery shows `B--`.
+- Far right: Bluetooth status (`BT ON`, `BT OFF`, or `BT --`) and notification
+  count (`N 0`, `N 1`, etc.).
+- Hover or click the Bluetooth status to reveal connected device names.
 
-## User-created widgets
+All values are sampled once per wall-clock second. The first tick is aligned to
+the next second boundary so the clock does not drift from startup. CPU shows
+`--` on the first sample because a delta needs a previous reading. Any metric
+that cannot be read also shows `--` and never stops the bar.
 
-The intended widget creation flow has three starting templates:
+## Data sources
 
-1. **Blank** — the minimum required structure; start from scratch.
-2. **Scaffold** — a guided starter with example component names, placeholder state and actions, and clearly marked sections to replace.
-3. **Prebuilt** — a working example with layout, state, interactions and styling that can be customized.
+| Metric | Source | Cost per tick |
+| --- | --- | --- |
+| Workspace, window title | Hyprland IPC `.socket.sock` | two Unix socket connections |
+| Clock | `libc::localtime_r` | none |
+| CPU | `/proc/stat` | one file read |
+| RAM | `/proc/meminfo` | one file read |
+| Temperature | `/sys/class/thermal` | a few small file reads |
+| Storage | `libc::statvfs("/")` | one syscall |
+| Battery | `/sys/class/power_supply` | a few small file reads |
+| Bluetooth | BlueZ `GetManagedObjects` on the system bus | one call, then event-driven updates |
+| Bluetooth devices | BlueZ `Device1.Connected` objects | included in the same snapshot |
+| Notifications | `org.freedesktop.Notifications.Notify` on the session bus | event-driven D-Bus monitor, no subprocess |
 
-All three should use the same widget framework. They are different starting points, not separate widget systems.
+No process is spawned for workspace, metrics, Bluetooth, or notifications.
+`hyprctl`, `bluetoothctl`, and `dbus-monitor` are not required while running;
+the code talks to Hyprland's existing Unix socket and to D-Bus directly.
+Outside Hyprland the left label falls back to `WS ?`.
 
-The intended workflow is:
+## How it works
 
-`Create → choose template → edit → validate → preview/test → enable`
+1. **Connect and discover.** `main` connects to the Wayland display, binds
+   `wl_compositor`, `wl_shm`, `wl_seat`, and `zwlr_layer_shell_v1`, and verifies
+   that the compositor advertises `ARGB8888`.
+2. **Create the bar surface.** It creates a `wl_surface`, gives it a
+   `zwlr_layer_surface_v1` role, sets `1000x32`, anchors only the top edge,
+   sets the 6px margin and 38px exclusive zone, and disables keyboard
+   interactivity.
+3. **Create the panel surface.** A second `Overlay` layer surface is created
+   below the bar. It starts with the size needed for its text and is resized
+   when the device list changes.
+4. **Configure.** Each layer-shell handler acknowledges the serial, checks for
+   a nonzero size, and allocates or replaces its shared-memory buffer.
+5. **Event loop.** Each iteration dispatches pending Wayland events, advances
+   the clock, workspace label, metrics, and the cached Bluetooth snapshot on
+   the one-second tick, redraws only when content changed, flushes requests,
+   and polls the Wayland fd plus one notification pipe until the next event or
+   tick. BlueZ and notification listeners run on worker threads and never block
+   the UI.
+6. **Render.** `draw_bar` paints the pill and bar text. `draw_panel` paints the
+   panel and device rows. `maybe_render` attaches each buffer, damages the
+   surface, and commits only when the compositor released the previous frame.
+7. **Shut down.** `SIGTERM` and `SIGINT` set a flag, the loop exits normally,
+   surfaces and buffers are destroyed, and the final requests are flushed
+   before exit. Worker threads end with the process.
 
-Ordinary widget creation should not require compiling Rust or loading arbitrary native code. More advanced extension mechanisms are deferred until the core widget framework is mature and there is a demonstrated need.
+## Idle behavior
 
-## Built-in features and integrations
+- No continuous rendering. The clock causes at most one redraw per second.
+- The loop sleeps in `poll` until a Wayland event, a notification, or the next
+  tick. Bluetooth changes wake it through the shared snapshot on the next tick.
+- Local benchmark on the tested machine: about 5.3MB RSS while idle, 1 CPU
+  tick per 20 seconds (about 0.05% of one core), and a 3.36MB stripped release
+  binary. Measure again before making release claims.
 
-Built-in features are intended to be first-party modules on the same framework as user widgets. Examples of future feature areas include:
+## Tests
 
-- Shell essentials: clock, workspaces, window information and layout indicators.
-- System status: CPU, memory, temperature, storage and battery.
-- Connectivity: network, Wi-Fi and Bluetooth.
-- Media and devices: audio, media players and device controls.
-- Shell interfaces: popups, menus, panels, OSDs and control surfaces.
-- Utilities: launchers, power controls, custom actions and notifications.
+```sh
+cargo test
+```
 
-These are architectural categories, not a claim that they are implemented.
+Tests cover `/proc/meminfo` parsing, percentage rounding, CPU delta
+calculation, targeted JSON string extraction, label sanitizing, metric
+formatting, BlueZ object parsing, Bluetooth hit-test bounds, and dynamic panel
+sizing.
 
-The core should communicate through integration interfaces. Providers handle the details of Hyprland IPC, audio APIs, network services and other external systems. This keeps optional dependencies out of the core where possible, allows providers to be tested independently, and prevents widgets from creating duplicate connections.
+## Current limitations
 
-Prefer existing system services, event-driven APIs and well-maintained dependencies. Do not add a dependency merely because it is available.
-
-## Rendering direction
-
-The longer-term rendering direction is CPU-first, with tiny-skia identified as the current candidate. The minimal P3 proof of concept deliberately uses a smaller direct Wayland SHM drawing path and an embedded bitmap font. P3 is a validation exercise, not a final commitment to the complete renderer or UI architecture.
-
-## Current implementation status
-
-### P3 — Wayland bar prototype
-
-P3 lives in `prototypes/p3/` in this repository; it is not yet integrated into the main application.
-
-Its current scope is:
-
-- One Rust process and one event-loop thread.
-- A 1000×32 top-anchored `zwlr_layer_shell_v1` bar, plus a separate 240×76 overlay panel.
-- Workspace and focused-window label from Hyprland IPC.
-- Clock, CPU, RAM, temperature, storage, battery, Bluetooth status and a notification counter.
-- Direct Wayland shared-memory drawing with an embedded 5×7 bitmap font.
-- One deadline-based tick per second; redraw only when content changed and the compositor released the buffer.
-- Pointer click toggles the Bluetooth device panel.
-
-Known prototype shortcuts:
-
-- Workspace/window updates use the Hyprland event socket; per-tick polling is only a fallback.
-- `bluetoothctl` is spawned every 5 seconds, and `dbus-monitor` runs for notifications.
-- No configuration, dynamic loading, plugin system, or shared renderer.
-
-**Window behavior:** the bar is an edge-anchored layer surface, not an ordinary XDG window. The panel is a separate overlay surface positioned below the bar.
-
-### Initial idle measurement
-
-A 60-second sample was reported for an earlier, smaller P3 build:
-
-| Measurement | Observed result |
-|---|---:|
-| Average CPU | 0.050% |
-| Resident memory | 3,408 kB |
-| Application threads | 1 |
-| Voluntary context-switch delta | 160 |
-| Involuntary context-switch delta | 0 |
-| Sampling period | 60 seconds |
-
-This is an encouraging initial idle baseline for the minimal prototype, not a general performance guarantee. It does not establish long-session memory behavior, feature-on costs, or prove every redraw condition.
-
-### Shutdown validation
-
-Graceful shutdown is verified. `SIGINT` and `SIGTERM` set a flag that interrupts the event-loop `poll`; the loop exits through the normal teardown path, destroys the buffers and layer surfaces, and logs `Hyprrust P3 exited cleanly.` A manual Ctrl+C and `kill -TERM` both produced that message with exit status 0.
-
-### P3 acceptance checklist
-
-- [x] Bar renders workspace/window, clock, metrics, Bluetooth and notifications.
-- [x] Initial 60-second idle sample collected (predates the current feature set).
-- [x] Single application thread observed in that sample.
-- [ ] Confirm clock updates without busy-waiting under a focused event-loop test.
-- [ ] Verify redraws happen only when content changes and the buffer is released.
-- [x] Confirm graceful shutdown and resource release.
-- [ ] Repeat measurements over a longer session and with the current features.
-
-P3 should remain intentionally small until its behavior is validated. Do not add configuration, plugins or additional background workers just to make the prototype look more complete.
-
-## Development sequence
-
-1. Finish P3 rendering, event-loop and shutdown validation.
-2. Design the configuration architecture: readable configuration for surfaces, layouts, widgets, themes and enabled services.
-3. Implement the shared runtime and widget foundations.
-4. Add built-in modules and integrations as demand-driven features.
-5. Build the user widget authoring and validation workflow.
-6. Consider reusable packages and advanced extensions only after the core is proven.
-
-Configuration should initially favor predictable startup loading and explicit reload behavior over a permanent file-watcher or other always-running machinery. Validation should happen before applying a new configuration, with safe defaults if a configuration is invalid.
-
-## Performance validation
-
-Measure rather than guess. Relevant measurements include:
-
-- Idle CPU, RSS and wakeups over meaningful periods.
-- Startup time.
-- Resource costs as optional features are enabled.
-- Behavior when popups and widgets are repeatedly opened and closed.
-- Memory retained after surfaces and widgets are destroyed.
-- Long-session memory stability.
-
-Do not set arbitrary budgets before collecting representative baselines. Once there is enough data, establish targets and regression thresholds.
-
-## Scope discipline
-
-HyprRust should prove its foundations before accumulating features. The early project does not need a plugin ecosystem, arbitrary native extension loading, a large persistent scene graph, configuration watchers, or a service running for every possible feature.
-
-The intended result is not merely a bar that looks small in a screenshot. It is a shell whose idle behavior, active costs and resource lifetimes are deliberate and measurable.
+- One output only; multi-output per-bar handling is not implemented.
+- No HiDPI buffer scale.
+- No config file. Widths, margins, colors, and metrics are compiled in.
+- Notification count watches `org.freedesktop.Notifications.Notify` method
+  calls in D-Bus monitor mode; it is a heuristic, not a full notification
+  model.
+- Bluetooth hover is currently a debug behavior. Click and hover share the
+  same open state.
+- Battery expects a system-scope battery; some laptops expose only device scope.
+- Long window titles are truncated to 23 characters.
+- The JSON lookup is targeted, not a full parser.
+- Clock uses local time.
+- Bluetooth and notifications need a running session bus; Bluetooth also needs
+  BlueZ on the system bus.
