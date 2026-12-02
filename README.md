@@ -85,7 +85,8 @@ systemctl --user daemon-reload
   `WS 3 GEOMETRY DASH`. The title is uppercased, stripped to drawable
   characters, and truncated to 23 characters.
 - Center: local wall-clock time in `HH:MM:SS`.
-- Right: five compact metrics, for example `C43 R59 T54 S37 B--`.
+- Right: four compact metrics, for example `C43 R59 T54 S37`, plus `B` when a
+  system battery exists, for example `C43 R59 T54 S37 B86`.
   - `C`: busy CPU percentage from the `/proc/stat` delta since the last tick.
   - `R`: used RAM percentage, `MemTotal - MemAvailable` from `/proc/meminfo`.
   - `T`: CPU temperature in degrees Celsius from
@@ -93,7 +94,8 @@ systemctl --user daemon-reload
   - `S`: used space on `/` as a percentage, read with `libc::statvfs`.
   - `B`: system battery percentage from `/sys/class/power_supply`. Only
     supplies with `type=Battery` and `scope=System` count, so peripheral
-    batteries are ignored. A desktop without a system battery shows `B--`.
+    batteries are ignored. The slot is omitted on a desktop without a system
+    battery.
 - Far right: Bluetooth status (`BT ON`, `BT OFF`, or `BT --`) and notification
   count (`N 0`, `N 1`, etc.).
 - Hover or click the Bluetooth status to reveal connected device names.
@@ -116,7 +118,7 @@ that cannot be read also shows `--` and never stops the bar.
 | Battery | `/sys/class/power_supply` | a few small file reads |
 | Bluetooth | BlueZ `GetManagedObjects` on the system bus | one call, then event-driven updates |
 | Bluetooth devices | BlueZ `Device1.Connected` objects | included in the same snapshot |
-| Notifications | `org.freedesktop.Notifications.Notify` on the session bus | event-driven D-Bus monitor, no subprocess |
+| Notifications | new `org.freedesktop.Notifications.Notify` calls on the session bus | event-driven D-Bus monitor, no subprocess |
 
 No process is spawned for workspace, metrics, Bluetooth, or notifications.
 `hyprctl`, `bluetoothctl`, and `dbus-monitor` are not required while running;
@@ -167,7 +169,8 @@ cargo test
 
 Tests cover `/proc/meminfo` parsing, percentage rounding, CPU delta
 calculation, targeted JSON string extraction, label sanitizing, metric
-formatting, BlueZ object parsing, Bluetooth hit-test bounds, and dynamic panel
+formatting, the omitted desktop battery slot, notification `replaces_id`
+parsing, BlueZ object parsing, Bluetooth hit-test bounds, and dynamic panel
 sizing.
 
 ## Current limitations
@@ -175,12 +178,14 @@ sizing.
 - One output only; multi-output per-bar handling is not implemented.
 - No HiDPI buffer scale.
 - No config file. Widths, margins, colors, and metrics are compiled in.
-- Notification count watches `org.freedesktop.Notifications.Notify` method
-  calls in D-Bus monitor mode; it is a heuristic, not a full notification
-  model.
+- Notification count watches new `org.freedesktop.Notifications.Notify` method
+  calls in D-Bus monitor mode. Calls with a non-zero `replaces_id` update an
+  existing notification and are not counted. Expiry and dismissal are not
+  tracked, so the count is a session total, not an unread count.
 - Bluetooth hover is currently a debug behavior. Click and hover share the
   same open state.
-- Battery expects a system-scope battery; some laptops expose only device scope.
+- Battery expects a system-scope battery; device-scope batteries such as a
+  wireless mouse are ignored.
 - Long window titles are truncated to 23 characters.
 - The JSON lookup is targeted, not a full parser.
 - Clock uses local time.
