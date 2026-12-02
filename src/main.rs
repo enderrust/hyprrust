@@ -35,12 +35,13 @@
 //! - Temperature: `/sys/class/thermal/thermal_zone*/temp`.
 //! - Storage: `libc::statvfs("/")`.
 //! - Battery: `type=Battery`, `scope=System` under `/sys/class/power_supply`.
+//!   The metric is omitted when no system battery exists.
 //! - Bluetooth: BlueZ `ObjectManager` on the system bus, updated on signals.
-//! - Notifications: `org.freedesktop.Notifications.Notify` in D-Bus monitor
-//!   mode on the session bus.
+//! - Notifications: new `org.freedesktop.Notifications.Notify` calls in D-Bus
+//!   monitor mode on the session bus; updates with `replaces_id` are ignored.
 //!
 //! Every source is optional. A failed read renders `--` for that metric and
-//! never stops the bar.
+//! never stops the bar; an absent system battery omits the whole `B` slot.
 //!
 //! There are no timer threads, timer file descriptors, font or GPU libraries,
 //! and no continuous rendering. `draw_bar` fills pixels directly; text uses a
@@ -90,8 +91,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_l
 use zbus::{
     MatchRule,
     blocking::{Connection as DBusConnection, MessageIterator, Proxy as DBusProxy},
-    message::Type as MessageType,
-    zvariant::{OwnedObjectPath, OwnedValue},
+    message::{Message, Type as MessageType},
+    zvariant::{OwnedObjectPath, OwnedValue, Structure},
 };
 
 /// Width of the centered bar in surface-local pixels.
@@ -283,11 +284,25 @@ fn notification_loop(connection: DBusConnection, mut writer: UnixStream) {
     }
 
     let mut messages = MessageIterator::from(connection);
-    while let Some(Ok(_)) = messages.next() {
-        if writer.write_all(b"N").is_err() {
+    while let Some(Ok(message)) = messages.next() {
+        // A non-zero `replaces_id` updates an existing notification. Counting
+        // it again would inflate the counter on every progress update.
+        if notification_replaces_id(&message).is_some_and(|id| id == 0)
+            && writer.write_all(b"N").is_err()
+        {
             break;
         }
     }
+}
+
+/// Returns the `replaces_id` from a notification `Notify` call body.
+///
+/// The body is `susssasa{sv}i`; `replaces_id` is the second field. A parse
+/// failure returns `None` and the call is not counted.
+fn notification_replaces_id(message: &Message) -> Option<u32> {
+    let body = message.body();
+    let structure: Structure<'_> = body.deserialize().ok()?;
+    structure.fields().get(1)?.downcast_ref::<u32>().ok()
 }
 
 /// Watches BlueZ property changes and refreshes the shared snapshot.
@@ -864,14 +879,38 @@ fn system_status(cpu_prev: &mut Option<(u64, u64)>) -> String {
     };
     *cpu_prev = current;
 
-    format!(
-        "{} {} {} {} {}",
-        metric('C', cpu),
-        metric('R', memory_percent_now().map(u32::from)),
-        metric('T', temperature_celsius()),
-        metric('S', storage_percent().map(u32::from)),
-        metric('B', battery_percent().map(u32::from)),
+    metric_group(
+        cpu,
+        memory_percent_now().map(u32::from),
+        temperature_celsius(),
+        storage_percent().map(u32::from),
+        battery_percent().map(u32::from),
     )
+}
+
+/// Formats the right-hand metric group.
+///
+/// The battery slot is omitted when no system battery exists, so a desktop
+/// does not show a permanent `B--`.
+fn metric_group(
+    cpu: Option<u32>,
+    ram: Option<u32>,
+    temperature: Option<u32>,
+    storage: Option<u32>,
+    battery: Option<u32>,
+) -> String {
+    let mut parts = vec![
+        metric('C', cpu),
+        metric('R', ram),
+        metric('T', temperature),
+        metric('S', storage),
+    ];
+
+    if battery.is_some() {
+        parts.push(metric('B', battery));
+    }
+
+    parts.join(" ")
 }
 
 /// Drains notification events from the D-Bus worker and counts them.
@@ -2086,6 +2125,49 @@ mod tests {
     fn metric_formats_value_or_placeholder() {
         assert_eq!(metric('C', Some(12)), "C12");
         assert_eq!(metric('B', None), "B--");
+    }
+
+    #[test]
+    fn metric_group_omits_missing_battery() {
+        assert_eq!(
+            metric_group(Some(1), Some(2), Some(3), Some(4), None),
+            "C1 R2 T3 S4"
+        );
+        assert_eq!(
+            metric_group(Some(1), None, Some(3), Some(4), Some(5)),
+            "C1 R-- T3 S4 B5"
+        );
+    }
+
+    #[test]
+    fn notification_replaces_id_is_read_from_body() {
+        let new = notify_message(0);
+        assert_eq!(notification_replaces_id(&new), Some(0));
+
+        let update = notify_message(42);
+        assert_eq!(notification_replaces_id(&update), Some(42));
+    }
+
+    fn notify_message(replaces_id: u32) -> Message {
+        let body = (
+            "app".to_string(),
+            replaces_id,
+            String::new(),
+            "summary".to_string(),
+            "body".to_string(),
+            Vec::<String>::new(),
+            HashMap::<String, OwnedValue>::new(),
+            5000i32,
+        );
+
+        Message::method_call("/org/freedesktop/Notifications", "Notify")
+            .unwrap()
+            .interface("org.freedesktop.Notifications")
+            .unwrap()
+            .destination("org.freedesktop.Notifications")
+            .unwrap()
+            .build(&body)
+            .unwrap()
     }
 
     #[test]
