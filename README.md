@@ -1,9 +1,25 @@
 # Hyprrust P3
 
 Small top-centered Wayland status bar prototype. It uses a
-`zwlr_layer_surface_v1` layer surface, direct shared-memory rendering, and a
-single-threaded event loop. No GPU renderer, font library, config parser, or
-background threads.
+`zwlr_layer_surface_v1` layer surface, direct shared-memory rendering,
+`cosmic-text` for shaped text, and a single-threaded event loop. No GPU
+renderer, config parser, or background threads. The Google Sans Flex font is
+bundled in `assets/fonts/` and embedded in the binary.
+
+## Source layout
+
+- `main.rs`: startup, surface creation, teardown.
+- `runtime.rs`: event loop and one-second tick.
+- `state.rs`: shared runtime state and shutdown signal.
+- `wayland.rs`: registry, seat, pointer, layer, buffer dispatch.
+- `panel.rs`: Bluetooth panel size and open/close transitions.
+- `render.rs`: frame commit gates.
+- `draw.rs`: bar and panel pixel drawing.
+- `text.rs`: cosmic-text shaping and raster cache.
+- `dbus.rs`: notification and BlueZ workers.
+- `metrics.rs`: clock, system metrics, Hyprland label.
+- `shm.rs`: shared-memory buffers.
+- `layout.rs`: fixed layout constants.
 
 ## Requirements
 
@@ -11,8 +27,10 @@ background threads.
 - A Rust toolchain compatible with edition 2024.
 - A D-Bus session bus and BlueZ on the system bus for notifications and
   Bluetooth status.
-- Cargo dependencies `libc`, `wayland-client`, `wayland-protocols-wlr`, and
-  `zbus`.
+- Cargo dependencies `cosmic-text`, `libc`, `wayland-client`,
+  `wayland-protocols-wlr`, and `zbus`.
+- The bundled Google Sans Flex font (`assets/fonts/`, SIL Open Font License).
+  System fallback fonts cover CJK and emoji in window titles.
 
 ## Build and run from source
 
@@ -82,8 +100,9 @@ systemctl --user daemon-reload
 ## What is displayed
 
 - Left: active workspace and focused-window title, for example
-  `WS 3 GEOMETRY DASH`. The title is uppercased, stripped to drawable
-  characters, and truncated to 23 characters.
+  `WS 3 GEOMETRY DASH`. The title is uppercased, control characters are
+  removed, non-ASCII text is kept, and the measured result is truncated to fit
+  the left region.
 - Center: local wall-clock time in `HH:MM:SS`.
 - Right: four compact metrics, for example `C43 R59 T54 S37`, plus `B` when a
   system battery exists, for example `C43 R59 T54 S37 B86`.
@@ -157,8 +176,8 @@ Outside Hyprland the left label falls back to `WS ?`.
 - No continuous rendering. The clock causes at most one redraw per second.
 - The loop sleeps in `poll` until a Wayland event, a notification, or the next
   tick. Bluetooth changes wake it through the shared snapshot on the next tick.
-- Local benchmark on the tested machine: about 5.3MB RSS while idle, 1 CPU
-  tick per 20 seconds (about 0.05% of one core), and a 3.36MB stripped release
+- Local benchmark on the tested machine: about 18MB RSS while idle, 1 CPU
+  tick per 20 seconds (about 0.05% of one core), and a 9.6MB stripped release
   binary. Measure again before making release claims.
 
 ## Tests
@@ -168,10 +187,10 @@ cargo test
 ```
 
 Tests cover `/proc/meminfo` parsing, percentage rounding, CPU delta
-calculation, targeted JSON string extraction, label sanitizing, metric
+calculation, targeted JSON string extraction, Unicode label cleaning, metric
 formatting, the omitted desktop battery slot, notification `replaces_id`
-parsing, BlueZ object parsing, Bluetooth hit-test bounds, and dynamic panel
-sizing.
+parsing, text blending and clipping, BlueZ object parsing, Bluetooth hit-test
+bounds, and measured panel sizing.
 
 ## Current limitations
 
@@ -186,7 +205,11 @@ sizing.
   same open state.
 - Battery expects a system-scope battery; device-scope batteries such as a
   wireless mouse are ignored.
-- Long window titles are truncated to 23 characters.
+- Long window titles are capped at 23 characters, then truncated to the
+  measured left-region width.
+- The bundled variable font covers Latin text; missing glyphs fall back to
+  system fonts. The glyph cache is cleared every 4096 draws instead of being
+  LRU-bounded; profile before changing that policy.
 - The JSON lookup is targeted, not a full parser.
 - Clock uses local time.
 - Bluetooth and notifications need a running session bus; Bluetooth also needs

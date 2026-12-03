@@ -1,0 +1,173 @@
+//! Text shaping, measurement, and rasterization on the bar's pixel slice.
+//!
+//! `cosmic-text` shapes the bundled font, with system fallback for glyphs it
+//! lacks, so CJK and emoji still render without per-language tables. A
+//! `SwashCache` keeps rasterized glyphs between frames; it is cleared
+//! periodically to bound memory growth from changing window titles.
+
+use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight};
+
+/// Bundled UI font, so every checkout renders the same thick, neutral text.
+const FONT: &[u8] = include_bytes!("../assets/fonts/GoogleSansFlex.ttf");
+/// Family name declared inside `FONT`.
+const FONT_FAMILY: &str = "Google Sans Flex";
+const ATTRS: Attrs<'static> = Attrs::new()
+    .family(Family::Name(FONT_FAMILY))
+    .weight(Weight::SEMIBOLD);
+
+/// Body and panel text size in pixels.
+pub const TEXT_SIZE: f32 = 20.0;
+/// Line box used by the layout. The bar is 32px tall, so this fits with margin.
+pub const LINE_HEIGHT: f32 = 24.0;
+/// Clear the glyph cache after this many draws.
+///
+/// shortcut: time-based bound, not an LRU; replace if profiling shows the
+/// cache still grows too much within one window.
+const CACHE_RESET_DRAWS: u64 = 4096;
+
+/// Owns the font database and the raster cache for all bar surfaces.
+pub struct TextRenderer {
+    font_system: FontSystem,
+    cache: SwashCache,
+    draws: u64,
+}
+
+impl TextRenderer {
+    /// Loads the bundled font plus system fallbacks for missing glyphs.
+    pub fn new() -> Self {
+        let mut font_system = FontSystem::new();
+        font_system.db_mut().load_font_data(FONT.to_vec());
+
+        Self {
+            font_system,
+            cache: SwashCache::new(),
+            draws: 0,
+        }
+    }
+
+    /// Returns the shaped width of one line in pixels.
+    pub fn measure(&mut self, text: &str) -> u32 {
+        let mut buffer = Buffer::new(&mut self.font_system, Metrics::new(TEXT_SIZE, LINE_HEIGHT));
+        buffer.set_size(None, None);
+        buffer.set_text(text, &ATTRS, Shaping::Advanced, None);
+        buffer.shape_until_scroll(&mut self.font_system, false);
+
+        buffer
+            .layout_runs()
+            .map(|run| run.line_w)
+            .fold(0.0, f32::max)
+            .ceil() as u32
+    }
+
+    /// Keeps as much of `text` as fits in `max_width`, ending with an ellipsis.
+    ///
+    /// Returns the original text when it already fits. Per-character fits are
+    /// fine here: labels are short and measured at most once per redraw.
+    pub fn fit(&mut self, text: &str, max_width: u32) -> String {
+        if self.measure(text) <= max_width {
+            return text.to_string();
+        }
+
+        let mut chars: Vec<char> = text.chars().collect();
+        while !chars.is_empty() {
+            chars.pop();
+            let mut candidate: String = chars.iter().collect();
+            candidate.push('…');
+
+            if self.measure(&candidate) <= max_width {
+                return candidate;
+            }
+        }
+
+        String::new()
+    }
+
+    /// Draws one line at surface-local `(x, y)`.
+    ///
+    /// The callback writes one blended pixel at a time, matching the direct
+    /// ARGB8888 renderer. Out-of-bounds pixels are clipped.
+    pub fn draw(
+        &mut self,
+        pixels: &mut [u8],
+        buffer_width: u32,
+        buffer_height: u32,
+        x: u32,
+        y: u32,
+        text: &str,
+        color: (u8, u8, u8),
+    ) {
+        let mut buffer = Buffer::new(&mut self.font_system, Metrics::new(TEXT_SIZE, LINE_HEIGHT));
+        buffer.set_size(None, None);
+        buffer.set_text(text, &ATTRS, Shaping::Advanced, None);
+
+        let (r, g, b) = color;
+        buffer.draw(
+            &mut self.font_system,
+            &mut self.cache,
+            Color::rgb(r, g, b),
+            |glyph_x, glyph_y, width, height, pixel| {
+                let (r, g, b, a) = pixel.as_rgba_tuple();
+
+                for row in 0..height as i32 {
+                    for column in 0..width as i32 {
+                        blend_pixel(
+                            pixels,
+                            buffer_width,
+                            buffer_height,
+                            x as i32 + glyph_x + column,
+                            y as i32 + glyph_y + row,
+                            (r, g, b, a),
+                        );
+                    }
+                }
+            },
+        );
+
+        self.draws += 1;
+        if self.draws % CACHE_RESET_DRAWS == 0 {
+            self.cache = SwashCache::new();
+        }
+    }
+}
+
+/// Source-over blends one RGBA pixel into a BGRA slice.
+fn blend_pixel(
+    pixels: &mut [u8],
+    buffer_width: u32,
+    buffer_height: u32,
+    x: i32,
+    y: i32,
+    (r, g, b, a): (u8, u8, u8, u8),
+) {
+    if x < 0 || y < 0 || x >= buffer_width as i32 || y >= buffer_height as i32 {
+        return;
+    }
+
+    let offset = ((y as u32 * buffer_width + x as u32) * 4) as usize;
+    let alpha = a as u32;
+    let inverse = 255 - alpha;
+
+    for (index, source) in [b, g, r].into_iter().enumerate() {
+        let destination = pixels[offset + index] as u32;
+        pixels[offset + index] =
+            ((source as u32 * alpha + destination * inverse + 127) / 255) as u8;
+    }
+    pixels[offset + 3] = 255;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blend_uses_source_over_and_clips() {
+        let mut pixels = [0u8, 0, 0, 255, 0, 0, 0, 255];
+
+        blend_pixel(&mut pixels, 2, 1, 0, 0, (255, 255, 255, 128));
+        assert_eq!(pixels[..4], [128, 128, 128, 255]);
+
+        blend_pixel(&mut pixels, 2, 1, -1, 0, (255, 0, 0, 255));
+        blend_pixel(&mut pixels, 2, 1, 2, 0, (255, 0, 0, 255));
+        assert_eq!(pixels[4..8], [0, 0, 0, 255]);
+    }
+}
