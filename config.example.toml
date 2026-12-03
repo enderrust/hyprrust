@@ -1,0 +1,165 @@
+# Hyprrust configuration.
+#
+# Copy this file to ~/.config/hyprrust/config.toml and edit it. Every value
+# below is a default; delete a line to keep the built-in default.
+#
+# Hyprrust checks this file once per second and applies valid changes without a
+# restart. An invalid file is rejected and the last working config keeps
+# running; a centered `CONFIG ERROR` message appears until the file is
+
+[bar]
+# Surface size in pixels.
+width = 1000
+height = 32
+# top | bottom
+position = "top"
+# left | center | right
+align = "center"
+# Gap between the bar and the screen edge.
+margin_x = 0
+margin_y = 6
+# Inset for module content.
+padding = 12
+# Default space between modules.
+gap = 8
+# Corner radius. Clamped to half the bar height.
+radius = 16
+# background | bottom | top | overlay. A change needs a restart.
+layer = "overlay"
+# Space reserved for the bar. 0 reserves nothing.
+exclusive_zone = 38
+background = "#1b1f25"
+border_width = 0
+border_color = "#00000000"
+
+[font]
+family = "Google Sans Flex"
+# Optional font file loaded directly, e.g. "~/.local/share/fonts/MyFont.ttf".
+# Set family to the name inside that file. Empty uses the bundled subset.
+path = ""
+size = 20.0
+line_height = 24.0
+# 1..1000, matching CSS weights used by the font.
+weight = 600
+
+[panel]
+# below | above. The panel stays in the bar's reserved layer area.
+position = "below"
+offset_x = 0
+offset_y = 0
+padding_x = 12
+padding_y = 8
+min_width = 228
+max_width = 480
+max_rows = 4
+title = "BLUETOOTH DEVICES"
+empty = "NO DEVICES"
+# Device row template. {name} is the connected device name.
+format = "{name}"
+title_gap = 2
+row_gap = 2
+background = "#232830"
+title_color = "#c8d2dc"
+item_color = "#b4bec8"
+muted_color = "#8c96a0"
+
+# Modules render in file order inside their zone. Delete a block to hide it.
+# Common fields:
+#   zone          left | center | right
+#   type          workspace | window | clock | cpu | ram | temp | storage |
+#                 battery | bluetooth | notifications | text | separator
+#   format        template; available keys depend on the type
+#   color         #RGB, #RRGGBB, #RRGGBBAA, or "transparent"
+#   size          font size override
+#   weight        font weight override
+#   max_width     truncate with an ellipsis at this width
+#   hide_if_missing  omit the module when its data source has no value
+#   gap           spacing before this module
+#   width/height  separator size
+#   text          literal text for the "text" type
+
+[[module]]
+zone = "left"
+type = "workspace"
+format = "WS {name} {title}"
+color = "#bec6d0"
+max_width = 276
+
+[[module]]
+zone = "left"
+type = "separator"
+width = 1
+height = 20
+gap = 12
+color = "#414852"
+
+[[module]]
+zone = "center"
+type = "clock"
+format = "%H:%M:%S"
+color = "#e1e5eb"
+
+[[module]]
+zone = "right"
+type = "separator"
+width = 1
+height = 20
+color = "#414852"
+
+[[module]]
+zone = "right"
+type = "cpu"
+format = "C{value}"
+gap = 4
+color = "#96a0ac"
+
+[[module]]
+zone = "right"
+type = "ram"
+format = "R{value}"
+gap = 4
+color = "#96a0ac"
+
+[[module]]
+zone = "right"
+type = "temp"
+format = "T{value}"
+gap = 4
+color = "#96a0ac"
+
+[[module]]
+zone = "right"
+type = "storage"
+format = "S{value}"
+gap = 4
+color = "#96a0ac"
+
+[[module]]
+zone = "right"
+type = "battery"
+format = "B{value}"
+gap = 4
+hide_if_missing = true
+color = "#96a0ac"
+
+[[module]]
+zone = "right"
+type = "separator"
+width = 1
+height = 20
+gap = 12
+color = "#414852"
+
+[[module]]
+zone = "right"
+type = "bluetooth"
+format = "BT {state}"
+gap = 4
+color = "#78c88c"
+
+[[module]]
+zone = "right"
+type = "notifications"
+format = "N {count}"
+gap = 8
+color = "#8cb4dc"

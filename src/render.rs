@@ -3,7 +3,8 @@
 use std::error::Error;
 
 use crate::{
-    draw::{draw_bar, draw_panel},
+    draw::{BarData, draw_bar, draw_panel},
+    panel::{resize_panel, set_panel_open, update_panel_margin},
     state::State,
 };
 
@@ -16,32 +17,50 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
 
-    let bt_label = match state.bluetooth_on {
-        Some(true) => "BT ON",
-        Some(false) => "BT OFF",
-        None => "BT --",
-    };
-
     if state.buffer_released
         && let Some(surface) = state.surface.as_ref()
         && let Some(buffer) = state.buffer.as_mut()
     {
-        draw_bar(
+        let data = BarData {
+            workspace: &state.workspace_name,
+            window_title: &state.window_title,
+            window_class: &state.window_class,
+            metrics: state.metrics,
+            bluetooth_on: state.bluetooth_on,
+            notifications: state.notifications,
+        };
+
+        let layout = draw_bar(
             buffer.mapping.bytes_mut(),
             buffer.width,
             buffer.height,
             &mut state.text,
-            &state.workspace,
-            &state.clock,
-            &state.metrics,
-            bt_label,
-            state.notifications,
+            &state.config,
+            &data,
+            state.config_error.as_deref(),
         );
 
         surface.attach(Some(&buffer.proxy), 0, 0);
         surface.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
         surface.commit();
         state.buffer_released = false;
+
+        let trigger = layout.bluetooth_trigger();
+        state.bar_layout = layout;
+
+        // A config reload can remove the only Bluetooth module.
+        if state.panel_open && state.bar_layout.bluetooth_boxes.is_empty() {
+            set_panel_open(state, false);
+        }
+
+        // The panel follows the rendered Bluetooth module, not a fixed x.
+        if state.panel_trigger_x != trigger {
+            state.panel_trigger_x = trigger;
+            update_panel_margin(state);
+            if state.panel_open {
+                resize_panel(state);
+            }
+        }
     }
 
     if state.panel_released
@@ -65,6 +84,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             buffer.height,
             &mut state.text,
             state.panel_progress,
+            &state.config,
             &state.bluetooth_devices,
         );
 

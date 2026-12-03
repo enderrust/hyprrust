@@ -12,21 +12,13 @@ use cosmic_text::{
     Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, fontdb,
 };
 
+use crate::config::{FontConfig, TextStyle};
+
 /// Bundled UI font, so every checkout renders the same thick, neutral text.
 ///
 /// Subset to Latin, punctuation, and symbols at weight 600 and optical size 20
 /// to keep it under 100 KB. Missing glyphs trigger a one-time system scan.
 const FONT: &[u8] = include_bytes!("../assets/fonts/GoogleSansFlex-SemiBold.ttf");
-/// Family name declared inside `FONT`.
-const FONT_FAMILY: &str = "Google Sans Flex";
-const ATTRS: Attrs<'static> = Attrs::new()
-    .family(Family::Name(FONT_FAMILY))
-    .weight(Weight::SEMIBOLD);
-
-/// Body and panel text size in pixels.
-pub const TEXT_SIZE: f32 = 20.0;
-/// Line box used by the layout. The bar is 32px tall, so this fits with margin.
-pub const LINE_HEIGHT: f32 = 24.0;
 /// Clear the glyph cache after this many draws.
 ///
 /// shortcut: time-based bound, not an LRU; replace if profiling shows the
@@ -36,22 +28,41 @@ const CACHE_RESET_DRAWS: u64 = 4096;
 /// Owns the font database and the raster cache for all bar surfaces.
 pub struct TextRenderer {
     font_system: FontSystem,
+    /// Family name resolved from configuration.
+    family: String,
+    /// Custom font bytes loaded directly, if any.
+    custom: Option<Vec<u8>>,
     /// True after system fonts were scanned for a missing glyph.
     system_fonts: bool,
     cache: SwashCache,
     draws: u64,
-    /// Fitted strings keyed by source text and maximum width.
-    fits: HashMap<(String, u32), String>,
+    /// Fitted strings keyed by source text, maximum width, size, and weight.
+    fits: HashMap<(String, u32, u32, u16), String>,
 }
 
 impl TextRenderer {
-    /// Loads only the bundled subset; system fonts wait for a missing glyph.
-    pub fn new() -> Self {
+    /// Loads the configured font. A broken custom path falls back to bundled.
+    pub fn new(font: &FontConfig) -> Self {
+        let custom = font
+            .resolved_path()
+            .and_then(|path| match std::fs::read(&path) {
+                Ok(bytes) => Some(bytes),
+                Err(error) => {
+                    eprintln!("Cannot read font file {}: {error}", path.display());
+                    None
+                }
+            });
+
         let mut db = fontdb::Database::new();
-        db.load_font_data(FONT.to_vec());
+        match &custom {
+            Some(bytes) => db.load_font_data(bytes.clone()),
+            None => db.load_font_data(FONT.to_vec()),
+        }
 
         Self {
             font_system: FontSystem::new_with_locale_and_db("en-US".to_string(), db),
+            family: font.family.clone(),
+            custom,
             system_fonts: false,
             cache: SwashCache::new(),
             draws: 0,
@@ -59,13 +70,22 @@ impl TextRenderer {
         }
     }
 
+    fn attrs(&self, weight: u16) -> Attrs<'_> {
+        Attrs::new()
+            .family(Family::Name(&self.family))
+            .weight(Weight(weight))
+    }
+
     /// Returns the shaped width of one line in pixels.
-    pub fn measure(&mut self, text: &str) -> u32 {
+    pub fn measure(&mut self, text: &str, style: TextStyle) -> u32 {
         self.ensure_fallback(text);
 
-        let mut buffer = Buffer::new(&mut self.font_system, Metrics::new(TEXT_SIZE, LINE_HEIGHT));
+        let mut buffer = Buffer::new(
+            &mut self.font_system,
+            Metrics::new(style.size, style.line_height),
+        );
         buffer.set_size(None, None);
-        buffer.set_text(text, &ATTRS, Shaping::Advanced, None);
+        buffer.set_text(text, &self.attrs(style.weight), Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut self.font_system, false);
 
         buffer
@@ -79,13 +99,18 @@ impl TextRenderer {
     ///
     /// Returns the original text when it already fits. Per-character fits are
     /// fine here: labels are short and measured at most once per redraw.
-    pub fn fit(&mut self, text: &str, max_width: u32) -> String {
-        let key = (text.to_string(), max_width);
+    pub fn fit(&mut self, text: &str, max_width: u32, style: TextStyle) -> String {
+        let key = (
+            text.to_string(),
+            max_width,
+            style.size.to_bits(),
+            style.weight,
+        );
         if let Some(cached) = self.fits.get(&key) {
             return cached.clone();
         }
 
-        let fitted = if self.measure(text) <= max_width {
+        let fitted = if self.measure(text, style) <= max_width {
             text.to_string()
         } else {
             let mut chars: Vec<char> = text.chars().collect();
@@ -96,7 +121,7 @@ impl TextRenderer {
                 let mut candidate: String = chars.iter().collect();
                 candidate.push('…');
 
-                if self.measure(&candidate) <= max_width {
+                if self.measure(&candidate, style) <= max_width {
                     result = candidate;
                     break;
                 }
@@ -121,21 +146,26 @@ impl TextRenderer {
         x: u32,
         y: u32,
         text: &str,
-        color: (u8, u8, u8),
+        style: TextStyle,
+        color: crate::config::Color,
     ) {
         self.ensure_fallback(text);
 
-        let mut buffer = Buffer::new(&mut self.font_system, Metrics::new(TEXT_SIZE, LINE_HEIGHT));
+        let mut buffer = Buffer::new(
+            &mut self.font_system,
+            Metrics::new(style.size, style.line_height),
+        );
         buffer.set_size(None, None);
-        buffer.set_text(text, &ATTRS, Shaping::Advanced, None);
+        buffer.set_text(text, &self.attrs(style.weight), Shaping::Advanced, None);
 
-        let (r, g, b) = color;
+        let alpha = color.a as u32;
         buffer.draw(
             &mut self.font_system,
             &mut self.cache,
-            Color::rgb(r, g, b),
+            Color::rgb(color.r, color.g, color.b),
             |glyph_x, glyph_y, width, height, pixel| {
                 let (r, g, b, a) = pixel.as_rgba_tuple();
+                let a = ((a as u32 * alpha + 127) / 255) as u8;
 
                 for row in 0..height as i32 {
                     for column in 0..width as i32 {
@@ -166,7 +196,10 @@ impl TextRenderer {
         }
 
         let mut font_system = FontSystem::new();
-        font_system.db_mut().load_font_data(FONT.to_vec());
+        match &self.custom {
+            Some(bytes) => font_system.db_mut().load_font_data(bytes.clone()),
+            None => font_system.db_mut().load_font_data(FONT.to_vec()),
+        }
         self.font_system = font_system;
         self.system_fonts = true;
         self.cache = SwashCache::new();

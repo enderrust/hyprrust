@@ -1,9 +1,9 @@
-//! Hyprrust: a small, top-centered Wayland status bar.
+//! Hyprrust: a small, configurable Wayland status bar for Hyprland.
 //!
-//! `main` only installs signal handlers, connects to Wayland, creates the
-//! layer surfaces, and hands the state to the runtime loop. Feature code lives
-//! in `dbus`, `metrics`, `draw`, `render`, `panel`, `wayland`, `shm`, and
-//! `text`.
+//! `main` installs signal handlers, loads configuration, connects to Wayland,
+//! creates the layer surfaces, and hands the state to the runtime loop. Feature
+//! code lives in `config`, `dbus`, `metrics`, `draw`, `render`, `panel`,
+//! `wayland`, `shm`, and `text`.
 //!
 //! Data sources: Hyprland IPC, `libc::localtime_r`, `/proc/stat`,
 //! `/proc/meminfo`, `/sys/class/thermal`, `statvfs`, `/sys/class/power_supply`,
@@ -13,6 +13,7 @@
 //! no continuous rendering. `draw_bar` fills pixels directly; `text` shapes
 //! and rasterizes through cosmic-text and the bundled font.
 
+mod config;
 mod dbus;
 mod draw;
 mod layout;
@@ -32,16 +33,19 @@ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_l
 
 use crate::{
     dbus::DbusMonitor,
-    layout::{APP_ID, BAR_HEIGHT, BAR_MARGIN_TOP, BAR_WIDTH},
-    metrics::{WorkspaceMonitor, local_clock, system_status},
-    panel::{panel_left_margin, panel_size},
+    layout::APP_ID,
+    metrics::{WorkspaceMonitor, clock_signature, sample_metrics},
+    panel::{panel_anchor, panel_margins, panel_size},
     runtime::run,
     state::{BarRole, PanelRole, State, install_signal_handlers},
     text::TextRenderer,
+    wayland::{bar_anchor, bar_margins, layer_from_setting},
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
     install_signal_handlers();
+
+    let (config_path, config, config_error, config_mtime) = config::load_startup();
 
     let conn = Connection::connect_to_env()?;
     let mut queue = conn.new_event_queue();
@@ -49,16 +53,26 @@ fn main() -> Result<(), Box<dyn Error>> {
     let _registry = conn.display().get_registry(&qh, ());
 
     let mut cpu_prev = metrics::cpu_sample();
+    let initial_metrics = sample_metrics(&mut cpu_prev);
     let workspace_monitor = WorkspaceMonitor::start();
+    let workspace = workspace_monitor.snapshot();
     let dbus_monitor = DbusMonitor::start();
     let initial_bluetooth = dbus_monitor
         .as_ref()
         .map(DbusMonitor::bluetooth_snapshot)
         .unwrap_or_default();
-    let mut text = TextRenderer::new();
-    let initial_panel = panel_size(&initial_bluetooth.devices, |label| text.measure(label));
+    let mut text = TextRenderer::new(&config.font);
+    let style = config.font.style(None);
+    let initial_panel = panel_size(&config, &initial_bluetooth.devices, |label| {
+        text.measure(label, style)
+    });
+    let clock = clock_signature(&config.modules);
     let mut state = State {
         running: true,
+        config,
+        config_path,
+        config_mtime,
+        config_error,
         compositor: None,
         shm: None,
         layer_shell: None,
@@ -77,13 +91,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         panel_configured: false,
         panel_width: 0,
         panel_height: 0,
+        panel_trigger_x: None,
         dirty: true,
         argb8888_supported: false,
-        workspace: workspace_monitor.snapshot(),
+        workspace_name: workspace.name,
+        window_title: workspace.title,
+        window_class: workspace.class,
         workspace_monitor,
-        clock: local_clock(),
-        metrics: system_status(&mut cpu_prev),
+        clock,
+        metrics: initial_metrics,
         cpu_prev,
+        bar_layout: Default::default(),
         bluetooth_on: initial_bluetooth.powered,
         bluetooth_devices: initial_bluetooth.devices,
         panel_open: false,
@@ -129,15 +147,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     let layer_surface = layer_shell.get_layer_surface(
         &surface,
         None,
-        zwlr_layer_shell_v1::Layer::Overlay,
+        layer_from_setting(state.config.bar.layer),
         APP_ID.to_string(),
         &qh,
         BarRole,
     );
-    layer_surface.set_size(BAR_WIDTH, BAR_HEIGHT);
-    layer_surface.set_anchor(zwlr_layer_surface_v1::Anchor::Top);
-    layer_surface.set_margin(BAR_MARGIN_TOP as i32, 0, 0, 0);
-    layer_surface.set_exclusive_zone((BAR_HEIGHT + BAR_MARGIN_TOP) as i32);
+    let (top, right, bottom, left) = bar_margins(&state.config);
+    layer_surface.set_size(state.config.bar.width, state.config.bar.height);
+    layer_surface.set_anchor(bar_anchor(&state.config));
+    layer_surface.set_margin(top, right, bottom, left);
+    layer_surface.set_exclusive_zone(state.config.bar.exclusive_zone as i32);
     layer_surface.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
     state.surface = Some(surface);
     state.layer_surface = Some(layer_surface);
@@ -155,9 +174,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     state.panel_width = panel_width;
     state.panel_height = panel_height;
     panel_layer.set_size(panel_width, panel_height);
-    panel_layer
-        .set_anchor(zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Left);
-    panel_layer.set_margin(0, 0, 0, panel_left_margin(state.output_width, panel_width));
+    panel_layer.set_anchor(panel_anchor(&state.config));
+    let (top, right, bottom, left) = panel_margins(
+        &state.config,
+        state.output_width,
+        panel_width,
+        state.panel_trigger_x,
+    );
+    panel_layer.set_margin(top, right, bottom, left);
     panel_layer.set_exclusive_zone(0);
     panel_layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
     state.panel_surface = Some(panel_surface);

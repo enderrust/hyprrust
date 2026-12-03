@@ -10,12 +10,94 @@ use std::{
 use wayland_client::Connection;
 
 use crate::{
-    metrics::{local_clock, system_status},
-    panel::set_panel_open,
+    config,
+    metrics::{clock_signature, sample_metrics},
+    panel::{panel_anchor, resize_panel, set_panel_open, update_panel_margin},
     render::maybe_render,
     state::{State, shutdown_requested},
-    wayland::drain_notifications,
+    text::TextRenderer,
+    wayland::{apply_bar_geometry, drain_notifications, sync_bluetooth},
 };
+
+/// Re-reads the config once per second when its modification time changed.
+///
+/// A broken file never replaces the running bar: the parse error stays visible
+/// until the next successful reload.
+fn reload_config(state: &mut State) {
+    let mtime = config::modified(&state.config_path);
+    if mtime == state.config_mtime {
+        return;
+    }
+    state.config_mtime = mtime;
+
+    match config::Config::load_from(&state.config_path) {
+        Ok(next) => {
+            state.config_error = None;
+            state.dirty = true;
+            if next != state.config {
+                apply_config(state, next);
+            }
+        }
+        Err(error) => {
+            eprintln!("Hyprrust config reload rejected: {error}");
+            state.config_error = Some(short_error(&error));
+            state.dirty = true;
+        }
+    }
+}
+
+/// Applies a validated config and requests only the updates it needs.
+fn apply_config(state: &mut State, next: config::Config) {
+    let old = std::mem::replace(&mut state.config, next);
+
+    let font_changed = old.font != state.config.font;
+    let bar_changed = old.bar != state.config.bar;
+    let layer_changed = old.bar.layer != state.config.bar.layer;
+    let panel_changed = old.panel != state.config.panel;
+
+    if font_changed {
+        state.text = TextRenderer::new(&state.config.font);
+    }
+
+    state.clock = clock_signature(&state.config.modules);
+
+    if bar_changed {
+        apply_bar_geometry(state, layer_changed);
+        update_panel_margin(state);
+    }
+
+    if panel_changed {
+        if let Some(layer_surface) = state.panel_layer.as_ref() {
+            layer_surface.set_anchor(panel_anchor(&state.config));
+        }
+        update_panel_margin(state);
+        if state.panel_open {
+            resize_panel(state);
+        }
+    }
+
+    if state.panel_open
+        && !state
+            .config
+            .modules
+            .iter()
+            .any(|module| module.kind == config::ModuleKind::Bluetooth)
+    {
+        set_panel_open(state, false);
+    }
+
+    state.dirty = true;
+    println!("Hyprrust: config reloaded.");
+}
+
+/// Keeps the in-bar error label short.
+fn short_error(error: &str) -> String {
+    let first = error
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("invalid config");
+    first.chars().take(80).collect()
+}
 
 /// Runs until the compositor closes the surface, a fatal error occurs, or a
 /// shutdown signal arrives.
@@ -43,25 +125,32 @@ pub fn run(
 
         let now = Instant::now();
         if now >= next_tick {
-            let updated_clock = local_clock();
+            reload_config(state);
+
+            let updated_clock = clock_signature(&state.config.modules);
             if updated_clock != state.clock {
                 state.clock = updated_clock;
                 state.dirty = true;
             }
 
-            let updated_workspace = state.workspace_monitor.snapshot();
-            if updated_workspace != state.workspace {
-                state.workspace = updated_workspace;
+            let workspace = state.workspace_monitor.snapshot();
+            if workspace.name != state.workspace_name
+                || workspace.title != state.window_title
+                || workspace.class != state.window_class
+            {
+                state.workspace_name = workspace.name;
+                state.window_title = workspace.title;
+                state.window_class = workspace.class;
                 state.dirty = true;
             }
 
-            let updated_metrics = system_status(&mut state.cpu_prev);
+            let updated_metrics = sample_metrics(&mut state.cpu_prev);
             if updated_metrics != state.metrics {
                 state.metrics = updated_metrics;
                 state.dirty = true;
             }
 
-            crate::wayland::sync_bluetooth(state);
+            sync_bluetooth(state);
             drain_notifications(state);
 
             while next_tick <= now {

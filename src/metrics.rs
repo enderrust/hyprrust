@@ -11,9 +11,17 @@ use std::{
     time::Duration,
 };
 
+/// Workspace name and focused window, refreshed off the UI thread.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WorkspaceInfo {
+    pub(crate) name: String,
+    pub(crate) title: String,
+    pub(crate) class: String,
+}
+
 /// Samples the Hyprland label on a worker thread so IPC never blocks the UI.
 pub(crate) struct WorkspaceMonitor {
-    label: Arc<Mutex<String>>,
+    label: Arc<Mutex<WorkspaceInfo>>,
     _thread: JoinHandle<()>,
 }
 
@@ -30,7 +38,7 @@ impl WorkspaceMonitor {
         }
     }
 
-    pub(crate) fn snapshot(&self) -> String {
+    pub(crate) fn snapshot(&self) -> WorkspaceInfo {
         self.label
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -42,7 +50,7 @@ impl WorkspaceMonitor {
 ///
 /// The event socket avoids two polled queries per second. When it is not
 /// available, fall back to the previous once-per-second poll.
-fn workspace_loop(shared: Arc<Mutex<String>>) {
+fn workspace_loop(shared: Arc<Mutex<WorkspaceInfo>>) {
     loop {
         if let Some(stream) =
             hypr_socket(".socket2.sock").and_then(|path| UnixStream::connect(path).ok())
@@ -64,7 +72,7 @@ fn workspace_loop(shared: Arc<Mutex<String>>) {
     }
 }
 
-fn refresh_label(shared: &Mutex<String>) {
+fn refresh_label(shared: &Mutex<WorkspaceInfo>) {
     let next = workspace_status();
     let mut current = shared.lock().unwrap_or_else(|error| error.into_inner());
     if *current != next {
@@ -91,11 +99,19 @@ fn hypr_socket(name: &str) -> Option<PathBuf> {
     )
 }
 
-/// Returns the current local wall-clock time as `HH:MM:SS`.
+/// Formats the current local time with a `strftime` pattern.
 ///
-/// Uses libc directly to avoid a date/time crate. If `localtime_r` fails,
-/// returns a fixed placeholder so the bar keeps rendering.
-pub(crate) fn local_clock() -> String {
+/// Uses libc directly to avoid a date/time crate. If the pattern or
+/// `localtime_r` fails, returns a fixed placeholder so the bar keeps rendering.
+pub(crate) fn format_clock(format: &str) -> String {
+    if format.is_empty() {
+        return String::new();
+    }
+
+    let Ok(format) = std::ffi::CString::new(format) else {
+        return "--:--:--".to_string();
+    };
+
     unsafe {
         let mut timestamp: libc::time_t = 0;
         libc::time(&mut timestamp);
@@ -106,11 +122,33 @@ pub(crate) fn local_clock() -> String {
             return "--:--:--".to_string();
         }
 
-        format!(
-            "{:02}:{:02}:{:02}",
-            local.tm_hour, local.tm_min, local.tm_sec
-        )
+        let mut buffer = [0u8; 256];
+        let length = libc::strftime(
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            format.as_ptr(),
+            &local,
+        );
+
+        if length == 0 {
+            return "--:--:--".to_string();
+        }
+
+        String::from_utf8_lossy(&buffer[..length]).into_owned()
     }
+}
+
+/// Formats every configured clock module, joined into one change signature.
+pub(crate) fn clock_signature(modules: &[crate::config::ModuleConfig]) -> String {
+    let mut signature = String::new();
+    for module in modules
+        .iter()
+        .filter(|module| module.kind == crate::config::ModuleKind::Clock)
+    {
+        signature.push_str(&format_clock(module.text_format()));
+        signature.push('\0');
+    }
+    signature
 }
 
 /// Reads `/proc/meminfo` and returns used memory as a percentage.
@@ -166,13 +204,18 @@ fn memory_percent(total: u64, available: u64) -> Option<u8> {
     Some(percent.min(100) as u8)
 }
 
-/// Returns the bar's right-hand metric group: CPU, RAM, temperature, storage,
-/// and battery, for example `C12 R55 T56 S68 B--`.
-///
-/// CPU is a percentage derived from the change since the previous sample. The
-/// first sample has no baseline, so CPU shows `--` until the second tick. Any
-/// unavailable metric also shows `--` and never stops the bar.
-pub(crate) fn system_status(cpu_prev: &mut Option<(u64, u64)>) -> String {
+/// One system metric sample. Missing values stay `None` so modules can hide.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SystemMetrics {
+    pub(crate) cpu: Option<u32>,
+    pub(crate) ram: Option<u32>,
+    pub(crate) temp: Option<u32>,
+    pub(crate) storage: Option<u32>,
+    pub(crate) battery: Option<u32>,
+}
+
+/// Samples every system metric. CPU needs the previous counter sample.
+pub(crate) fn sample_metrics(cpu_prev: &mut Option<(u64, u64)>) -> SystemMetrics {
     let current = cpu_sample();
     let cpu = match (*cpu_prev, current) {
         (Some(previous), Some(current)) => cpu_percent(previous, current).map(u32::from),
@@ -180,45 +223,12 @@ pub(crate) fn system_status(cpu_prev: &mut Option<(u64, u64)>) -> String {
     };
     *cpu_prev = current;
 
-    metric_group(
+    SystemMetrics {
         cpu,
-        memory_percent_now().map(u32::from),
-        temperature_celsius(),
-        storage_percent().map(u32::from),
-        battery_percent().map(u32::from),
-    )
-}
-
-/// Formats the right-hand metric group.
-///
-/// The battery slot is omitted when no system battery exists, so a desktop
-/// does not show a permanent `B--`.
-fn metric_group(
-    cpu: Option<u32>,
-    ram: Option<u32>,
-    temperature: Option<u32>,
-    storage: Option<u32>,
-    battery: Option<u32>,
-) -> String {
-    let mut parts = vec![
-        metric('C', cpu),
-        metric('R', ram),
-        metric('T', temperature),
-        metric('S', storage),
-    ];
-
-    if battery.is_some() {
-        parts.push(metric('B', battery));
-    }
-
-    parts.join(" ")
-}
-
-/// Formats one metric as a label plus value, or `--` when the value is absent.
-fn metric(label: char, value: Option<u32>) -> String {
-    match value {
-        Some(value) => format!("{label}{value}"),
-        None => format!("{label}--"),
+        ram: memory_percent_now().map(u32::from),
+        temp: temperature_celsius(),
+        storage: storage_percent().map(u32::from),
+        battery: battery_percent().map(u32::from),
     }
 }
 
@@ -448,36 +458,35 @@ fn read_hex4(chars: &mut std::str::Chars<'_>) -> Option<u32> {
     Some(code)
 }
 
-/// Builds the left-hand workspace and focused-window label.
+/// Reads the workspace name and focused-window title/class.
 ///
-/// Example: `WS 3 GEOMETRY DASH`. If no window is focused, only the workspace
-/// is shown. Outside Hyprland the workspace is `?`. The text is uppercased,
-/// stripped of control characters, and limited to 23 characters; the measured
-/// text renderer truncates the result to the left-region width.
-pub(crate) fn workspace_status() -> String {
-    let workspace = hypr_json("j/activeworkspace")
+/// Outside Hyprland the workspace is `?` and the window fields stay empty. A
+/// missing title falls back to the class so a single label still reads well.
+pub(crate) fn workspace_status() -> WorkspaceInfo {
+    let name = hypr_json("j/activeworkspace")
         .and_then(|json| json_string(&json, "name"))
         .unwrap_or_else(|| "?".to_string());
 
-    let window = hypr_json("j/activewindow").and_then(|json| {
-        let title = json_string(&json, "title").unwrap_or_default();
-        let class = json_string(&json, "class").unwrap_or_default();
+    let (title, class) = hypr_json("j/activewindow")
+        .map(|json| {
+            (
+                json_string(&json, "title").unwrap_or_default(),
+                json_string(&json, "class").unwrap_or_default(),
+            )
+        })
+        .unwrap_or_default();
 
-        if !title.is_empty() {
-            Some(title)
-        } else if !class.is_empty() {
-            Some(class)
+    let class = clean_label(&class, 48);
+    let title = {
+        let title = clean_label(&title, 64);
+        if title.is_empty() {
+            class.clone()
         } else {
-            None
+            title
         }
-    });
-
-    let label = match window {
-        Some(title) => format!("WS {workspace} {}", clean_label(&title, 18)),
-        None => format!("WS {workspace}"),
     };
 
-    label.chars().take(23).collect()
+    WorkspaceInfo { name, title, class }
 }
 
 /// Uppercases text, removes control characters, and caps the character count.
@@ -568,12 +577,6 @@ mod tests {
     }
 
     #[test]
-    fn metric_formats_value_or_placeholder() {
-        assert_eq!(metric('C', Some(12)), "C12");
-        assert_eq!(metric('B', None), "B--");
-    }
-
-    #[test]
     fn workspace_events_filter_irrelevant_lines() {
         assert!(relevant_event("workspace>>2"));
         assert!(relevant_event("activewindow>>foot,Terminal"));
@@ -583,14 +586,11 @@ mod tests {
     }
 
     #[test]
-    fn metric_group_omits_missing_battery() {
-        assert_eq!(
-            metric_group(Some(1), Some(2), Some(3), Some(4), None),
-            "C1 R2 T3 S4"
-        );
-        assert_eq!(
-            metric_group(Some(1), None, Some(3), Some(4), Some(5)),
-            "C1 R-- T3 S4 B5"
-        );
+    fn clock_format_uses_strftime() {
+        let value = format_clock("%H:%M:%S");
+        assert_eq!(value.len(), 8);
+        assert!(value.as_bytes()[2] == b':' && value.as_bytes()[5] == b':');
+        assert_eq!(format_clock("%H:%M").len(), 5);
+        assert_eq!(format_clock(""), "");
     }
 }
