@@ -16,8 +16,9 @@ use wayland_client::{
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 use crate::{
-    layout::*,
-    panel::{over_bluetooth, set_panel_open},
+    config::{BarAlign, BarPosition, Config, LayerSetting},
+    layout::BTN_LEFT,
+    panel::set_panel_open,
     shm::{ShmBuffer, create_shm_buffer},
     state::{BarRole, PanelRole, State},
 };
@@ -93,6 +94,7 @@ impl Dispatch<wl_output::WlOutput, ()> for State {
             && flags.contains(wl_output::Mode::Current)
         {
             state.output_width = width;
+            crate::panel::update_panel_margin(state);
         }
     }
 }
@@ -136,7 +138,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 if button == BTN_LEFT
                     && button_state == WEnum::Value(wl_pointer::ButtonState::Pressed)
                     && state.pointer_on_bar
-                    && over_bluetooth(state.pointer_x, state.pointer_y)
+                    && state.bar_layout.over_bluetooth(
+                        state.pointer_x,
+                        state.pointer_y,
+                        state.config.bar.height,
+                    )
                 {
                     let open = !state.panel_open;
                     if !open {
@@ -163,7 +169,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
 
                 // Motion over the panel must not apply bar-local hit testing.
                 if state.pointer_on_bar {
-                    if over_bluetooth(surface_x, surface_y) {
+                    if state.bar_layout.over_bluetooth(
+                        surface_x,
+                        surface_y,
+                        state.config.bar.height,
+                    ) {
                         if !state.hover_suppressed {
                             state.panel_close_deadline = None;
                             set_panel_open(state, true);
@@ -405,6 +415,80 @@ pub fn sync_bluetooth(state: &mut State) {
 
     if devices_changed && state.panel_open {
         crate::panel::resize_panel(state);
+    }
+}
+
+/// Maps the configured layer name to the protocol enum.
+pub(crate) fn layer_from_setting(setting: LayerSetting) -> zwlr_layer_shell_v1::Layer {
+    match setting {
+        LayerSetting::Background => zwlr_layer_shell_v1::Layer::Background,
+        LayerSetting::Bottom => zwlr_layer_shell_v1::Layer::Bottom,
+        LayerSetting::Top => zwlr_layer_shell_v1::Layer::Top,
+        LayerSetting::Overlay => zwlr_layer_shell_v1::Layer::Overlay,
+    }
+}
+
+/// Anchor bits for the configured bar edge and alignment.
+pub(crate) fn bar_anchor(config: &Config) -> zwlr_layer_surface_v1::Anchor {
+    let vertical = match config.bar.position {
+        BarPosition::Top => zwlr_layer_surface_v1::Anchor::Top,
+        BarPosition::Bottom => zwlr_layer_surface_v1::Anchor::Bottom,
+    };
+    let horizontal = match config.bar.align {
+        BarAlign::Left => zwlr_layer_surface_v1::Anchor::Left,
+        BarAlign::Center => zwlr_layer_surface_v1::Anchor::empty(),
+        BarAlign::Right => zwlr_layer_surface_v1::Anchor::Right,
+    };
+    vertical | horizontal
+}
+
+/// Margins `(top, right, bottom, left)` for the bar.
+pub(crate) fn bar_margins(config: &Config) -> (i32, i32, i32, i32) {
+    let margin = config.bar.margin_x as i32;
+    let vertical = config.bar.margin_y as i32;
+
+    match config.bar.position {
+        BarPosition::Top => match config.bar.align {
+            BarAlign::Left | BarAlign::Center => (vertical, 0, 0, margin),
+            BarAlign::Right => (vertical, margin, 0, 0),
+        },
+        BarPosition::Bottom => match config.bar.align {
+            BarAlign::Left | BarAlign::Center => (0, 0, vertical, margin),
+            BarAlign::Right => (0, margin, vertical, 0),
+        },
+    }
+}
+
+/// Applies bar geometry changes and requests a fresh configure when resized.
+pub(crate) fn apply_bar_geometry(state: &mut State, layer_changed: bool) {
+    let config = &state.config;
+    let (top, right, bottom, left) = bar_margins(config);
+
+    if let Some(layer_surface) = state.layer_surface.as_ref() {
+        layer_surface.set_size(config.bar.width, config.bar.height);
+        layer_surface.set_anchor(bar_anchor(config));
+        layer_surface.set_margin(top, right, bottom, left);
+        layer_surface.set_exclusive_zone(config.bar.exclusive_zone as i32);
+    }
+
+    if layer_changed {
+        // The protocol layer is selected when the surface is created.
+        eprintln!("Hyprrust: bar.layer changes take effect after a restart.");
+    }
+
+    let resized = state.buffer.as_ref().is_none_or(|buffer| {
+        buffer.width != config.bar.width || buffer.height != config.bar.height
+    });
+
+    if resized {
+        if let Some(old) = state.buffer.take() {
+            old.proxy.destroy();
+        }
+        state.buffer_released = false;
+    }
+
+    if let Some(surface) = state.surface.as_ref() {
+        surface.commit();
     }
 }
 

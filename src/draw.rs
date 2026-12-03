@@ -1,118 +1,326 @@
-//! Direct ARGB8888 drawing for the bar and panel.
+//! Direct ARGB8888 drawing for the configurable bar and panel.
 
 use crate::{
-    layout::*,
-    text::{LINE_HEIGHT, TextRenderer},
+    config::{Color, Config, ModuleConfig, ModuleKind, TextStyle, Zone},
+    metrics::SystemMetrics,
+    text::TextRenderer,
 };
 
-/// Paints the 1000x32 bar into an ARGB8888 pixel slice.
-///
-/// Layout:
-/// - charcoal background across the full buffer
-/// - workspace and focused-window label at the left edge (max 23 characters)
-/// - clock centered horizontally
-/// - CPU/RAM/temperature/storage/battery metrics right-aligned
-/// - Bluetooth status and notification count at far right
-/// - two thin vertical separators between the main groups
-///
-/// All coordinates are in surface-local pixels. The function clips through
-/// `fill_rect`, so a smaller-than-expected buffer cannot panic.
+/// Runtime values available to module templates.
+pub(crate) struct BarData<'a> {
+    pub(crate) workspace: &'a str,
+    pub(crate) window_title: &'a str,
+    pub(crate) window_class: &'a str,
+    pub(crate) metrics: SystemMetrics,
+    pub(crate) bluetooth_on: Option<bool>,
+    pub(crate) notifications: u32,
+}
+
+/// Positions recorded while drawing, used for pointer hit testing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BarLayout {
+    /// Left and right edge of every rendered Bluetooth module.
+    pub(crate) bluetooth_boxes: Vec<(u32, u32)>,
+}
+
+impl BarLayout {
+    /// Returns true when bar-local `(x, y)` is over a Bluetooth module.
+    pub(crate) fn over_bluetooth(&self, x: f64, y: f64, bar_height: u32) -> bool {
+        y >= 0.0
+            && y < bar_height as f64
+            && self
+                .bluetooth_boxes
+                .iter()
+                .any(|(left, right)| x >= *left as f64 && x <= *right as f64)
+    }
+
+    pub(crate) fn bluetooth_trigger(&self) -> Option<u32> {
+        self.bluetooth_boxes.first().map(|(left, _)| *left)
+    }
+}
+
+/// One measured module before placement.
+struct Run {
+    text: String,
+    color: Color,
+    style: TextStyle,
+    kind: ModuleKind,
+    gap: u32,
+    width: u32,
+    height: u32,
+    x: u32,
+}
+
+/// Paints the bar and returns the positions of interactive modules.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_bar(
     pixels: &mut [u8],
     width: u32,
     height: u32,
     text: &mut TextRenderer,
-    workspace: &str,
-    clock: &str,
-    metrics: &str,
-    bluetooth: &str,
-    notifications: u32,
-) {
+    config: &Config,
+    data: &BarData<'_>,
+    config_error: Option<&str>,
+) -> BarLayout {
     pixels.fill(0);
-    fill_pill(pixels, width, height, BAR_RADIUS, (27, 31, 37));
+    draw_background(pixels, width, height, config);
 
-    let left_x = BAR_TEXT_X;
-    let left_label = text.fit(workspace, BAR_LABEL_MAX_WIDTH);
-    let clock_x = width.saturating_sub(text.measure(clock)) / 2;
-    let metrics_width = text.measure(metrics);
-    let metrics_x = width.saturating_sub(metrics_width + 12);
-    let separator_x = metrics_x.saturating_sub(12);
+    if let Some(error) = config_error.filter(|error| !error.is_empty()) {
+        let style = config.font.style(None);
+        let label = text.fit(
+            &format!("CONFIG ERROR: {error}"),
+            width.saturating_sub(2 * config.bar.padding),
+            style,
+        );
+        let label_width = text.measure(&label, style);
+        let x = width.saturating_sub(label_width) / 2;
+        let y = height.saturating_sub(style.line_height.ceil() as u32) / 2;
+        text.draw(
+            pixels,
+            width,
+            height,
+            x,
+            y,
+            &label,
+            style,
+            Color::new(255, 90, 90, 255),
+        );
+        return BarLayout::default();
+    }
 
-    let text_y = height.saturating_sub(LINE_HEIGHT as u32) / 2;
+    let mut left = Vec::new();
+    let mut center = Vec::new();
+    let mut right = Vec::new();
 
-    fill_rect(
-        pixels,
-        width,
-        height,
-        BAR_LEFT_SEPARATOR_X,
-        BAR_SEPARATOR_Y,
-        1,
-        BAR_SEPARATOR_HEIGHT,
-        (65, 72, 82),
-    );
-    fill_rect(
-        pixels,
-        width,
-        height,
-        separator_x,
-        BAR_SEPARATOR_Y,
-        1,
-        BAR_SEPARATOR_HEIGHT,
-        (65, 72, 82),
-    );
+    for module in &config.modules {
+        let Some(run) = measure_module(text, config, module, data) else {
+            continue;
+        };
 
-    text.draw(
-        pixels,
-        width,
-        height,
-        left_x,
-        text_y,
-        &left_label,
-        (190, 198, 208),
-    );
-    text.draw(
-        pixels,
-        width,
-        height,
-        clock_x,
-        text_y,
-        clock,
-        (225, 229, 235),
-    );
-    text.draw(
-        pixels,
-        width,
-        height,
-        metrics_x,
-        text_y,
-        metrics,
-        (150, 160, 172),
-    );
-    text.draw(
-        pixels,
-        width,
-        height,
-        BT_TEXT_X,
-        text_y,
-        bluetooth,
-        (120, 200, 140),
-    );
+        match module.zone {
+            Zone::Left => left.push(run),
+            Zone::Center => center.push(run),
+            Zone::Right => right.push(run),
+        }
+    }
 
-    let notif_label = format!("N {notifications}");
-    text.draw(
-        pixels,
+    place_zone(&mut left, Zone::Left, width, config.bar.padding);
+    place_zone(&mut center, Zone::Center, width, config.bar.padding);
+    place_zone(&mut right, Zone::Right, width, config.bar.padding);
+
+    let mut layout = BarLayout::default();
+
+    for run in left.iter().chain(center.iter()).chain(right.iter()) {
+        if run.kind.is_separator() {
+            let y = height.saturating_sub(run.height) / 2;
+            fill_rect(
+                pixels, width, height, run.x, y, run.width, run.height, run.color,
+            );
+            continue;
+        }
+
+        let y = height.saturating_sub(run.style.line_height.ceil() as u32) / 2;
+        text.draw(
+            pixels, width, height, run.x, y, &run.text, run.style, run.color,
+        );
+
+        if run.kind == ModuleKind::Bluetooth {
+            layout
+                .bluetooth_boxes
+                .push((run.x, run.x.saturating_add(run.width)));
+        }
+    }
+
+    layout
+}
+
+/// Measures one module and applies its template and truncation rules.
+fn measure_module(
+    text: &mut TextRenderer,
+    config: &Config,
+    module: &ModuleConfig,
+    data: &BarData<'_>,
+) -> Option<Run> {
+    let style = config.font.style(Some(module));
+    let gap = module.gap.unwrap_or(config.bar.gap);
+
+    if module.kind.is_separator() {
+        return Some(Run {
+            text: String::new(),
+            color: module.text_color(),
+            style,
+            kind: module.kind,
+            gap,
+            width: module.width.unwrap_or(1),
+            height: module
+                .height
+                .unwrap_or(config.bar.height.saturating_sub(2 * config.bar.padding)),
+            x: 0,
+        });
+    }
+
+    let content = module_content(module, data)?;
+    if content.is_empty() {
+        return None;
+    }
+
+    let content = match module.max_width {
+        Some(max_width) => text.fit(&content, max_width, style),
+        None => content,
+    };
+    let width = text.measure(&content, style);
+
+    if width == 0 {
+        return None;
+    }
+
+    Some(Run {
+        text: content,
+        color: module.text_color(),
+        style,
+        kind: module.kind,
+        gap,
         width,
-        height,
-        NOTIFICATION_TEXT_X,
-        text_y,
-        &notif_label,
-        (140, 180, 220),
-    );
+        height: style.line_height.ceil() as u32,
+        x: 0,
+    })
+}
+
+/// Renders a module's text, or `None` when it should be hidden.
+fn module_content(module: &ModuleConfig, data: &BarData<'_>) -> Option<String> {
+    let format = module.text_format();
+
+    match module.kind {
+        ModuleKind::Workspace => Some(
+            fill(
+                format,
+                &[
+                    ("name", data.workspace),
+                    ("title", data.window_title),
+                    ("class", data.window_class),
+                ],
+            )
+            .trim_end()
+            .to_string(),
+        ),
+        ModuleKind::Window => Some(
+            fill(
+                format,
+                &[("title", data.window_title), ("class", data.window_class)],
+            )
+            .trim_end()
+            .to_string(),
+        ),
+        ModuleKind::Clock => Some(crate::metrics::format_clock(format)),
+        ModuleKind::Cpu => metric(format, data.metrics.cpu, module.hide_if_missing),
+        ModuleKind::Ram => metric(format, data.metrics.ram, module.hide_if_missing),
+        ModuleKind::Temp => metric(format, data.metrics.temp, module.hide_if_missing),
+        ModuleKind::Storage => metric(format, data.metrics.storage, module.hide_if_missing),
+        ModuleKind::Battery => metric(format, data.metrics.battery, module.hide_if_missing),
+        ModuleKind::Bluetooth => {
+            let state = match data.bluetooth_on {
+                Some(true) => "ON",
+                Some(false) => "OFF",
+                None => "--",
+            };
+            Some(fill(format, &[("state", state)]))
+        }
+        ModuleKind::Notifications => {
+            Some(fill(format, &[("count", &data.notifications.to_string())]))
+        }
+        ModuleKind::Text => Some(module.text.clone().unwrap_or_else(|| format.to_string())),
+        ModuleKind::Separator => None,
+    }
+}
+
+/// Formats one metric module.
+fn metric(format: &str, value: Option<u32>, hide_if_missing: bool) -> Option<String> {
+    match value {
+        Some(value) => Some(fill(format, &[("value", &value.to_string())])),
+        None if hide_if_missing => None,
+        None => Some(fill(format, &[("value", "--")])),
+    }
+}
+
+/// Replaces every `{key}` placeholder in `template`.
+fn fill(template: &str, values: &[(&str, &str)]) -> String {
+    let mut result = template.to_string();
+    for (key, value) in values {
+        result = result.replace(&format!("{{{key}}}"), value);
+    }
+    result
+}
+
+/// Assigns x positions inside one zone.
+fn place_zone(runs: &mut [Run], zone: Zone, bar_width: u32, padding: u32) {
+    let total = runs.iter().enumerate().fold(0u32, |sum, (index, run)| {
+        sum.saturating_add(run.width)
+            .saturating_add(if index == 0 { 0 } else { run.gap })
+    });
+
+    let mut x = match zone {
+        Zone::Left => padding,
+        Zone::Center => bar_width.saturating_sub(total) / 2,
+        Zone::Right => bar_width.saturating_sub(padding.saturating_add(total)),
+    };
+
+    for (index, run) in runs.iter_mut().enumerate() {
+        if index > 0 {
+            x = x.saturating_add(run.gap);
+        }
+        run.x = x;
+        x = x.saturating_add(run.width);
+    }
+}
+
+/// Paints the bar background and optional border.
+fn draw_background(pixels: &mut [u8], width: u32, height: u32, config: &Config) {
+    let bar = &config.bar;
+
+    if bar.border_width > 0 {
+        fill_round_rect(
+            pixels,
+            width,
+            height,
+            0,
+            0,
+            width,
+            height,
+            bar.radius,
+            bar.border_color,
+        );
+
+        let inset = bar.border_width;
+        let inner_radius = bar.radius.saturating_sub(inset);
+        fill_round_rect(
+            pixels,
+            width,
+            height,
+            inset,
+            inset,
+            width.saturating_sub(2 * inset),
+            height.saturating_sub(2 * inset),
+            inner_radius,
+            bar.background,
+        );
+    } else {
+        fill_round_rect(
+            pixels,
+            width,
+            height,
+            0,
+            0,
+            width,
+            height,
+            bar.radius,
+            bar.background,
+        );
+    }
 }
 
 /// Paints the Bluetooth panel overlay into an ARGB8888 pixel slice.
 ///
-/// The panel is a separate surface so the bar itself stays 32px tall. The
+/// The panel is a separate surface so the bar itself stays short. The
 /// `progress` value (0.0..1.0) controls the animated reveal height.
 pub(crate) fn draw_panel(
     pixels: &mut [u8],
@@ -120,12 +328,16 @@ pub(crate) fn draw_panel(
     height: u32,
     text: &mut TextRenderer,
     progress: f32,
-    bluetooth_devices: &[String],
+    config: &Config,
+    devices: &[String],
 ) {
     // Clear first so a zero-progress frame is fully transparent.
     pixels.fill(0);
 
-    let panel_height = (height as f32 * progress) as u32;
+    let panel = &config.panel;
+    let style = config.font.style(None);
+    let line_height = style.line_height.ceil() as u32;
+    let visible_height = (height as f32 * progress) as u32;
 
     fill_rect(
         pixels,
@@ -134,83 +346,102 @@ pub(crate) fn draw_panel(
         0,
         0,
         width,
-        panel_height,
-        (35, 40, 48),
+        visible_height,
+        panel.background,
     );
 
-    if progress > 0.3 {
-        let title_y = PANEL_TITLE_Y;
+    if progress <= 0.3 {
+        return;
+    }
+
+    let mut y = panel.padding_y;
+
+    if !panel.title.is_empty() {
         text.draw(
             pixels,
             width,
             height,
-            PANEL_TEXT_X,
-            title_y,
-            "BLUETOOTH DEVICES",
-            (200, 210, 220),
+            panel.padding_x,
+            y,
+            &panel.title,
+            style,
+            panel.title_color,
         );
+        y = y.saturating_add(line_height + panel.title_gap);
+    }
 
-        if !bluetooth_devices.is_empty() && progress > 0.6 {
-            let list_y = PANEL_LIST_Y;
-            for (index, device) in bluetooth_devices.iter().take(PANEL_MAX_DEVICES).enumerate() {
-                let device_y = list_y + index as u32 * PANEL_ROW_HEIGHT;
-                if device_y + LINE_HEIGHT as u32 > panel_height {
-                    break;
-                }
-                let label = text.fit(device, PANEL_MAX_TEXT_WIDTH);
-                text.draw(
-                    pixels,
-                    width,
-                    height,
-                    PANEL_TEXT_X,
-                    device_y,
-                    &label,
-                    (180, 190, 200),
-                );
-            }
-        } else if progress > 0.6 {
-            text.draw(
-                pixels,
-                width,
-                height,
-                PANEL_TEXT_X,
-                PANEL_LIST_Y,
-                "NO DEVICES",
-                (140, 150, 160),
-            );
+    if progress <= 0.6 {
+        return;
+    }
+
+    let max_text_width = width.saturating_sub(2 * panel.padding_x);
+    if devices.is_empty() {
+        let label = text.fit(&panel.empty, max_text_width, style);
+        text.draw(
+            pixels,
+            width,
+            height,
+            panel.padding_x,
+            y,
+            &label,
+            style,
+            panel.muted_color,
+        );
+        return;
+    }
+
+    for (index, device) in devices.iter().take(panel.max_rows).enumerate() {
+        let row_y = y + index as u32 * (line_height + panel.row_gap);
+        if row_y + line_height > visible_height {
+            break;
         }
+
+        let raw = fill(&panel.format, &[("name", device)]);
+        let label = text.fit(&raw, max_text_width, style);
+        text.draw(
+            pixels,
+            width,
+            height,
+            panel.padding_x,
+            row_y,
+            &label,
+            style,
+            panel.item_color,
+        );
     }
 }
 
-/// Fills a rounded pill-shaped rectangle with an opaque RGB color.
-///
-/// Pixels outside the corner radius stay transparent. The buffer must be
-/// cleared before calling this so the corners blend with the desktop.
-fn fill_pill(
+/// Fills a rounded rectangle with a color, clipping to the buffer.
+fn fill_round_rect(
     pixels: &mut [u8],
     buffer_width: u32,
     buffer_height: u32,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
     radius: u32,
-    color: (u8, u8, u8),
+    color: Color,
 ) {
-    let radius = radius.min(buffer_width / 2).min(buffer_height / 2);
-    let (r, g, b) = color;
-    let pixel = [b, g, r, 255];
+    let radius = radius.min(width / 2).min(height / 2);
 
-    for y in 0..buffer_height {
-        for x in 0..buffer_width {
-            let dx = if x < radius {
-                radius - x
-            } else if x >= buffer_width.saturating_sub(radius) {
-                x - (buffer_width - radius - 1)
+    let max_y = y.saturating_add(height).min(buffer_height);
+    let max_x = x.saturating_add(width).min(buffer_width);
+
+    for py in y.min(buffer_height)..max_y {
+        for px in x.min(buffer_width)..max_x {
+            let dx = if px < x + radius {
+                x + radius - px
+            } else if px >= x + width - radius {
+                px - (x + width - radius - 1)
             } else {
                 0
             };
 
-            let dy = if y < radius {
-                radius - y
-            } else if y >= buffer_height.saturating_sub(radius) {
-                y - (buffer_height - radius - 1)
+            let dy = if py < y + radius {
+                y + radius - py
+            } else if py >= y + height - radius {
+                py - (y + height - radius - 1)
             } else {
                 0
             };
@@ -219,17 +450,12 @@ fn fill_pill(
                 continue;
             }
 
-            let offset = ((y * buffer_width + x) * 4) as usize;
-            pixels[offset..offset + 4].copy_from_slice(&pixel);
+            blend_pixel(pixels, buffer_width, px, py, color);
         }
     }
 }
 
-/// Fills a rectangle with an opaque RGB color.
-///
-/// Wayland `ARGB8888` on little-endian machines is stored as BGRA bytes, so
-/// the pixel is written as `[b, g, r, 255]`. Coordinates outside the buffer are
-/// clipped instead of causing an out-of-bounds write.
+/// Fills a rectangle with a color, clipping to the buffer.
 fn fill_rect(
     pixels: &mut [u8],
     buffer_width: u32,
@@ -238,30 +464,92 @@ fn fill_rect(
     y: u32,
     width: u32,
     height: u32,
-    color: (u8, u8, u8),
+    color: Color,
 ) {
-    let (r, g, b) = color;
-    let pixel = [b, g, r, 255];
-
     let max_x = x.saturating_add(width).min(buffer_width);
     let max_y = y.saturating_add(height).min(buffer_height);
 
     for py in y.min(buffer_height)..max_y {
         for px in x.min(buffer_width)..max_x {
-            let offset = ((py * buffer_width + px) * 4) as usize;
-            pixels[offset..offset + 4].copy_from_slice(&pixel);
+            blend_pixel(pixels, buffer_width, px, py, color);
         }
     }
+}
+
+/// Writes one color over one BGRA pixel.
+fn blend_pixel(pixels: &mut [u8], buffer_width: u32, x: u32, y: u32, color: Color) {
+    let offset = ((y * buffer_width + x) * 4) as usize;
+    let alpha = color.a as u32;
+
+    if alpha == 255 {
+        pixels[offset..offset + 4].copy_from_slice(&[color.b, color.g, color.r, 255]);
+        return;
+    }
+
+    let inverse = 255 - alpha;
+    for (index, source) in [color.b, color.g, color.r].into_iter().enumerate() {
+        let destination = pixels[offset + index] as u32;
+        pixels[offset + index] =
+            ((source as u32 * alpha + destination * inverse + 127) / 255) as u8;
+    }
+    pixels[offset + 3] = (alpha + (pixels[offset + 3] as u32 * inverse + 127) / 255) as u8;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn run(width: u32, gap: u32) -> Run {
+        Run {
+            text: String::new(),
+            color: Color::new(0, 0, 0, 255),
+            style: TextStyle {
+                size: 10.0,
+                line_height: 12.0,
+                weight: 400,
+            },
+            kind: ModuleKind::Text,
+            gap,
+            width,
+            height: 12,
+            x: 0,
+        }
+    }
+
     #[test]
-    fn fill_pill_clamps_radius_to_small_buffers() {
-        let mut pixels = vec![0u8; 4 * 4 * 4];
-        fill_pill(&mut pixels, 4, 4, 16, (1, 2, 3));
-        assert_eq!(pixels.len(), 64);
+    fn zones_place_runs_at_expected_edges() {
+        let mut left = [run(10, 0), run(10, 4)];
+        place_zone(&mut left, Zone::Left, 100, 12);
+        assert_eq!(left[0].x, 12);
+        assert_eq!(left[1].x, 26);
+
+        let mut center = [run(20, 0)];
+        place_zone(&mut center, Zone::Center, 100, 12);
+        assert_eq!(center[0].x, 40);
+
+        let mut right = [run(10, 0), run(10, 4)];
+        place_zone(&mut right, Zone::Right, 100, 12);
+        assert_eq!(right[0].x, 64);
+        assert_eq!(right[1].x, 78);
+    }
+
+    #[test]
+    fn fill_replaces_every_known_key() {
+        assert_eq!(
+            fill("WS {name} {title}", &[("name", "3"), ("title", "EDITOR")]),
+            "WS 3 EDITOR"
+        );
+    }
+
+    #[test]
+    fn bluetooth_hit_box_checks_y_and_edges() {
+        let layout = BarLayout {
+            bluetooth_boxes: vec![(560, 620)],
+        };
+        assert!(layout.over_bluetooth(560.0, 4.0, 32));
+        assert!(layout.over_bluetooth(620.0, 31.0, 32));
+        assert!(!layout.over_bluetooth(621.0, 4.0, 32));
+        assert!(!layout.over_bluetooth(560.0, 32.0, 32));
+        assert_eq!(layout.bluetooth_trigger(), Some(560));
     }
 }

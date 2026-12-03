@@ -10,6 +10,7 @@ describe where it is going and how the current code is put together.
 - [Blueprint](blueprint.md): consolidated product, configuration, runtime, and
   developer design.
 - [Roadmap](roadmap.md): implementation slices and acceptance checks.
+- [Configuration](configuration.md): every TOML key and module type.
 - [History](history.md): what the early prototypes established and which
   decisions they produced.
 

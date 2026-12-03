@@ -1,14 +1,24 @@
 //! Shared runtime state and signal shutdown flag.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Instant, SystemTime},
+};
 
 use wayland_client::protocol::{
     wl_compositor, wl_output, wl_pointer, wl_region, wl_seat, wl_shm, wl_surface,
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
-use crate::{dbus::DbusMonitor, metrics::WorkspaceMonitor, shm::ShmBuffer, text::TextRenderer};
+use crate::{
+    config::Config,
+    dbus::DbusMonitor,
+    draw::BarLayout,
+    metrics::{SystemMetrics, WorkspaceMonitor},
+    shm::ShmBuffer,
+    text::TextRenderer,
+};
 
 /// User data marking the bar's layer surface and buffers.
 pub(crate) struct BarRole;
@@ -18,6 +28,12 @@ pub(crate) struct PanelRole;
 pub(crate) struct State {
     /// False when the compositor closes the surface or setup fails.
     pub(crate) running: bool,
+    /// Last good configuration and where it came from.
+    pub(crate) config: Config,
+    pub(crate) config_path: PathBuf,
+    pub(crate) config_mtime: Option<SystemTime>,
+    /// Short message shown in the bar after a rejected config reload.
+    pub(crate) config_error: Option<String>,
     // Wayland globals discovered from the registry.
     pub(crate) compositor: Option<wl_compositor::WlCompositor>,
     pub(crate) shm: Option<wl_shm::WlShm>,
@@ -42,16 +58,23 @@ pub(crate) struct State {
     /// Current panel surface size, driven by its text content.
     pub(crate) panel_width: u32,
     pub(crate) panel_height: u32,
+    /// x of the Bluetooth module that anchors the panel.
+    pub(crate) panel_trigger_x: Option<u32>,
     // True when visible text changed and a redraw is pending.
     pub(crate) dirty: bool,
     pub(crate) argb8888_supported: bool,
     // Text sampled on the one-second tick.
-    pub(crate) workspace: String,
+    pub(crate) workspace_name: String,
+    pub(crate) window_title: String,
+    pub(crate) window_class: String,
     pub(crate) workspace_monitor: WorkspaceMonitor,
+    /// Signature of all configured clock formats, used to detect changes.
     pub(crate) clock: String,
-    pub(crate) metrics: String,
+    pub(crate) metrics: SystemMetrics,
     /// Previous `/proc/stat` CPU sample, used to compute a delta percentage.
     pub(crate) cpu_prev: Option<(u64, u64)>,
+    /// Interactive positions recorded by the last bar frame.
+    pub(crate) bar_layout: BarLayout,
     // Bluetooth indicator and expandable device panel.
     pub(crate) bluetooth_on: Option<bool>,
     pub(crate) bluetooth_devices: Vec<String>,
