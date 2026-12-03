@@ -1,7 +1,7 @@
 # Hyprrust — Architecture Notes
 
-> **Status:** Architecture planning · Not implemented  
-> **Decision labels:** **Direction** = agreed design intent; **Proposal** = recommended but not locked; **Open** = requires later investigation or prototype.  
+> **Status:** Design direction. The current bar implements a small subset.
+> **Decision labels:** **Direction** = agreed design intent; **Proposal** = recommended but not locked; **Open** = requires later investigation or prototype.
 > Architecture choices should be validated with small prototypes and real measurements before they become implementation commitments.
 
 ## 1. Architectural goals

@@ -1,4 +1,6 @@
 /target/
-/prototypes/*/target/
 *.backup-*
 *.bak-*
+*.swp
+*~
+.DS_Store

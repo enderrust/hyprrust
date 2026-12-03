@@ -1,4 +1,4 @@
-//! Hyprrust P3: a small, top-centered Wayland status bar.
+//! Hyprrust: a small, top-centered Wayland status bar.
 //!
 //! `main` only installs signal handlers, connects to Wayland, creates the
 //! layer surfaces, and hands the state to the runtime loop. Feature code lives
@@ -165,12 +165,12 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     state.surface.as_ref().unwrap().commit();
     state.panel_surface.as_ref().unwrap().commit();
-    println!("Hyprrust P3: waiting for initial layer-shell configure.");
+    println!("Hyprrust: waiting for initial layer-shell configure.");
 
     run(&mut state, &conn, &mut queue)?;
     teardown(&mut state);
     conn.flush()?;
-    println!("Hyprrust P3 exited cleanly.");
+    println!("Hyprrust exited cleanly.");
     Ok(())
 }
 
