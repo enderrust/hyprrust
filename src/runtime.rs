@@ -10,7 +10,7 @@ use std::{
 use wayland_client::Connection;
 
 use crate::{
-    metrics::{local_clock, system_status, workspace_status},
+    metrics::{local_clock, system_status},
     panel::set_panel_open,
     render::maybe_render,
     state::{State, shutdown_requested},
@@ -23,11 +23,7 @@ pub fn run(
     state: &mut State,
     conn: &Connection,
     queue: &mut wayland_client::EventQueue<State>,
-    _registry: wayland_client::protocol::wl_registry::WlRegistry,
 ) -> Result<(), Box<dyn Error>> {
-    let qh = queue.handle();
-    let _ = qh;
-
     let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH)?;
     let until_next_second =
         Duration::from_secs(1) - Duration::from_nanos(since_epoch.subsec_nanos().into());
@@ -53,7 +49,7 @@ pub fn run(
                 state.dirty = true;
             }
 
-            let updated_workspace = workspace_status();
+            let updated_workspace = state.workspace_monitor.snapshot();
             if updated_workspace != state.workspace {
                 state.workspace = updated_workspace;
                 state.dirty = true;
@@ -65,7 +61,6 @@ pub fn run(
                 state.dirty = true;
             }
 
-            state.ticks = state.ticks.saturating_add(1);
             crate::wayland::sync_bluetooth(state);
             drain_notifications(state);
 

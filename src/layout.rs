@@ -15,6 +15,14 @@ pub const BAR_MARGIN_TOP: u32 = 6;
 pub const BAR_RADIUS: u32 = BAR_HEIGHT / 2;
 /// Panel text starts at this x offset.
 pub const PANEL_TEXT_X: u32 = 12;
+/// Bar text left inset and the maximum measured workspace label width.
+pub const BAR_TEXT_X: u32 = 12;
+pub const BAR_LABEL_MAX_WIDTH: u32 = 276;
+/// First separator after the workspace label.
+pub const BAR_LEFT_SEPARATOR_X: u32 = 300;
+/// Separator vertical inset and height inside the 32px bar.
+pub const BAR_SEPARATOR_Y: u32 = 6;
+pub const BAR_SEPARATOR_HEIGHT: u32 = 20;
 /// Panel padding: 12px left/right, 8px top/bottom.
 pub const PANEL_PAD_X: u32 = 24;
 pub const PANEL_PAD_Y: u32 = 8;

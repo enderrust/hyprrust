@@ -5,6 +5,8 @@
 //! `SwashCache` keeps rasterized glyphs between frames; it is cleared
 //! periodically to bound memory growth from changing window titles.
 
+use std::collections::HashMap;
+
 use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight};
 
 /// Bundled UI font, so every checkout renders the same thick, neutral text.
@@ -30,6 +32,8 @@ pub struct TextRenderer {
     font_system: FontSystem,
     cache: SwashCache,
     draws: u64,
+    /// Fitted strings keyed by source text and maximum width.
+    fits: HashMap<(String, u32), String>,
 }
 
 impl TextRenderer {
@@ -42,6 +46,7 @@ impl TextRenderer {
             font_system,
             cache: SwashCache::new(),
             draws: 0,
+            fits: HashMap::new(),
         }
     }
 
@@ -64,22 +69,33 @@ impl TextRenderer {
     /// Returns the original text when it already fits. Per-character fits are
     /// fine here: labels are short and measured at most once per redraw.
     pub fn fit(&mut self, text: &str, max_width: u32) -> String {
-        if self.measure(text) <= max_width {
-            return text.to_string();
+        let key = (text.to_string(), max_width);
+        if let Some(cached) = self.fits.get(&key) {
+            return cached.clone();
         }
 
-        let mut chars: Vec<char> = text.chars().collect();
-        while !chars.is_empty() {
-            chars.pop();
-            let mut candidate: String = chars.iter().collect();
-            candidate.push('…');
+        let fitted = if self.measure(text) <= max_width {
+            text.to_string()
+        } else {
+            let mut chars: Vec<char> = text.chars().collect();
+            let mut result = String::new();
 
-            if self.measure(&candidate) <= max_width {
-                return candidate;
+            while !chars.is_empty() {
+                chars.pop();
+                let mut candidate: String = chars.iter().collect();
+                candidate.push('…');
+
+                if self.measure(&candidate) <= max_width {
+                    result = candidate;
+                    break;
+                }
             }
-        }
 
-        String::new()
+            result
+        };
+
+        self.fits.insert(key, fitted.clone());
+        fitted
     }
 
     /// Draws one line at surface-local `(x, y)`.
@@ -126,6 +142,7 @@ impl TextRenderer {
         self.draws += 1;
         if self.draws % CACHE_RESET_DRAWS == 0 {
             self.cache = SwashCache::new();
+            self.fits.clear();
         }
     }
 }

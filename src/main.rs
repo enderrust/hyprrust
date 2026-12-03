@@ -33,8 +33,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_l
 use crate::{
     dbus::DbusMonitor,
     layout::{APP_ID, BAR_HEIGHT, BAR_MARGIN_TOP, BAR_WIDTH},
-    metrics::{local_clock, system_status, workspace_status},
-    panel::panel_size,
+    metrics::{WorkspaceMonitor, local_clock, system_status},
+    panel::{panel_left_margin, panel_size},
     runtime::run,
     state::{BarRole, PanelRole, State, install_signal_handlers},
     text::TextRenderer,
@@ -46,9 +46,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let conn = Connection::connect_to_env()?;
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
-    let registry = conn.display().get_registry(&qh, ());
+    let _registry = conn.display().get_registry(&qh, ());
 
     let mut cpu_prev = metrics::cpu_sample();
+    let workspace_monitor = WorkspaceMonitor::start();
     let dbus_monitor = DbusMonitor::start();
     let initial_bluetooth = dbus_monitor
         .as_ref()
@@ -62,6 +63,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         shm: None,
         layer_shell: None,
         seat: None,
+        output: None,
+        output_width: 0,
         surface: None,
         layer_surface: None,
         pointer: None,
@@ -76,18 +79,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         panel_height: 0,
         dirty: true,
         argb8888_supported: false,
-        workspace: workspace_status(),
+        workspace: workspace_monitor.snapshot(),
+        workspace_monitor,
         clock: local_clock(),
         metrics: system_status(&mut cpu_prev),
         cpu_prev,
-        ticks: 0,
         bluetooth_on: initial_bluetooth.powered,
         bluetooth_devices: initial_bluetooth.devices,
         panel_open: false,
         panel_progress: 0.0,
         animation_deadline: None,
         panel_close_deadline: None,
-        input_dirty: false,
+        hover_suppressed: false,
         pointer_x: -1.0,
         pointer_y: -1.0,
         pointer_on_bar: false,
@@ -152,8 +155,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     state.panel_width = panel_width;
     state.panel_height = panel_height;
     panel_layer.set_size(panel_width, panel_height);
-    panel_layer.set_anchor(zwlr_layer_surface_v1::Anchor::Top);
-    panel_layer.set_margin(0, 0, 0, 0);
+    panel_layer
+        .set_anchor(zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Left);
+    panel_layer.set_margin(0, 0, 0, panel_left_margin(state.output_width, panel_width));
     panel_layer.set_exclusive_zone(0);
     panel_layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
     state.panel_surface = Some(panel_surface);
@@ -163,7 +167,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     state.panel_surface.as_ref().unwrap().commit();
     println!("Hyprrust P3: waiting for initial layer-shell configure.");
 
-    run(&mut state, &conn, &mut queue, registry)?;
+    run(&mut state, &conn, &mut queue)?;
     teardown(&mut state);
     conn.flush()?;
     println!("Hyprrust P3 exited cleanly.");

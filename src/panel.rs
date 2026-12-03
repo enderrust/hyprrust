@@ -34,6 +34,19 @@ where
     (width, height)
 }
 
+/// Left margin that puts the panel under the Bluetooth label on a centered bar.
+pub(crate) fn panel_left_margin(output_width: i32, panel_width: u32) -> i32 {
+    if output_width <= 0 {
+        return 0;
+    }
+
+    let bar_left = (output_width - BAR_WIDTH as i32) / 2;
+    let desired = bar_left + BT_TEXT_X as i32;
+    desired
+        .min((output_width - panel_width as i32).max(0))
+        .max(0)
+}
+
 /// Applies a new panel surface size when the text content no longer fits.
 pub(crate) fn resize_panel(state: &mut State) {
     let devices = state.bluetooth_devices.clone();
@@ -51,6 +64,7 @@ pub(crate) fn resize_panel(state: &mut State) {
 
     if let Some(layer_surface) = state.panel_layer.as_ref() {
         layer_surface.set_size(width, height);
+        layer_surface.set_margin(0, 0, 0, panel_left_margin(state.output_width, width));
     }
 
     // Commit with no new buffer so the compositor applies the size and sends
@@ -69,7 +83,6 @@ pub(crate) fn set_panel_open(state: &mut State, open: bool) {
     state.panel_open = open;
     state.animation_deadline = Some(Instant::now());
     state.panel_close_deadline = None;
-    state.panel_released = true;
     state.dirty = true;
 
     if open {
@@ -86,6 +99,13 @@ pub(crate) fn over_bluetooth(x: f64, y: f64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_left_margin_follows_centered_bar() {
+        assert_eq!(panel_left_margin(1920, 229), 1020);
+        assert_eq!(panel_left_margin(1920, 800), 1020);
+        assert_eq!(panel_left_margin(0, 229), 0);
+    }
 
     #[test]
     fn bluetooth_hover_hit_test_checks_bounds() {
