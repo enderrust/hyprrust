@@ -2,7 +2,7 @@
 
 use std::{
     fs,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::Shutdown,
     os::unix::net::UnixStream,
     path::PathBuf,
@@ -22,16 +22,7 @@ impl WorkspaceMonitor {
         let label = Arc::new(Mutex::new(workspace_status()));
         let shared = Arc::clone(&label);
 
-        let worker = thread::spawn(move || {
-            loop {
-                thread::sleep(Duration::from_secs(1));
-                let next = workspace_status();
-                let mut current = shared.lock().unwrap_or_else(|error| error.into_inner());
-                if *current != next {
-                    *current = next;
-                }
-            }
-        });
+        let worker = thread::spawn(move || workspace_loop(shared));
 
         Self {
             label,
@@ -45,6 +36,59 @@ impl WorkspaceMonitor {
             .unwrap_or_else(|error| error.into_inner())
             .clone()
     }
+}
+
+/// Follows Hyprland events and refreshes only when the label can change.
+///
+/// The event socket avoids two polled queries per second. When it is not
+/// available, fall back to the previous once-per-second poll.
+fn workspace_loop(shared: Arc<Mutex<String>>) {
+    loop {
+        if let Some(stream) =
+            hypr_socket(".socket2.sock").and_then(|path| UnixStream::connect(path).ok())
+        {
+            let reader = BufReader::new(stream);
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                if relevant_event(&line) {
+                    refresh_label(&shared);
+                }
+            }
+        } else {
+            thread::sleep(Duration::from_secs(1));
+            refresh_label(&shared);
+        }
+
+        // A closed event socket reconnects without spinning.
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn refresh_label(shared: &Mutex<String>) {
+    let next = workspace_status();
+    let mut current = shared.lock().unwrap_or_else(|error| error.into_inner());
+    if *current != next {
+        *current = next;
+    }
+}
+
+/// Returns true for Hyprland events that change the workspace label.
+fn relevant_event(line: &str) -> bool {
+    line.starts_with("workspace>>")
+        || line.starts_with("activewindow>>")
+        || line.starts_with("windowtitle>>")
+}
+
+/// Opens one of Hyprland's runtime sockets. Returns `None` outside Hyprland.
+fn hypr_socket(name: &str) -> Option<PathBuf> {
+    let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
+    let runtime = std::env::var("XDG_RUNTIME_DIR").ok()?;
+    Some(
+        PathBuf::from(runtime)
+            .join("hypr")
+            .join(signature)
+            .join(name),
+    )
 }
 
 /// Returns the current local wall-clock time as `HH:MM:SS`.
@@ -315,14 +359,7 @@ fn battery_percent() -> Option<u8> {
 /// used per query because the socket has no response delimiter. This avoids
 /// spawning `hyprctl` every second. Returns `None` outside Hyprland.
 fn hypr_json(query: &str) -> Option<String> {
-    let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
-    let runtime = std::env::var("XDG_RUNTIME_DIR").ok()?;
-    let path = PathBuf::from(runtime)
-        .join("hypr")
-        .join(signature)
-        .join(".socket.sock");
-
-    let mut stream = UnixStream::connect(path).ok()?;
+    let mut stream = UnixStream::connect(hypr_socket(".socket.sock")?).ok()?;
     // Keep a stalled compositor from freezing the bar's event loop.
     stream
         .set_read_timeout(Some(Duration::from_millis(250)))
@@ -534,6 +571,15 @@ mod tests {
     fn metric_formats_value_or_placeholder() {
         assert_eq!(metric('C', Some(12)), "C12");
         assert_eq!(metric('B', None), "B--");
+    }
+
+    #[test]
+    fn workspace_events_filter_irrelevant_lines() {
+        assert!(relevant_event("workspace>>2"));
+        assert!(relevant_event("activewindow>>foot,Terminal"));
+        assert!(relevant_event("windowtitle>>Terminal"));
+        assert!(!relevant_event("focusedmon>>DP-1,1"));
+        assert!(!relevant_event(""));
     }
 
     #[test]

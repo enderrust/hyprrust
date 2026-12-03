@@ -1,16 +1,22 @@
 //! Text shaping, measurement, and rasterization on the bar's pixel slice.
 //!
-//! `cosmic-text` shapes the bundled font, with system fallback for glyphs it
-//! lacks, so CJK and emoji still render without per-language tables. A
-//! `SwashCache` keeps rasterized glyphs between frames; it is cleared
-//! periodically to bound memory growth from changing window titles.
+//! `cosmic-text` shapes a small bundled subset for Latin text. System fonts
+//! are scanned only when a glyph outside that subset appears, so CJK and emoji
+//! still render without paying for font discovery at startup. A `SwashCache`
+//! keeps rasterized glyphs between frames; it is cleared periodically to bound
+//! memory growth from changing window titles.
 
 use std::collections::HashMap;
 
-use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight};
+use cosmic_text::{
+    Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, fontdb,
+};
 
 /// Bundled UI font, so every checkout renders the same thick, neutral text.
-const FONT: &[u8] = include_bytes!("../assets/fonts/GoogleSansFlex.ttf");
+///
+/// Subset to Latin, punctuation, and symbols at weight 600 and optical size 20
+/// to keep it under 100 KB. Missing glyphs trigger a one-time system scan.
+const FONT: &[u8] = include_bytes!("../assets/fonts/GoogleSansFlex-SemiBold.ttf");
 /// Family name declared inside `FONT`.
 const FONT_FAMILY: &str = "Google Sans Flex";
 const ATTRS: Attrs<'static> = Attrs::new()
@@ -30,6 +36,8 @@ const CACHE_RESET_DRAWS: u64 = 4096;
 /// Owns the font database and the raster cache for all bar surfaces.
 pub struct TextRenderer {
     font_system: FontSystem,
+    /// True after system fonts were scanned for a missing glyph.
+    system_fonts: bool,
     cache: SwashCache,
     draws: u64,
     /// Fitted strings keyed by source text and maximum width.
@@ -37,13 +45,14 @@ pub struct TextRenderer {
 }
 
 impl TextRenderer {
-    /// Loads the bundled font plus system fallbacks for missing glyphs.
+    /// Loads only the bundled subset; system fonts wait for a missing glyph.
     pub fn new() -> Self {
-        let mut font_system = FontSystem::new();
-        font_system.db_mut().load_font_data(FONT.to_vec());
+        let mut db = fontdb::Database::new();
+        db.load_font_data(FONT.to_vec());
 
         Self {
-            font_system,
+            font_system: FontSystem::new_with_locale_and_db("en-US".to_string(), db),
+            system_fonts: false,
             cache: SwashCache::new(),
             draws: 0,
             fits: HashMap::new(),
@@ -52,6 +61,8 @@ impl TextRenderer {
 
     /// Returns the shaped width of one line in pixels.
     pub fn measure(&mut self, text: &str) -> u32 {
+        self.ensure_fallback(text);
+
         let mut buffer = Buffer::new(&mut self.font_system, Metrics::new(TEXT_SIZE, LINE_HEIGHT));
         buffer.set_size(None, None);
         buffer.set_text(text, &ATTRS, Shaping::Advanced, None);
@@ -112,6 +123,8 @@ impl TextRenderer {
         text: &str,
         color: (u8, u8, u8),
     ) {
+        self.ensure_fallback(text);
+
         let mut buffer = Buffer::new(&mut self.font_system, Metrics::new(TEXT_SIZE, LINE_HEIGHT));
         buffer.set_size(None, None);
         buffer.set_text(text, &ATTRS, Shaping::Advanced, None);
@@ -145,6 +158,29 @@ impl TextRenderer {
             self.fits.clear();
         }
     }
+
+    /// Scans system fonts once, when text leaves the bundled subset.
+    fn ensure_fallback(&mut self, text: &str) {
+        if self.system_fonts || text.chars().all(bundled) {
+            return;
+        }
+
+        let mut font_system = FontSystem::new();
+        font_system.db_mut().load_font_data(FONT.to_vec());
+        self.font_system = font_system;
+        self.system_fonts = true;
+        self.cache = SwashCache::new();
+        self.fits.clear();
+    }
+}
+
+/// Returns true when the bundled subset covers `character`.
+fn bundled(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x20..=0x7E | 0xA0..=0x17F | 0x2000..=0x206F | 0x20A0..=0x20CF | 0x2100..=0x214F
+            | 0x2190..=0x21FF
+    )
 }
 
 /// Source-over blends one RGBA pixel into a BGRA slice.
@@ -175,6 +211,15 @@ fn blend_pixel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_covers_latin_and_rejects_cjk() {
+        assert!(bundled('A'));
+        assert!(bundled('é'));
+        assert!(bundled('…'));
+        assert!(!bundled('你'));
+        assert!(!bundled('😀'));
+    }
 
     #[test]
     fn blend_uses_source_over_and_clips() {

@@ -12,3 +12,7 @@ zbus = "5.5.0"
 
 [profile.release]
 strip = true
+lto = true
+panic = "abort"
+opt-level = "s"
+codegen-units = 1
