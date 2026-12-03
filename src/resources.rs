@@ -4,10 +4,10 @@
 //! and its token allows consumers to observe shutdown without owning the scope.
 #![allow(dead_code)] // Public API is ahead of its callers until the runtime slices land.
 
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     Arc,
+    atomic::{AtomicBool, Ordering},
 };
 
 /// A cloneable signal that observes its owning scope's shutdown.

@@ -93,7 +93,7 @@ Do not mark acceptance items as passed without observed evidence.
 ### Known gaps
 - The D-Bus workers block in a receive call, so cancellation is only observed after the next message. They are otherwise reaped at process exit. A real fix needs a wakeup path (closing the connection or a pipe in the wait).
 - `ResourceScope::register_cleanup` is not used by `main` yet.
-- The bar in `src/main.rs` is the former P3 prototype. It is not built on the slice 4+ runtime (events, scheduling, widgets).
+- The bar (`src/main.rs` plus the `wayland`, `state`, `render`, `shm`, `metrics`, `hypr`, `dbus` modules) is the former P3 prototype, split without behavior changes. It is not built on the slice 4+ runtime (events, scheduling, widgets).
 - Next: P5 (shared service and resource lifecycle proof), then `cosmic-text` integration from P4.
 
 Verification: `cargo test` runs 27 tests (13 foundation, 14 bar). Hyprland behavior was last checked by the author on the P3 build; this cleanup was not re-run on a live session.
