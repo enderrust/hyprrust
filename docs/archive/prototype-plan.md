@@ -1,4 +1,4 @@
-# Hyprrust Prototype Plan
+# Hyprrust Prototype Plan (archived)
 
 > Status: planning/design only. These experiments are isolated and disposable. No live desktop configuration changes, no top-layer experiments, and no production implementation are authorized by this plan.
 

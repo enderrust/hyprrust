@@ -1,4 +1,5 @@
 //! Small, platform-independent lifecycle state machine.
+#![allow(dead_code)] // Public API is ahead of its callers until the runtime slices land.
 
 /// Resource lifecycle for runtime features.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

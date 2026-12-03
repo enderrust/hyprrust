@@ -1,4 +1,4 @@
-# Hyprrust — Project Plan
+# Hyprrust — Project Plan (archived, superseded by blueprint.md)
 
 > **Status:** Planning only · No implementation started  
 > **Purpose:** Track the project's vision, scope, staged development, and decisions.  
@@ -105,7 +105,7 @@ Do not build a plugin manager, marketplace, or native-extension compatibility bu
 - Config versioning and conservative migration are planned.
 - Alternative configuration roots/profiles are preferred initially over complex merge precedence.
 
-Detailed proposal and open questions are recorded in [hyprrust-architecture.md](hyprrust-architecture.md).
+Detailed proposal and open questions are recorded in [architecture.md](../architecture.md).
 
 ## 7. Resource lifecycle and performance
 

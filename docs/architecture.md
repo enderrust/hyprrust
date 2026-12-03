@@ -1,6 +1,6 @@
 # Hyprrust — Architecture Notes
 
-> **Status:** Architecture planning · Not implemented  
+> **Status:** Architecture planning. A working bar (formerly P3) exists in `src/main.rs`; the runtime described here is not built yet.  
 > **Decision labels:** **Direction** = agreed design intent; **Proposal** = recommended but not locked; **Open** = requires later investigation or prototype.  
 > Architecture choices should be validated with small prototypes and real measurements before they become implementation commitments.
 

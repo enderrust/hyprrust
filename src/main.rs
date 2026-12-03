@@ -61,6 +61,12 @@
 //!   teardown; process exit then releases the OS resources and ends the D-Bus
 //!   worker threads.
 
+mod lifecycle;
+mod resources;
+
+use lifecycle::Lifecycle;
+use resources::{CancellationToken, ResourceScope};
+
 use std::{
     collections::HashMap,
     error::Error,
@@ -127,7 +133,7 @@ const NOTIFICATION_TEXT_X: u32 = 640;
 /// Linux input event code for the left mouse button.
 const BTN_LEFT: u32 = 0x110;
 /// Layer-shell namespace. Compositors use this to identify the surface.
-const APP_ID: &str = "hyprrust-p3-prototype";
+const APP_ID: &str = "hyprrust";
 
 /// User data marking the bar's layer surface and buffers.
 struct BarRole;
@@ -223,7 +229,7 @@ struct BluetoothState {
 type ManagedObjects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>>;
 
 impl DbusMonitor {
-    fn start() -> Option<Self> {
+    fn start(token: CancellationToken) -> Option<Self> {
         let session = DBusConnection::session().ok()?;
         let (reader, writer) = UnixStream::pair().ok()?;
         reader.set_nonblocking(true).ok()?;
@@ -232,8 +238,9 @@ impl DbusMonitor {
         drop(writer);
 
         let mut threads = Vec::new();
+        let notification_token = token.clone();
         threads.push(thread::spawn(move || {
-            notification_loop(session, notification_writer);
+            notification_loop(session, notification_writer, notification_token);
         }));
 
         let bluetooth = Arc::new(Mutex::new(BluetoothState::default()));
@@ -241,8 +248,9 @@ impl DbusMonitor {
         if let Ok(system) = DBusConnection::system() {
             refresh_bluetooth(&system, &bluetooth);
             let shared = Arc::clone(&bluetooth);
+            let bluetooth_token = token.clone();
             threads.push(thread::spawn(move || {
-                bluetooth_loop(system, shared);
+                bluetooth_loop(system, shared, bluetooth_token);
             }));
         }
 
@@ -265,7 +273,11 @@ impl DbusMonitor {
 ///
 /// Other clients' method calls only arrive in D-Bus monitor mode; a normal
 /// match rule would just subscribe to calls addressed to this process.
-fn notification_loop(connection: DBusConnection, mut writer: UnixStream) {
+fn notification_loop(
+    connection: DBusConnection,
+    mut writer: UnixStream,
+    token: CancellationToken,
+) {
     let Ok(proxy) = DBusProxy::new(
         &connection,
         "org.freedesktop.DBus",
@@ -285,6 +297,9 @@ fn notification_loop(connection: DBusConnection, mut writer: UnixStream) {
 
     let mut messages = MessageIterator::from(connection);
     while let Some(Ok(message)) = messages.next() {
+        if token.is_cancelled() {
+            break;
+        }
         // A non-zero `replaces_id` updates an existing notification. Counting
         // it again would inflate the counter on every progress update.
         if notification_replaces_id(&message).is_some_and(|id| id == 0)
@@ -306,7 +321,11 @@ fn notification_replaces_id(message: &Message) -> Option<u32> {
 }
 
 /// Watches BlueZ property changes and refreshes the shared snapshot.
-fn bluetooth_loop(connection: DBusConnection, shared: Arc<Mutex<BluetoothState>>) {
+fn bluetooth_loop(
+    connection: DBusConnection,
+    shared: Arc<Mutex<BluetoothState>>,
+    token: CancellationToken,
+) {
     let rule = MatchRule::builder()
         .msg_type(MessageType::Signal)
         .sender("org.bluez")
@@ -324,6 +343,9 @@ fn bluetooth_loop(connection: DBusConnection, shared: Arc<Mutex<BluetoothState>>
     };
 
     while let Some(Ok(_)) = messages.next() {
+        if token.is_cancelled() {
+            break;
+        }
         refresh_bluetooth(&connection, &shared);
     }
 }
@@ -453,8 +475,8 @@ extern "C" fn request_shutdown(_: libc::c_int) {
 /// Turns SIGTERM and SIGINT into a normal loop exit instead of an abrupt kill.
 fn install_signal_handlers() {
     unsafe {
-        libc::signal(libc::SIGTERM, request_shutdown as libc::sighandler_t);
-        libc::signal(libc::SIGINT, request_shutdown as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, request_shutdown as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, request_shutdown as *const () as libc::sighandler_t);
     }
 }
 
@@ -463,6 +485,13 @@ fn install_signal_handlers() {
 fn main() -> Result<(), Box<dyn Error>> {
     install_signal_handlers();
 
+    // The scope owns shutdown signalling for the D-Bus workers. Workers block
+    // in a D-Bus receive, so they observe cancellation on their next message
+    // and are otherwise reaped at process exit.
+    let mut scope = ResourceScope::new();
+    let mut lifecycle = Lifecycle::Disabled;
+    lifecycle.transition(Lifecycle::Active)?;
+
     let conn = Connection::connect_to_env()?;
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
@@ -470,7 +499,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let registry = conn.display().get_registry(&qh, ());
 
     let mut cpu_prev = cpu_sample();
-    let dbus_monitor = DbusMonitor::start();
+    let dbus_monitor = DbusMonitor::start(scope.token());
     let initial_bluetooth = dbus_monitor
         .as_ref()
         .map(DbusMonitor::bluetooth_snapshot)
@@ -786,7 +815,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     // Deliver the destroy requests before the connection closes.
     conn.flush()?;
 
-    println!("Hyprrust P3 exited cleanly.");
+    lifecycle.transition(Lifecycle::Disabled)?;
+    let panicked_cleanups = scope.shutdown();
+    if panicked_cleanups > 0 {
+        eprintln!("{panicked_cleanups} cleanup callbacks panicked during shutdown");
+    }
+
+    println!("Hyprrust exited cleanly.");
     Ok(())
 }
 
@@ -1241,7 +1276,7 @@ where
 
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
 
-    let path = std::env::temp_dir().join(format!("hyprrust-p3-{}-{nonce}.shm", process::id()));
+    let path = std::env::temp_dir().join(format!("hyprrust-{}-{nonce}.shm", process::id()));
 
     let temp_path = TempPath(path.clone());
 

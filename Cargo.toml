@@ -1,5 +1,5 @@
 [package]
-name = "hyprrust-p3-prototype"
+name = "hyprrust"
 version = "0.1.0"
 edition = "2024"
 

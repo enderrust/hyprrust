@@ -1,6 +1,6 @@
 # Hyprrust — Implementation Roadmap
 
-> **Status:** Initial implementation planning  
+> **Status:** Milestone 1 in progress (slices 2 and 3 compiled and tested; see Progress)  
 > Architecture remains the source of design direction. This roadmap breaks it into small, testable milestones; it does not claim implementation exists.
 
 ## Working rules
@@ -78,24 +78,22 @@ For each slice, record:
 Do not mark acceptance items as passed without observed evidence.
 
 
-## Progress — Lifecycle slice implementation (repository-level)
+## Progress
 
-- Added `src/lifecycle.rs` with the `Active`, `Suspended`, and `Disabled` states and a transition API.
-- Repeated transitions to the current state are idempotent no-ops.
-- Allowed transitions: Disabled → Active; Active → Suspended or Disabled; Suspended → Active or Disabled.
-- Disabled → Suspended is rejected; rejected transitions preserve the current state.
-- Added seven unit tests covering allowed transitions, resume, direct disable, idempotency, invalid transition, and state preservation.
-- `src/main.rs` now uses the lifecycle state for the bootstrap path.
-- **Not yet build/test verified:** the available session can inspect and commit repository files but cannot execute Cargo locally. Run `cargo test` in the user's environment to confirm compile and test results.
+### Slice 2: Lifecycle contract (done)
+- `src/lifecycle.rs`: `Active`, `Suspended`, `Disabled` with a `transition` API. Repeating the current state is a no-op; `Disabled -> Suspended` is rejected and leaves state unchanged.
+- 7 unit tests, compiled and passing.
+- `main` moves `Disabled -> Active` at startup and back to `Disabled` at shutdown.
 
+### Slice 3: Resource ownership and cancellation (done)
+- `src/resources.rs`: `ResourceScope` and `CancellationToken`. Shutdown signals cancellation first, then runs cleanups in reverse order; it is idempotent, runs on drop, runs late registrations immediately, and contains cleanup panics.
+- 6 unit tests, compiled and passing.
+- `main` owns one scope and shuts it down on exit. The two D-Bus workers hold its token and stop at their next message.
 
-## Progress — Resource ownership and cancellation slice (repository-level)
+### Known gaps
+- The D-Bus workers block in a receive call, so cancellation is only observed after the next message. They are otherwise reaped at process exit. A real fix needs a wakeup path (closing the connection or a pipe in the wait).
+- `ResourceScope::register_cleanup` is not used by `main` yet.
+- The bar in `src/main.rs` is the former P3 prototype. It is not built on the slice 4+ runtime (events, scheduling, widgets).
+- Next: P5 (shared service and resource lifecycle proof), then `cosmic-text` integration from P4.
 
-- Added `src/resources.rs` with a cloneable cancellation-observation token and an owner-bound `ResourceScope`.
-- Scope shutdown signals cancellation before running cleanup callbacks, in reverse registration order.
-- Shutdown is idempotent; dropping a scope runs cleanup.
-- Registering cleanup after shutdown executes it immediately rather than retaining it.
-- Cleanup panics are caught individually so remaining cleanup callbacks still run; explicit shutdown reports the panic count.
-- Added six unit tests for token signaling, cleanup order, idempotency, drop cleanup, late registration, and panic containment.
-- Bootstrap creates a scope, observes its token, and explicitly shuts it down.
-- **Not yet build/test verified:** run `cargo test` locally. No async tasks, subscriptions, timers, or provider resources are introduced in this slice.
+Verification: `cargo test` runs 27 tests (13 foundation, 14 bar). Hyprland behavior was last checked by the author on the P3 build; this cleanup was not re-run on a live session.

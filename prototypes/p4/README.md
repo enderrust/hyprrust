@@ -102,7 +102,7 @@ over the bitmap baseline.
 
 ## Cleanup verified
 
-- `src/main.rs`, `README.md`, and the service are untouched by this experiment.
+- `src/main.rs` and the service are untouched by this experiment.
 - The probe is isolated in `prototypes/p4/` with its own manifest and lockfile.
 - No daemon, service, or background work was added.
 

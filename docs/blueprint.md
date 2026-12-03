@@ -1,6 +1,6 @@
 # Hyprrust Master Blueprint
 
-> Status: Planning reference. This document consolidates the project vision, configuration architecture, runtime/resource design, UI/rendering direction, developer architecture, and implementation sequence. It is not an implementation specification with final APIs or dependency versions. Decisions are explicitly classified below.
+> Status: Planning reference (canonical plan). Superseded drafts are in `archive/`. This document consolidates the project vision, configuration architecture, runtime/resource design, UI/rendering direction, developer architecture, and implementation sequence. It is not an implementation specification with final APIs or dependency versions. Decisions are explicitly classified below.
 
 ## 1. Purpose and project scope
 
@@ -103,10 +103,10 @@ hyprrust/
 ├── Cargo.lock
 ├── README.md
 ├── docs/
-│   ├── hyprrust-plan.md
-│   ├── hyprrust-architecture.md
-│   ├── hyprrust-developer-architecture.md
-│   └── hyprrust-master-blueprint.md
+│   ├── blueprint.md
+│   ├── architecture.md
+│   ├── roadmap.md
+│   └── archive/
 ├── crates/
 │   ├── hyprrust-core/       # types, errors, events, capabilities
 │   ├── hyprrust-runtime/    # lifecycle, scheduler, state, tasks, services

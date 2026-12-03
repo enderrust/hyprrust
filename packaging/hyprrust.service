@@ -1,13 +1,13 @@
 [Unit]
-Description=Hyprrust P3 prototype status bar
-Documentation=file:%h/Projects/hyprrust-p3-prototype/README.md
+Description=Hyprrust status bar
+Documentation=https://github.com/enderrust/hyprrust
 PartOf=graphical-session.target
 After=graphical-session.target
 ConditionEnvironment=WAYLAND_DISPLAY
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/hyprrust-p3
+ExecStart=%h/.local/bin/hyprrust
 Restart=on-failure
 RestartSec=2
 Slice=session.slice
