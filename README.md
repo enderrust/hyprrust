@@ -3,7 +3,7 @@
 Small top-centered Wayland status bar prototype. It uses a
 `zwlr_layer_surface_v1` layer surface, direct shared-memory rendering,
 `cosmic-text` for shaped text, and a single-threaded event loop. No GPU
-renderer, config parser, or render thread. The Google Sans Flex font is
+renderer, config parser, or render thread. A small Google Sans Flex subset is
 bundled in `assets/fonts/` and embedded in the binary.
 
 ## Source layout
@@ -29,8 +29,8 @@ bundled in `assets/fonts/` and embedded in the binary.
   Bluetooth status.
 - Cargo dependencies `cosmic-text`, `libc`, `wayland-client`,
   `wayland-protocols-wlr`, and `zbus`.
-- The bundled Google Sans Flex font (`assets/fonts/`, SIL Open Font License).
-  System fallback fonts cover CJK and emoji in window titles.
+- The bundled Google Sans Flex subset (`assets/fonts/`, SIL Open Font License).
+  System fallback fonts are scanned on demand for CJK and emoji titles.
 
 ## Build and run from source
 
@@ -159,11 +159,11 @@ Outside Hyprland the left label falls back to `WS ?`.
 4. **Configure.** Each layer-shell handler acknowledges the serial, checks for
    a nonzero size, and allocates or replaces its shared-memory buffer.
 5. **Event loop.** Each iteration dispatches pending Wayland events, advances
-   the clock, workspace label, metrics, and the cached Bluetooth snapshot on
-   the one-second tick, redraws only when content changed, flushes requests,
-   and polls the Wayland fd plus one notification pipe until the next event or
-   tick. BlueZ and notification listeners run on worker threads and never block
-   the UI.
+   the clock, metrics, and the cached Bluetooth snapshot on the one-second tick,
+   and picks up workspace updates from a worker following Hyprland events. It
+   redraws only when content changed, flushes requests, and polls the Wayland fd
+   plus one notification pipe until the next event or tick. Workspace, BlueZ,
+   and notification listeners run on worker threads and never block the UI.
 6. **Render.** `draw_bar` paints the pill and bar text. `draw_panel` paints the
    panel and device rows. `maybe_render` attaches each buffer, damages the
    surface, and commits only when the compositor released the previous frame.
@@ -176,9 +176,10 @@ Outside Hyprland the left label falls back to `WS ?`.
 - No continuous rendering. The clock causes at most one redraw per second.
 - The loop sleeps in `poll` until a Wayland event, a notification, or the next
   tick. Bluetooth changes wake it through the shared snapshot on the next tick.
-- Local benchmark on the tested machine: about 18MB RSS while idle, 1 CPU
-  tick per 10 seconds (about 0.1% of one core), and a 9.6MB stripped release
-  binary. Measure again before making release claims.
+- Local benchmark on the tested machine: about 6.3MB RSS while idle, 5 CPU
+  ticks per minute (under 0.1% of one core), and a 3.4MB stripped release
+  binary. A CJK or emoji title scans system fonts once and raises RSS to about
+  11MB for the rest of the process. Measure again before making release claims.
 
 ## Tests
 
@@ -187,10 +188,10 @@ cargo test
 ```
 
 Tests cover `/proc/meminfo` parsing, percentage rounding, CPU delta
-calculation, targeted JSON string extraction, Unicode label cleaning, metric
-formatting, the omitted desktop battery slot, notification `replaces_id`
-parsing, text blending and clipping, BlueZ object parsing, Bluetooth hit-test
-bounds, and measured panel sizing.
+calculation, targeted JSON string extraction, Unicode label cleaning, Hyprland
+event filtering, metric formatting, the omitted desktop battery slot,
+notification `replaces_id` parsing, text blending and clipping, BlueZ object
+parsing, Bluetooth hit-test bounds, and measured panel sizing.
 
 ## Current limitations
 
@@ -207,9 +208,18 @@ bounds, and measured panel sizing.
   wireless mouse are ignored.
 - Long window titles are capped at 23 characters, then truncated to the
   measured left-region width.
-- The bundled variable font covers Latin text; missing glyphs fall back to
-  system fonts. The glyph cache is cleared every 4096 draws instead of being
-  LRU-bounded; profile before changing that policy.
+- The bundled font is a 91KB Latin subset at weight 600. A glyph outside it
+  scans system fonts once, which covers CJK and emoji but adds roughly 4.5MB
+  RSS for the rest of the process. The glyph cache is cleared every 4096 draws
+  instead of being LRU-bounded; profile before changing that policy.
+- `cosmic-text` 0.19 links two font-reader generations (`read-fonts`
+  0.37/0.41, `skrifa` 0.40/0.44) through `harfrust` and `swash`. No current
+  release unifies them, and forcing a lockfile override would break an API.
+- Eight threads run at idle: the main loop, workspace, notification, and
+  Bluetooth workers, plus zbus executors for the session and system buses. The
+  zbus threads cannot be merged safely across two bus connections.
+- The clock reshapes all bar text once per second. Measured cost is about 5 CPU
+  ticks per minute, so it is left alone.
 - The JSON lookup is targeted, not a full parser.
 - Clock uses local time.
 - Bluetooth and notifications need a running session bus; Bluetooth also needs
