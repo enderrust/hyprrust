@@ -44,4 +44,4 @@ pub const NOTIFICATION_TEXT_X: u32 = 640;
 /// Linux input event code for the left mouse button.
 pub const BTN_LEFT: u32 = 0x110;
 /// Layer-shell namespace. Compositors use this to identify the surface.
-pub const APP_ID: &str = "hyprrust-p3-prototype";
+pub const APP_ID: &str = "hyprrust";

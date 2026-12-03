@@ -1,10 +1,35 @@
-# Hyprrust P3
+# Hyprrust
 
-Small top-centered Wayland status bar prototype. It uses a
+[![CI](https://github.com/enderrust/hyprrust/actions/workflows/ci.yml/badge.svg)](https://github.com/enderrust/hyprrust/actions/workflows/ci.yml)
+
+A small, resource-conscious Wayland status bar for Hyprland. It uses a
 `zwlr_layer_surface_v1` layer surface, direct shared-memory rendering,
 `cosmic-text` for shaped text, and a single-threaded event loop. No GPU
 renderer, config parser, or render thread. A small Google Sans Flex subset is
 bundled in `assets/fonts/` and embedded in the binary.
+
+Hyprrust is an early prototype, but it is already usable as a daily bar. The
+project values idle cost over feature count: if something is not being used,
+it should not wake, poll, or hold memory.
+
+![Hyprrust bar with the Bluetooth panel open](assets/screenshot.png)
+
+## Documentation
+
+- [Goals](docs/goals.md)
+- [Architecture](docs/architecture.md)
+- [Blueprint](docs/blueprint.md)
+- [Roadmap](docs/roadmap.md)
+- [Prototype history](docs/history.md)
+
+## Features
+
+- Layer-shell bar with workspace, focused window, clock, CPU, RAM,
+  temperature, storage, battery, Bluetooth, and notification count.
+- Bluetooth panel with connected device names.
+- Event-driven Hyprland and D-Bus updates; no subprocesses for status.
+- Single shared-memory renderer with no GPU stack.
+- About `6.3MB` RSS and `5` CPU ticks per minute while idle.
 
 ## Source layout
 
@@ -24,7 +49,7 @@ bundled in `assets/fonts/` and embedded in the binary.
 ## Requirements
 
 - A compositor with `zwlr_layer_shell_v1` support, such as Hyprland.
-- A Rust toolchain compatible with edition 2024.
+- Rust 1.89 or newer.
 - A D-Bus session bus and BlueZ on the system bus for notifications and
   Bluetooth status.
 - Cargo dependencies `cosmic-text`, `libc`, `wayland-client`,
@@ -48,12 +73,13 @@ The bar is a session application. A systemd user service starts it with the
 Hyprland session and stops it with the session.
 
 ```sh
-cd ~/Projects/hyprrust-p3-prototype
+git clone https://github.com/enderrust/hyprrust.git
+cd hyprrust
 cargo build --release
-install -Dm755 target/release/hyprrust-p3-prototype ~/.local/bin/hyprrust-p3
-install -Dm644 packaging/hyprrust-p3.service ~/.config/systemd/user/hyprrust-p3.service
+install -Dm755 target/release/hyprrust ~/.local/bin/hyprrust
+install -Dm644 packaging/hyprrust.service ~/.config/systemd/user/hyprrust.service
 systemctl --user daemon-reload
-systemctl --user enable --now hyprrust-p3.service
+systemctl --user enable --now hyprrust.service
 ```
 
 It starts now and on every graphical login. The unit is `PartOf` and
@@ -63,24 +89,24 @@ when `WAYLAND_DISPLAY` exists.
 Useful commands:
 
 ```sh
-systemctl --user status hyprrust-p3.service
-systemctl --user restart hyprrust-p3.service
-journalctl --user -u hyprrust-p3.service -f
+systemctl --user status hyprrust.service
+systemctl --user restart hyprrust.service
+journalctl --user -u hyprrust.service -f
 ```
 
 After changing the source, rebuild, reinstall, and restart:
 
 ```sh
 cargo build --release
-install -Dm755 target/release/hyprrust-p3-prototype ~/.local/bin/hyprrust-p3
-systemctl --user restart hyprrust-p3.service
+install -Dm755 target/release/hyprrust ~/.local/bin/hyprrust
+systemctl --user restart hyprrust.service
 ```
 
 Uninstall:
 
 ```sh
-systemctl --user disable --now hyprrust-p3.service
-rm ~/.local/bin/hyprrust-p3 ~/.config/systemd/user/hyprrust-p3.service
+systemctl --user disable --now hyprrust.service
+rm ~/.local/bin/hyprrust ~/.config/systemd/user/hyprrust.service
 systemctl --user daemon-reload
 ```
 
@@ -128,7 +154,7 @@ that cannot be read also shows `--` and never stops the bar.
 
 | Metric | Source | Cost per tick |
 | --- | --- | --- |
-| Workspace, window title | Hyprland IPC `.socket.sock` | two Unix socket connections |
+| Workspace, window title | Hyprland IPC sockets | two queries per relevant event |
 | Clock | `libc::localtime_r` | none |
 | CPU | `/proc/stat` | one file read |
 | RAM | `/proc/meminfo` | one file read |
@@ -184,8 +210,12 @@ Outside Hyprland the left label falls back to `WS ?`.
 ## Tests
 
 ```sh
+cargo fmt --check
 cargo test
+cargo build --release
 ```
+
+CI runs the same checks on every push and pull request.
 
 Tests cover `/proc/meminfo` parsing, percentage rounding, CPU delta
 calculation, targeted JSON string extraction, Unicode label cleaning, Hyprland
@@ -224,3 +254,9 @@ parsing, Bluetooth hit-test bounds, and measured panel sizing.
 - Clock uses local time.
 - Bluetooth and notifications need a running session bus; Bluetooth also needs
   BlueZ on the system bus.
+
+## License
+
+Hyprrust is available under either the [MIT](LICENSE-MIT) or
+[Apache-2.0](LICENSE-APACHE) license, at your option. The bundled Google Sans
+Flex subset keeps its [SIL Open Font License](assets/fonts/OFL.txt).

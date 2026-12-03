@@ -1,12 +1,12 @@
 # Hyprrust — Implementation Roadmap
 
-> **Status:** Initial implementation planning  
-> Architecture remains the source of design direction. This roadmap breaks it into small, testable milestones; it does not claim implementation exists.
+> **Status:** Working roadmap. The status bar exists; later milestones remain planning.
+> Architecture remains the source of design direction. This roadmap breaks it into small, testable milestones.
 
 ## Working rules
 
 - Maintainability first, then low resource use and stability.
-- Keep changes small and reversible; preserve the separate P3 validation prototype.
+- Keep changes small and reversible; keep the current bar covered by tests.
 - Avoid new dependencies until a concrete slice requires one.
 - Prefer event-driven work. No busy loops, unnecessary polling, per-widget timers, or continuously rendered idle surfaces.
 - Every task, subscription, timer, connection, buffer, and cache must have an owner and cleanup path.
@@ -65,7 +65,7 @@
 - Full control center, popup catalog, or large built-in widget suite.
 - Complex caching, retained scene graph, advanced animation, or GUI config editor.
 - Multiple duplicated provider connections or per-widget polling.
-- Integrating P3 as production code before its acceptance checks and design fit are reviewed.
+- Treating the current bar as finished before its acceptance checks and design fit are reviewed.
 
 ## Verification record
 

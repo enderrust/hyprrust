@@ -22,7 +22,7 @@ use crate::{
     state::{BarRole, PanelRole, State},
 };
 
-/// Binds the globals P3 needs as the registry advertises them.
+/// Binds the globals Hyprrust needs as the registry advertises them.
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
     fn event(
         state: &mut Self,

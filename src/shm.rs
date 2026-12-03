@@ -122,7 +122,7 @@ where
 
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
 
-    let path = std::env::temp_dir().join(format!("hyprrust-p3-{}-{nonce}.shm", process::id()));
+    let path = std::env::temp_dir().join(format!("hyprrust-{}-{nonce}.shm", process::id()));
 
     let temp_path = TempPath(path.clone());
 
