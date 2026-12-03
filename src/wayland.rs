@@ -1,6 +1,7 @@
 //! Wayland registry, seat, pointer, layer-surface, and buffer dispatch.
 
 use std::{
+    error::Error,
     io::Read,
     time::{Duration, Instant},
 };
@@ -8,8 +9,8 @@ use std::{
 use wayland_client::{
     Connection, Dispatch, QueueHandle, WEnum, delegate_noop,
     protocol::{
-        wl_buffer, wl_compositor, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm, wl_shm_pool,
-        wl_surface,
+        wl_buffer, wl_compositor, wl_output, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm,
+        wl_shm_pool, wl_surface,
     },
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
@@ -17,7 +18,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_l
 use crate::{
     layout::*,
     panel::{over_bluetooth, set_panel_open},
-    shm::create_shm_buffer,
+    shm::{ShmBuffer, create_shm_buffer},
     state::{BarRole, PanelRole, State},
 };
 
@@ -47,6 +48,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 "wl_seat" if state.seat.is_none() => {
                     state.seat = Some(registry.bind(name, version.min(1), qh, ()));
                 }
+                "wl_output" if state.output.is_none() => {
+                    state.output = Some(registry.bind(name, version.min(3), qh, ()));
+                }
                 "zwlr_layer_shell_v1" if state.layer_shell.is_none() => {
                     state.layer_shell = Some(registry.bind(name, version.min(1), qh, ()));
                 }
@@ -70,6 +74,25 @@ impl Dispatch<wl_shm::WlShm, ()> for State {
             && format == WEnum::Value(wl_shm::Format::Argb8888)
         {
             state.argb8888_supported = true;
+        }
+    }
+}
+
+/// Records the output width used to align the panel with the bar.
+impl Dispatch<wl_output::WlOutput, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &wl_output::WlOutput,
+        event: wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Mode { flags, width, .. } = event
+            && let WEnum::Value(flags) = flags
+            && flags.contains(wl_output::Mode::Current)
+        {
+            state.output_width = width;
         }
     }
 }
@@ -115,7 +138,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     && state.pointer_on_bar
                     && over_bluetooth(state.pointer_x, state.pointer_y)
                 {
-                    set_panel_open(state, !state.panel_open);
+                    let open = !state.panel_open;
+                    if !open {
+                        // Keep hover from reopening what the click just closed.
+                        state.hover_suppressed = true;
+                    }
+                    set_panel_open(state, open);
                 }
             }
             wl_pointer::Event::Enter { surface, .. } => {
@@ -136,18 +164,24 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 // Motion over the panel must not apply bar-local hit testing.
                 if state.pointer_on_bar {
                     if over_bluetooth(surface_x, surface_y) {
-                        state.panel_close_deadline = None;
-                        set_panel_open(state, true);
-                    } else if state.panel_open && state.panel_close_deadline.is_none() {
-                        // Let the pointer cross the gap from the bar to the panel.
-                        state.panel_close_deadline =
-                            Some(Instant::now() + Duration::from_millis(180));
+                        if !state.hover_suppressed {
+                            state.panel_close_deadline = None;
+                            set_panel_open(state, true);
+                        }
+                    } else {
+                        state.hover_suppressed = false;
+                        if state.panel_open && state.panel_close_deadline.is_none() {
+                            // Let the pointer cross the gap from the bar to the panel.
+                            state.panel_close_deadline =
+                                Some(Instant::now() + Duration::from_millis(180));
+                        }
                     }
                 }
             }
             wl_pointer::Event::Leave { surface, .. } => {
                 if state.surface.as_ref() == Some(&surface) {
                     state.pointer_on_bar = false;
+                    state.hover_suppressed = false;
                 }
                 if state.panel_surface.as_ref() == Some(&surface) {
                     state.pointer_on_panel = false;
@@ -185,46 +219,28 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, BarRole> for State {
                     return;
                 }
 
-                if state.buffer.is_none() {
-                    let Some(shm) = state.shm.as_ref() else {
-                        eprintln!("wl_shm is unavailable.");
-                        state.running = false;
-                        return;
-                    };
+                let first = state.buffer.is_none();
+                let needs_buffer = state
+                    .buffer
+                    .as_ref()
+                    .is_none_or(|buffer| buffer.width != width || buffer.height != height);
 
-                    match create_shm_buffer(shm, width, height, qh, BarRole) {
-                        Ok(buffer) => {
-                            state.buffer = Some(buffer);
-                            state.buffer_released = true;
-                            state.dirty = true;
-                            println!("Configured {}x{} bar.", width, height);
-                        }
-                        Err(error) => {
-                            eprintln!("Shared-memory buffer creation failed: {error}");
-                            state.running = false;
-                        }
-                    }
-                } else if let Some(buffer) = state.buffer.as_ref()
-                    && (buffer.width != width || buffer.height != height)
-                {
+                if needs_buffer {
                     if let Some(old) = state.buffer.take() {
                         old.proxy.destroy();
                     }
 
-                    let Some(shm) = state.shm.as_ref() else {
-                        eprintln!("wl_shm is unavailable.");
-                        state.running = false;
-                        return;
-                    };
-
-                    match create_shm_buffer(shm, width, height, qh, BarRole) {
+                    match create_buffer(state, width, height, qh, BarRole) {
                         Ok(buffer) => {
                             state.buffer = Some(buffer);
                             state.buffer_released = true;
                             state.dirty = true;
+                            if first {
+                                println!("Configured {}x{} bar.", width, height);
+                            }
                         }
                         Err(error) => {
-                            eprintln!("Shared-memory buffer resize failed: {error}");
+                            eprintln!("Shared-memory buffer creation failed: {error}");
                             state.running = false;
                         }
                     }
@@ -260,56 +276,35 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, PanelRole> for State {
                     return;
                 }
 
-                if state.panel_buffer.is_none() {
-                    let Some(shm) = state.shm.as_ref() else {
-                        state.running = false;
-                        return;
-                    };
+                let needs_buffer = state
+                    .panel_buffer
+                    .as_ref()
+                    .is_none_or(|buffer| buffer.width != width || buffer.height != height);
 
-                    match create_shm_buffer(shm, width, height, qh, PanelRole) {
-                        Ok(buffer) => {
-                            state.panel_buffer = Some(buffer);
-                            state.panel_released = true;
-                            state.panel_configured = true;
-                            state.dirty = true;
-                        }
-                        Err(error) => {
-                            eprintln!("Panel buffer creation failed: {error}");
-                            state.running = false;
-                        }
-                    }
-                } else if let Some(buffer) = state.panel_buffer.as_ref()
-                    && (buffer.width != width || buffer.height != height)
-                {
+                if needs_buffer {
                     // Hyprland sends an initial full-size configure before the
                     // requested size, so replace the buffer instead of keeping it.
                     if let Some(old) = state.panel_buffer.take() {
                         old.proxy.destroy();
                     }
 
-                    let Some(shm) = state.shm.as_ref() else {
-                        state.running = false;
-                        return;
-                    };
-
-                    match create_shm_buffer(shm, width, height, qh, PanelRole) {
+                    // `create_buffer` borrows `state` immutably; the take above
+                    // released the mutable borrow of the buffer field.
+                    match create_buffer(state, width, height, qh, PanelRole) {
                         Ok(buffer) => {
                             state.panel_buffer = Some(buffer);
                             state.panel_released = true;
-                            state.panel_configured = true;
-                            state.dirty = true;
                         }
                         Err(error) => {
-                            eprintln!("Panel buffer resize failed: {error}");
+                            eprintln!("Panel buffer creation failed: {error}");
                             state.running = false;
+                            return;
                         }
                     }
-                } else {
-                    // Configure matches the retained buffer; the surface is
-                    // ready for another attach once the buffer is released.
-                    state.panel_configured = true;
-                    state.dirty = true;
                 }
+
+                state.panel_configured = true;
+                state.dirty = true;
             }
             zwlr_layer_surface_v1::Event::Closed => {
                 state.panel_configured = false;
@@ -411,6 +406,25 @@ pub fn sync_bluetooth(state: &mut State) {
     if devices_changed && state.panel_open {
         crate::panel::resize_panel(state);
     }
+}
+
+/// Allocates a buffer for either layer surface, or reports a missing `wl_shm`.
+fn create_buffer<D>(
+    state: &State,
+    width: u32,
+    height: u32,
+    qh: &QueueHandle<State>,
+    user_data: D,
+) -> Result<ShmBuffer, Box<dyn Error>>
+where
+    D: Send + Sync + 'static,
+    State: Dispatch<wl_buffer::WlBuffer, D>,
+{
+    let shm = state
+        .shm
+        .as_ref()
+        .ok_or_else(|| std::io::Error::other("wl_shm is unavailable"))?;
+    create_shm_buffer(shm, width, height, qh, user_data)
 }
 
 delegate_noop!(State: ignore wl_compositor::WlCompositor);

@@ -31,8 +31,8 @@ pub(crate) fn draw_bar(
     pixels.fill(0);
     fill_pill(pixels, width, height, BAR_RADIUS, (27, 31, 37));
 
-    let left_x = 12;
-    let left_label = text.fit(workspace, 276);
+    let left_x = BAR_TEXT_X;
+    let left_label = text.fit(workspace, BAR_LABEL_MAX_WIDTH);
     let clock_x = width.saturating_sub(text.measure(clock)) / 2;
     let metrics_width = text.measure(metrics);
     let metrics_x = width.saturating_sub(metrics_width + 12);
@@ -40,8 +40,26 @@ pub(crate) fn draw_bar(
 
     let text_y = height.saturating_sub(LINE_HEIGHT as u32) / 2;
 
-    fill_rect(pixels, width, height, 300, 6, 1, 20, (65, 72, 82));
-    fill_rect(pixels, width, height, separator_x, 6, 1, 20, (65, 72, 82));
+    fill_rect(
+        pixels,
+        width,
+        height,
+        BAR_LEFT_SEPARATOR_X,
+        BAR_SEPARATOR_Y,
+        1,
+        BAR_SEPARATOR_HEIGHT,
+        (65, 72, 82),
+    );
+    fill_rect(
+        pixels,
+        width,
+        height,
+        separator_x,
+        BAR_SEPARATOR_Y,
+        1,
+        BAR_SEPARATOR_HEIGHT,
+        (65, 72, 82),
+    );
 
     text.draw(
         pixels,
@@ -175,6 +193,7 @@ fn fill_pill(
     radius: u32,
     color: (u8, u8, u8),
 ) {
+    let radius = radius.min(buffer_width / 2).min(buffer_height / 2);
     let (r, g, b) = color;
     let pixel = [b, g, r, 255];
 
@@ -232,5 +251,17 @@ fn fill_rect(
             let offset = ((py * buffer_width + px) * 4) as usize;
             pixels[offset..offset + 4].copy_from_slice(&pixel);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_pill_clamps_radius_to_small_buffers() {
+        let mut pixels = vec![0u8; 4 * 4 * 4];
+        fill_pill(&mut pixels, 4, 4, 16, (1, 2, 3));
+        assert_eq!(pixels.len(), 64);
     }
 }

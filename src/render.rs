@@ -12,7 +12,7 @@ use crate::{
 /// This gate prevents drawing into a buffer the compositor still displays.
 /// After a commit the buffer is marked busy until `wl_buffer::Release` arrives.
 pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
-    if !state.running || (!state.dirty && !state.input_dirty) {
+    if !state.running || !state.dirty {
         return Ok(());
     }
 
@@ -75,7 +75,6 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
     }
 
     state.dirty = false;
-    state.input_dirty = false;
 
     Ok(())
 }

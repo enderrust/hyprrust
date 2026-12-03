@@ -6,7 +6,7 @@ use std::{
     os::unix::net::UnixStream,
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use zbus::{
@@ -146,9 +146,18 @@ fn bluetooth_loop(connection: DBusConnection, shared: Arc<Mutex<BluetoothState>>
         return;
     };
 
+    let mut last_refresh = Instant::now() - Duration::from_secs(1);
     loop {
         match messages.next() {
-            Some(Ok(_)) => refresh_bluetooth(&connection, &shared),
+            Some(Ok(_)) => {
+                // Coalesce property bursts into at most one full refresh per 250ms.
+                let wait = Duration::from_millis(250).saturating_sub(last_refresh.elapsed());
+                if !wait.is_zero() {
+                    thread::sleep(wait);
+                }
+                refresh_bluetooth(&connection, &shared);
+                last_refresh = Instant::now();
+            }
             Some(Err(error)) => {
                 eprintln!("Bluetooth monitor error: {error}");
                 thread::sleep(Duration::from_millis(250));

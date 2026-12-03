@@ -3,7 +3,7 @@
 Small top-centered Wayland status bar prototype. It uses a
 `zwlr_layer_surface_v1` layer surface, direct shared-memory rendering,
 `cosmic-text` for shaped text, and a single-threaded event loop. No GPU
-renderer, config parser, or background threads. The Google Sans Flex font is
+renderer, config parser, or render thread. The Google Sans Flex font is
 bundled in `assets/fonts/` and embedded in the binary.
 
 ## Source layout
@@ -154,8 +154,8 @@ Outside Hyprland the left label falls back to `WS ?`.
    sets the 6px margin and 38px exclusive zone, and disables keyboard
    interactivity.
 3. **Create the panel surface.** A second `Overlay` layer surface is created
-   below the bar. It starts with the size needed for its text and is resized
-   when the device list changes.
+   below the bar and aligned with the Bluetooth label. It starts with the size
+   needed for its text and is resized when the device list changes.
 4. **Configure.** Each layer-shell handler acknowledges the serial, checks for
    a nonzero size, and allocates or replaces its shared-memory buffer.
 5. **Event loop.** Each iteration dispatches pending Wayland events, advances
@@ -177,7 +177,7 @@ Outside Hyprland the left label falls back to `WS ?`.
 - The loop sleeps in `poll` until a Wayland event, a notification, or the next
   tick. Bluetooth changes wake it through the shared snapshot on the next tick.
 - Local benchmark on the tested machine: about 18MB RSS while idle, 1 CPU
-  tick per 20 seconds (about 0.05% of one core), and a 9.6MB stripped release
+  tick per 10 seconds (about 0.1% of one core), and a 9.6MB stripped release
   binary. Measure again before making release claims.
 
 ## Tests

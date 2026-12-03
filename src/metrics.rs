@@ -6,8 +6,46 @@ use std::{
     net::Shutdown,
     os::unix::net::UnixStream,
     path::PathBuf,
+    sync::{Arc, Mutex},
+    thread::{self, JoinHandle},
     time::Duration,
 };
+
+/// Samples the Hyprland label on a worker thread so IPC never blocks the UI.
+pub(crate) struct WorkspaceMonitor {
+    label: Arc<Mutex<String>>,
+    _thread: JoinHandle<()>,
+}
+
+impl WorkspaceMonitor {
+    pub(crate) fn start() -> Self {
+        let label = Arc::new(Mutex::new(workspace_status()));
+        let shared = Arc::clone(&label);
+
+        let worker = thread::spawn(move || {
+            loop {
+                thread::sleep(Duration::from_secs(1));
+                let next = workspace_status();
+                let mut current = shared.lock().unwrap_or_else(|error| error.into_inner());
+                if *current != next {
+                    *current = next;
+                }
+            }
+        });
+
+        Self {
+            label,
+            _thread: worker,
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> String {
+        self.label
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+}
 
 /// Returns the current local wall-clock time as `HH:MM:SS`.
 ///
@@ -253,8 +291,9 @@ fn battery_percent() -> Option<u8> {
             continue;
         }
 
-        let is_system =
-            fs::read_to_string(path.join("scope")).is_ok_and(|scope| scope.trim() == "System");
+        let is_system = fs::read_to_string(path.join("scope"))
+            .map(|scope| scope.trim() == "System")
+            .unwrap_or(true);
         if !is_system {
             continue;
         }
@@ -301,7 +340,7 @@ fn hypr_json(query: &str) -> Option<String> {
 /// This is a targeted lookup, not a general JSON parser: it finds
 /// `"key": "` and reads until the next unescaped quote. That is enough for
 /// `name`, `title`, and `class`, and avoids a JSON dependency.
-fn json_string<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+fn json_string(json: &str, key: &str) -> Option<String> {
     let needle = format!("\"{key}\": \"");
     let start = json.find(&needle)? + needle.len();
     let bytes = json.as_bytes();
@@ -310,12 +349,66 @@ fn json_string<'a>(json: &'a str, key: &str) -> Option<&'a str> {
     while index < bytes.len() {
         match bytes[index] {
             b'\\' => index += 2,
-            b'"' => return json.get(start..index),
+            b'"' => return json.get(start..index).map(unescape_json),
             _ => index += 1,
         }
     }
 
     None
+}
+
+/// Unescapes the JSON string escapes that can appear in a window title.
+fn unescape_json(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+
+    while let Some(character) = chars.next() {
+        if character != '\\' {
+            out.push(character);
+            continue;
+        }
+
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('b') => out.push('\u{8}'),
+            Some('f') => out.push('\u{c}'),
+            Some('u') => {
+                let Some(code) = read_hex4(&mut chars) else {
+                    out.push('\u{fffd}');
+                    continue;
+                };
+
+                let mut combined = code;
+                if (0xD800..=0xDBFF).contains(&code) {
+                    let mut lookahead = chars.clone();
+                    if lookahead.next() == Some('\\')
+                        && lookahead.next() == Some('u')
+                        && let Some(low) = read_hex4(&mut lookahead)
+                        && (0xDC00..=0xDFFF).contains(&low)
+                    {
+                        chars = lookahead;
+                        combined = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                    }
+                }
+
+                out.push(char::from_u32(combined).unwrap_or('\u{fffd}'));
+            }
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+
+    out
+}
+
+fn read_hex4(chars: &mut std::str::Chars<'_>) -> Option<u32> {
+    let mut code = 0;
+    for _ in 0..4 {
+        code = code * 16 + chars.next()?.to_digit(16)?;
+    }
+    Some(code)
 }
 
 /// Builds the left-hand workspace and focused-window label.
@@ -326,7 +419,7 @@ fn json_string<'a>(json: &'a str, key: &str) -> Option<&'a str> {
 /// text renderer truncates the result to the left-region width.
 pub(crate) fn workspace_status() -> String {
     let workspace = hypr_json("j/activeworkspace")
-        .and_then(|json| json_string(&json, "name").map(str::to_string))
+        .and_then(|json| json_string(&json, "name"))
         .unwrap_or_else(|| "?".to_string());
 
     let window = hypr_json("j/activewindow").and_then(|json| {
@@ -334,9 +427,9 @@ pub(crate) fn workspace_status() -> String {
         let class = json_string(&json, "class").unwrap_or_default();
 
         if !title.is_empty() {
-            Some(title.to_string())
+            Some(title)
         } else if !class.is_empty() {
-            Some(class.to_string())
+            Some(class)
         } else {
             None
         }
@@ -411,9 +504,21 @@ mod tests {
             "class": "steam_app_322170"
         }"#;
 
-        assert_eq!(json_string(sample, "name"), Some("3"));
-        assert_eq!(json_string(sample, "title"), Some(r#"A \"quoted\" title"#));
+        assert_eq!(json_string(sample, "name"), Some("3".to_string()));
+        assert_eq!(
+            json_string(sample, "title"),
+            Some("A \"quoted\" title".to_string())
+        );
         assert_eq!(json_string(sample, "missing"), None);
+    }
+
+    #[test]
+    fn json_string_unescapes_control_chars_and_unicode() {
+        let sample = r#"{"title": "line\nA \u00e9 \ud83d\ude00"}"#;
+        assert_eq!(
+            json_string(sample, "title").as_deref(),
+            Some("line\nA é 😀")
+        );
     }
 
     #[test]

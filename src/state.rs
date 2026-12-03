@@ -3,10 +3,12 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use wayland_client::protocol::{wl_compositor, wl_pointer, wl_region, wl_seat, wl_shm, wl_surface};
+use wayland_client::protocol::{
+    wl_compositor, wl_output, wl_pointer, wl_region, wl_seat, wl_shm, wl_surface,
+};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
-use crate::{dbus::DbusMonitor, shm::ShmBuffer, text::TextRenderer};
+use crate::{dbus::DbusMonitor, metrics::WorkspaceMonitor, shm::ShmBuffer, text::TextRenderer};
 
 /// User data marking the bar's layer surface and buffers.
 pub(crate) struct BarRole;
@@ -21,6 +23,9 @@ pub(crate) struct State {
     pub(crate) shm: Option<wl_shm::WlShm>,
     pub(crate) layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
     pub(crate) seat: Option<wl_seat::WlSeat>,
+    /// First output, used to position the panel under the Bluetooth label.
+    pub(crate) output: Option<wl_output::WlOutput>,
+    pub(crate) output_width: i32,
     // Surface roles created during startup.
     pub(crate) surface: Option<wl_surface::WlSurface>,
     pub(crate) layer_surface: Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
@@ -42,12 +47,11 @@ pub(crate) struct State {
     pub(crate) argb8888_supported: bool,
     // Text sampled on the one-second tick.
     pub(crate) workspace: String,
+    pub(crate) workspace_monitor: WorkspaceMonitor,
     pub(crate) clock: String,
     pub(crate) metrics: String,
     /// Previous `/proc/stat` CPU sample, used to compute a delta percentage.
     pub(crate) cpu_prev: Option<(u64, u64)>,
-    /// Seconds since startup, used to refresh Bluetooth state periodically.
-    pub(crate) ticks: u32,
     // Bluetooth indicator and expandable device panel.
     pub(crate) bluetooth_on: Option<bool>,
     pub(crate) bluetooth_devices: Vec<String>,
@@ -55,7 +59,8 @@ pub(crate) struct State {
     pub(crate) panel_progress: f32,
     pub(crate) animation_deadline: Option<Instant>,
     pub(crate) panel_close_deadline: Option<Instant>,
-    pub(crate) input_dirty: bool,
+    /// True after a click closes the panel; hover cannot reopen until leave.
+    pub(crate) hover_suppressed: bool,
     pub(crate) pointer_x: f64,
     pub(crate) pointer_y: f64,
     pub(crate) pointer_on_bar: bool,
