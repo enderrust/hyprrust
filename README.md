@@ -47,7 +47,8 @@ it should not wake, poll, or hold memory.
 - `render.rs`: frame commit gates and module data.
 - `draw.rs`: configurable bar and panel pixel drawing.
 - `text.rs`: cosmic-text shaping, styles, and raster cache.
-- `dbus.rs`: notification and BlueZ workers.
+- `dbus.rs`: nonblocking session-bus monitor and system-bus BlueZ client.
+- `wire.rs`: minimal D-Bus message encoder and bounds-checked parser.
 - `metrics.rs`: clock, system metrics, Hyprland state.
 - `shm.rs`: shared-memory buffers.
 - `layout.rs`: protocol constants only.
@@ -59,7 +60,8 @@ it should not wake, poll, or hold memory.
 - A D-Bus session bus and BlueZ on the system bus for notifications and
   Bluetooth status.
 - Cargo dependencies `cosmic-text`, `libc`, `serde`, `toml`,
-  `wayland-client`, `wayland-protocols-wlr`, and `zbus`.
+  `wayland-client`, and `wayland-protocols-wlr`. D-Bus is spoken directly over
+  the bus sockets; there is no D-Bus crate.
 - The bundled Google Sans Flex subset (`assets/fonts/`, SIL Open Font License).
   System fallback fonts are scanned on demand for CJK and emoji titles.
 
@@ -221,9 +223,10 @@ Outside Hyprland the left label falls back to `WS ?`.
    config modification time, advances the clock, metrics, and the cached
    Bluetooth snapshot on the one-second tick, and picks up workspace updates
    from a worker following Hyprland events. It redraws only when content
-   changed, flushes requests, and polls the Wayland fd plus one notification
-   pipe until the next event or tick. Workspace, BlueZ, and notification
-   listeners run on worker threads and never block the UI.
+   changed, flushes requests, and polls the Wayland fd plus the session and
+   system bus fds until the next event or tick. Notification and BlueZ traffic
+   is read nonblocking on the main thread, bounded per wake. Only the Hyprland
+   workspace listener runs on a worker thread.
 7. **Render.** `draw_bar` resolves configured modules, measures them, places
    the three zones, paints text and separators, and records Bluetooth hit
    boxes. `draw_panel` paints configured rows. `maybe_render` attaches each
@@ -236,11 +239,11 @@ Outside Hyprland the left label falls back to `WS ?`.
 ## Idle behavior
 
 - No continuous rendering. The clock causes at most one redraw per second.
-- The loop sleeps in `poll` until a Wayland event, a notification, or the next
-  tick. Bluetooth changes wake it through the shared snapshot on the next tick.
-- Local benchmark on the tested machine: about 6.5MB RSS while idle, 5 CPU
-  ticks per minute (under 0.1% of one core), and a 3.6MB stripped release
-  binary. A CJK or emoji title scans system fonts once and raises RSS to about
+- The loop sleeps in `poll` until a Wayland event, a D-Bus message, or the next
+  tick. Notifications and relevant BlueZ property changes wake it directly.
+- Local benchmark on the tested machine: a 2.5MB stripped release binary. The
+  earlier figures of about 6.5MB idle RSS and 5 CPU ticks per minute predate the
+  D-Bus rewrite and have not been re-measured. A CJK or emoji title scans system fonts once and raises RSS to about
   11MB for the rest of the process. Measure again before making release claims.
 
 ## Tests
@@ -258,8 +261,10 @@ fields, color parsing, value clamping, per-module style, module placement,
 template filling, Bluetooth hit boxes, measured panel sizing, `/proc/meminfo`
 parsing, percentage rounding, CPU deltas, targeted JSON string extraction,
 Unicode label cleaning, Hyprland event filtering, clock formatting,
-notification `replaces_id` parsing, text blending and clipping, and BlueZ
-object parsing.
+notification `replaces_id` parsing, text blending and clipping, BlueZ object
+parsing, the D-Bus wire codec against captured reference messages, truncated
+and hostile input, and split-message reassembly. One ignored test drives the
+client against a private `dbus-daemon`; see `src/dbus.rs`.
 
 ## Current limitations
 
@@ -282,9 +287,13 @@ object parsing.
 - `cosmic-text` 0.19 links two font-reader generations (`read-fonts`
   0.37/0.41, `skrifa` 0.40/0.44) through `harfrust` and `swash`. No current
   release unifies them, and forcing a lockfile override would break an API.
-- Eight threads run at idle: the main loop, workspace, notification, and
-  Bluetooth workers, plus zbus executors for the session and system buses. The
-  zbus threads cannot be merged safely across two bus connections.
+- Two threads run at idle: the main loop and the Hyprland workspace worker.
+  D-Bus is handled by a purpose-built client in `wire.rs`/`dbus.rs`. It supports
+  only SASL EXTERNAL over Unix sockets and the handful of calls the bar needs;
+  it is tested against reference messages captured from libdbus, sd-bus and
+  dbus-daemon, plus a hostile-input test, but it is not a general D-Bus library.
+- Font discovery no longer reads `fonts.conf`, so extra font directories added
+  there are not scanned. The standard font directories still are.
 - A clock change reshapes bar text. Measured cost stays about 5 CPU ticks per
   minute with the default seconds clock.
 - The JSON lookup is targeted, not a full parser.
