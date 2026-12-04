@@ -11,10 +11,9 @@ keywords = ["wayland", "hyprland", "status-bar", "bar"]
 categories = ["gui"]
 
 [dependencies]
-# `fontconfig` only parses fonts.conf for extra font directories. The binary
-# never links libfontconfig, and the standard font directories are still
-# scanned without it.
-cosmic-text = { version = "0.19.0", default-features = false, features = ["std", "swash"] }
+# fontdb scans standard font directories without fontconfig; swash shapes and rasterizes.
+fontdb = { version = "0.23", default-features = false, features = ["std", "fs", "memmap"] }
+swash = { version = "0.2", default-features = false, features = ["std", "scale", "render"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 # The config is only ever parsed, never serialized.
