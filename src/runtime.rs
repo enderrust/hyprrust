@@ -15,7 +15,7 @@ use crate::{
     panel::{panel_anchor, resize_panel, set_panel_open, update_panel_margin},
     render::maybe_render,
     state::{State, shutdown_requested},
-    wayland::{apply_bar_geometry, drain_notifications, sync_bluetooth},
+    wayland::{apply_bar_geometry, pump_session_bus, pump_system_bus},
 };
 
 /// Re-reads the config once per second when its modification time changed.
@@ -157,9 +157,6 @@ pub fn run(
                 state.dirty = true;
             }
 
-            sync_bluetooth(state);
-            drain_notifications(state);
-
             while next_tick <= now {
                 next_tick += Duration::from_secs(1);
             }
@@ -216,32 +213,31 @@ pub fn run(
         let timeout_ms = timeout.as_millis().min(i32::MAX as u128) as i32;
 
         let wayland_fd = conn.as_fd().as_raw_fd();
-        let monitor_fd = state
-            .notifications_open
-            .then(|| state.dbus_monitor.as_ref())
-            .flatten()
-            .map(|monitor| monitor.reader.as_raw_fd());
+        let (session_fd, system_fd) = state.dbus_monitor.as_ref().map_or((None, None), |monitor| {
+            (monitor.session_fd(), monitor.system_fd())
+        });
 
-        let mut fds: [libc::pollfd; 2] = [
+        // Wayland, session bus, system bus. poll() ignores entries whose fd is
+        // negative, so a bus that is missing or closed simply drops out.
+        let mut fds = [
             libc::pollfd {
                 fd: wayland_fd,
                 events: libc::POLLIN,
                 revents: 0,
             },
             libc::pollfd {
-                fd: -1,
-                events: 0,
+                fd: session_fd.unwrap_or(-1),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: system_fd.unwrap_or(-1),
+                events: libc::POLLIN,
                 revents: 0,
             },
         ];
 
-        if let Some(fd) = monitor_fd {
-            fds[1].fd = fd;
-            fds[1].events = libc::POLLIN;
-        }
-
-        let count = if monitor_fd.is_some() { 2 } else { 1 };
-        let result = unsafe { libc::poll(fds.as_mut_ptr(), count, timeout_ms) };
+        let result = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
 
         if result < 0 {
             let error = io::Error::last_os_error();
@@ -266,14 +262,14 @@ pub fn run(
                 drop(guard);
             }
 
-            if count == 2 {
-                if fds[1].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
-                    state.notifications_open = false;
-                }
+            // Any event on a bus socket, including HUP and ERR, goes to the
+            // pump: its read reports EOF or the error and closes that bus.
+            if fds[1].revents != 0 {
+                pump_session_bus(state);
+            }
 
-                if state.notifications_open && fds[1].revents & libc::POLLIN != 0 {
-                    drain_notifications(state);
-                }
+            if fds[2].revents != 0 {
+                pump_system_bus(state);
             }
         } else {
             drop(guard);

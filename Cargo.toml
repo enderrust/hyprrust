@@ -11,17 +11,20 @@ keywords = ["wayland", "hyprland", "status-bar", "bar"]
 categories = ["gui"]
 
 [dependencies]
-cosmic-text = "0.19.0"
+# `fontconfig` only parses fonts.conf for extra font directories. The binary
+# never links libfontconfig, and the standard font directories are still
+# scanned without it.
+cosmic-text = { version = "0.19.0", default-features = false, features = ["std", "swash"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
-toml = "0.9"
+# The config is only ever parsed, never serialized.
+toml = { version = "0.9", default-features = false, features = ["std", "serde", "parse"] }
 wayland-client = "0.31"
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
-zbus = "5.5.0"
 
 [profile.release]
 strip = true
 lto = true
 panic = "abort"
-opt-level = "s"
+opt-level = "z"
 codegen-units = 1
