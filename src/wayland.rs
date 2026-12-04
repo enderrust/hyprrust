@@ -2,7 +2,6 @@
 
 use std::{
     error::Error,
-    io::Read,
     time::{Duration, Instant},
 };
 
@@ -356,41 +355,27 @@ impl Dispatch<wl_buffer::WlBuffer, PanelRole> for State {
     }
 }
 
-/// Drains notification events from the D-Bus worker and counts them.
-pub fn drain_notifications(state: &mut State) {
-    if !state.notifications_open {
-        return;
-    }
-
-    let Some(monitor) = state.dbus_monitor.as_ref() else {
+/// Reads session-bus traffic and adds newly seen notifications to the count.
+pub fn pump_session_bus(state: &mut State) {
+    let Some(monitor) = state.dbus_monitor.as_mut() else {
         return;
     };
 
-    let mut chunk = [0u8; 64];
-    let mut count = 0u32;
-
-    loop {
-        match (&monitor.reader).read(&mut chunk) {
-            Ok(0) => {
-                // No writers left: stop polling instead of spinning on EOF.
-                state.notifications_open = false;
-                break;
-            }
-            Ok(read) => {
-                count += chunk[..read].iter().filter(|byte| **byte == b'N').count() as u32;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
-            Err(error) => {
-                eprintln!("Notification pipe read failed: {error}");
-                state.notifications_open = false;
-                break;
-            }
-        }
-    }
-
+    let count = monitor.pump_session();
     if count > 0 {
         state.notifications = state.notifications.saturating_add(count);
         state.dirty = true;
+    }
+}
+
+/// Reads system-bus traffic and applies a changed BlueZ snapshot.
+pub fn pump_system_bus(state: &mut State) {
+    let Some(monitor) = state.dbus_monitor.as_mut() else {
+        return;
+    };
+
+    if monitor.pump_system() {
+        sync_bluetooth(state);
     }
 }
 

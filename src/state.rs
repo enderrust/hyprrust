@@ -90,8 +90,6 @@ pub(crate) struct State {
     pub(crate) pointer_on_panel: bool,
     // Notification and Bluetooth state from D-Bus.
     pub(crate) notifications: u32,
-    /// False once the notification pipe reaches EOF; stops polling it.
-    pub(crate) notifications_open: bool,
     pub(crate) dbus_monitor: Option<DbusMonitor>,
     /// Empty region applied to the panel while it is closed, so it takes no input.
     pub(crate) panel_input_region: Option<wl_region::WlRegion>,
