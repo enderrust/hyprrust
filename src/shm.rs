@@ -2,12 +2,9 @@
 
 use std::{
     error::Error,
-    fs::{self, File, OpenOptions},
+    fs::File,
     io,
-    os::fd::{AsFd, AsRawFd},
-    path::PathBuf,
-    process,
-    time::{SystemTime, UNIX_EPOCH},
+    os::fd::{AsFd, AsRawFd, FromRawFd},
 };
 
 use wayland_client::{
@@ -61,16 +58,19 @@ impl Drop for Mapping {
     }
 }
 
-/// RAII guard that removes the temporary shm file when it goes out of scope.
+/// Creates an anonymous, sized memory file.
 ///
-/// The file is unlinked as soon as the compositor has the pool descriptor.
-/// The open `File` and `Mapping` keep the memory alive afterwards.
-struct TempPath(PathBuf);
-
-impl Drop for TempPath {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+/// `memfd_create` has no filesystem name, so there is nothing to unlink, no
+/// dependency on `/tmp`, and nothing left behind if the process dies.
+fn create_memfd(len: u64) -> io::Result<File> {
+    let fd = unsafe { libc::memfd_create(c"hyprrust-shm".as_ptr(), libc::MFD_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
     }
+
+    let file = unsafe { File::from_raw_fd(fd) };
+    file.set_len(len)?;
+    Ok(file)
 }
 
 /// One Wayland shared-memory buffer and everything that keeps it valid.
@@ -87,11 +87,10 @@ pub(crate) struct ShmBuffer {
 /// Allocates one shared-memory buffer at `width` x `height`.
 ///
 /// The flow is:
-/// 1. Create and size a temporary file.
+/// 1. Create and size an anonymous memory file.
 /// 2. `mmap` it read/write so the client can draw pixels.
 /// 3. Give the file descriptor to `wl_shm`, create one ARGB8888 buffer, and
 ///    destroy the pool.
-/// 4. Unlink the temporary name; the open file and mapping keep it alive.
 ///
 /// The returned `ShmBuffer` owns the proxy, file, and mapping.
 pub(crate) fn create_shm_buffer<D>(
@@ -120,24 +119,10 @@ where
 
     let size_i32 = i32::try_from(size)?;
 
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-
-    let path = std::env::temp_dir().join(format!("hyprrust-{}-{nonce}.shm", process::id()));
-
-    let temp_path = TempPath(path.clone());
-
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&path)?;
-
-    file.set_len(size as u64)?;
-
+    let file = create_memfd(u64::from(size))?;
     let mapping = Mapping::new(&file, size as usize)?;
 
     let pool = shm.create_pool(file.as_fd(), size_i32, qh, ());
-    drop(temp_path);
 
     let proxy = pool.create_buffer(
         0,
@@ -158,4 +143,31 @@ where
         width,
         height,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Seek, SeekFrom};
+
+    use super::*;
+
+    #[test]
+    fn memfd_is_sized_mapped_and_shared_with_the_file() {
+        let mut file = create_memfd(4096).unwrap();
+        assert_eq!(file.metadata().unwrap().len(), 4096);
+
+        let mut mapping = Mapping::new(&file, 4096).unwrap();
+        mapping.bytes_mut()[..4].copy_from_slice(&[1, 2, 3, 4]);
+        mapping.bytes_mut()[4095] = 9;
+
+        let mut head = [0u8; 4];
+        file.seek(SeekFrom::Start(0)).unwrap();
+        file.read_exact(&mut head).unwrap();
+        assert_eq!(head, [1, 2, 3, 4]);
+
+        file.seek(SeekFrom::Start(4095)).unwrap();
+        let mut tail = [0u8; 1];
+        file.read_exact(&mut tail).unwrap();
+        assert_eq!(tail, [9]);
+    }
 }
