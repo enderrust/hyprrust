@@ -1,10 +1,13 @@
 //! Text shaping, measurement, and rasterization on the bar's pixel slice.
 //!
-//! `cosmic-text` shapes a small bundled subset for Latin text. System fonts
-//! are scanned only when a glyph outside that subset appears, so CJK and emoji
-//! still render without paying for font discovery at startup. A `SwashCache`
-//! keeps rasterized glyphs between frames; it is cleared periodically to bound
-//! memory growth from changing window titles.
+//! `swash` shapes one run per font; `fontdb` finds the configured family and
+//! fallback faces. System fonts are scanned only when a glyph outside the
+//! bundled subset appears, so CJK and emoji still render without paying for
+//! font discovery at startup. Rasterized glyphs are cached and cleared
+//! periodically to bound memory growth from changing window titles.
+//!
+//! shortcut: no bidi reordering or complex-script itemization; upgrade to
+//! cosmic-text if Arabic/Indic shaping is needed.
 
 use std::{
     collections::HashMap,
@@ -12,8 +15,11 @@ use std::{
     sync::Arc,
 };
 
-use cosmic_text::{
-    Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, fontdb,
+use swash::{
+    CacheKey, Charmap, FontRef,
+    scale::{ScaleContext, Source, StrikeWith},
+    shape::{Direction, ShapeContext},
+    text::{Codepoint, Script},
 };
 
 use crate::{
@@ -32,17 +38,39 @@ const FONT: &[u8] = include_bytes!("../assets/fonts/GoogleSansFlex-SemiBold.ttf"
 /// cache still grows too much within one window.
 const CACHE_RESET_DRAWS: u64 = 4096;
 
+/// One font face kept alive by shared bytes.
+#[derive(Clone)]
+struct Face {
+    data: Arc<dyn AsRef<[u8]> + Send + Sync>,
+    offset: u32,
+    key: CacheKey,
+}
+
+impl Face {
+    fn new(data: Arc<dyn AsRef<[u8]> + Send + Sync>, offset: u32) -> Option<Self> {
+        let key = FontRef::from_offset(data.as_ref().as_ref(), offset)?.key;
+        Some(Self { data, offset, key })
+    }
+
+    fn as_swash(&self) -> FontRef<'_> {
+        FontRef {
+            data: self.data.as_ref().as_ref(),
+            offset: self.offset,
+            key: self.key,
+        }
+    }
+}
+
 /// Owns the font database and the raster cache for all bar surfaces.
 pub struct TextRenderer {
-    font_system: FontSystem,
+    db: fontdb::Database,
+    primary: Option<Face>,
+    fallbacks: Vec<Face>,
     /// Family name resolved from configuration.
     family: String,
-    /// Custom font bytes loaded directly, if any. Shared with the font
-    /// database, so the file is held in memory once.
-    custom: Option<Arc<Vec<u8>>>,
-    /// True after system fonts were scanned for a missing glyph.
-    system_fonts: bool,
-    cache: SwashCache,
+    shape: ShapeContext,
+    scale: ScaleContext,
+    glyphs: HashMap<(CacheKey, u32, u16), swash::scale::image::Image>,
     draws: u64,
     /// Fitted strings keyed by a text hash, maximum width, size, and weight.
     /// The value keeps the source text so a hash collision cannot return the
@@ -54,14 +82,13 @@ impl TextRenderer {
     /// Loads the configured font. A broken custom path falls back to bundled.
     pub fn new(font: &FontConfig) -> Self {
         let mut renderer = Self {
-            font_system: FontSystem::new_with_locale_and_db(
-                "en-US".to_string(),
-                fontdb::Database::new(),
-            ),
+            db: fontdb::Database::new(),
+            primary: None,
+            fallbacks: Vec::new(),
             family: String::new(),
-            custom: None,
-            system_fonts: false,
-            cache: SwashCache::new(),
+            shape: ShapeContext::new(),
+            scale: ScaleContext::new(),
+            glyphs: HashMap::new(),
             draws: 0,
             fits: HashMap::new(),
         };
@@ -74,51 +101,28 @@ impl TextRenderer {
         let custom = font
             .resolved_path()
             .and_then(|path| match std::fs::read(&path) {
-                Ok(bytes) => Some(Arc::new(bytes)),
+                Ok(bytes) => Some(Arc::new(bytes) as Arc<dyn AsRef<[u8]> + Send + Sync>),
                 Err(error) => {
                     eprintln!("Cannot read font file {}: {error}", path.display());
                     None
                 }
             });
 
-        if self.system_fonts {
-            // Keep the system fallback after a font change; add only the new face.
-            load_primary_font(self.font_system.db_mut(), custom.as_ref());
-        } else {
-            let mut db = fontdb::Database::new();
-            load_primary_font(&mut db, custom.as_ref());
-            self.font_system = FontSystem::new_with_locale_and_db("en-US".to_string(), db);
-        }
-
+        self.db = fontdb::Database::new();
+        load_primary_font(&mut self.db, custom.as_ref());
         self.family = font.family.clone();
-        self.custom = custom;
-        self.cache = SwashCache::new();
+        self.primary = self.resolve_primary();
+        if self.fallbacks.is_empty() {
+            self.fallbacks = self.load_fallbacks();
+        }
+        self.glyphs.clear();
         self.fits.clear();
-    }
-
-    fn attrs(&self, weight: u16) -> Attrs<'_> {
-        Attrs::new()
-            .family(Family::Name(&self.family))
-            .weight(Weight(weight))
     }
 
     /// Returns the shaped width of one line in pixels.
     pub fn measure(&mut self, text: &str, style: TextStyle) -> u32 {
         self.ensure_fallback(text);
-
-        let mut buffer = Buffer::new(
-            &mut self.font_system,
-            Metrics::new(style.size, style.line_height),
-        );
-        buffer.set_size(None, None);
-        buffer.set_text(text, &self.attrs(style.weight), Shaping::Advanced, None);
-        buffer.shape_until_scroll(&mut self.font_system, false);
-
-        buffer
-            .layout_runs()
-            .map(|run| run.line_w)
-            .fold(0.0, f32::max)
-            .ceil() as u32
+        self.layout(text, style).width as u32
     }
 
     /// Keeps as much of `text` as fits in `max_width`, ending with an ellipsis.
@@ -178,65 +182,277 @@ impl TextRenderer {
         color: crate::config::Color,
     ) {
         self.ensure_fallback(text);
-
-        let mut buffer = Buffer::new(
-            &mut self.font_system,
-            Metrics::new(style.size, style.line_height),
-        );
-        buffer.set_size(None, None);
-        buffer.set_text(text, &self.attrs(style.weight), Shaping::Advanced, None);
-
+        let layout = self.layout(text, style);
         let alpha = color.a as u32;
-        buffer.draw(
-            &mut self.font_system,
-            &mut self.cache,
-            Color::rgb(color.r, color.g, color.b),
-            |glyph_x, glyph_y, width, height, pixel| {
-                let (r, g, b, a) = pixel.as_rgba_tuple();
-                let a = ((a as u32 * alpha + 127) / 255) as u8;
 
-                for row in 0..height as i32 {
-                    for column in 0..width as i32 {
-                        blend_pixel(
-                            pixels,
-                            buffer_width,
-                            buffer_height,
-                            x as i32 + glyph_x + column,
-                            y as i32 + glyph_y + row,
-                            crate::config::Color::new(r, g, b, a),
-                        );
+        for glyph in &layout.glyphs {
+            let Some(image) = self
+                .glyphs
+                .get(&(glyph.key, style.size.to_bits(), glyph.id))
+            else {
+                continue;
+            };
+            let gx = x as i32 + glyph.x + image.placement.left;
+            let gy = y as i32 + glyph.y - image.placement.top;
+            match image.content {
+                swash::scale::image::Content::Mask => {
+                    for row in 0..image.placement.height as i32 {
+                        for column in 0..image.placement.width as i32 {
+                            let i = (row * image.placement.width as i32 + column) as usize;
+                            let a = ((image.data[i] as u32 * alpha + 127) / 255) as u8;
+                            blend_pixel(
+                                pixels,
+                                buffer_width,
+                                buffer_height,
+                                gx + column,
+                                gy + row,
+                                crate::config::Color::new(color.r, color.g, color.b, a),
+                            );
+                        }
                     }
                 }
-            },
-        );
+                swash::scale::image::Content::Color => {
+                    for row in 0..image.placement.height as i32 {
+                        for column in 0..image.placement.width as i32 {
+                            let i = (row * image.placement.width as i32 + column) as usize * 4;
+                            blend_pixel(
+                                pixels,
+                                buffer_width,
+                                buffer_height,
+                                gx + column,
+                                gy + row,
+                                crate::config::Color::new(
+                                    image.data[i],
+                                    image.data[i + 1],
+                                    image.data[i + 2],
+                                    image.data[i + 3],
+                                ),
+                            );
+                        }
+                    }
+                }
+                swash::scale::image::Content::SubpixelMask => {}
+            }
+        }
 
         self.draws += 1;
         if self.draws % CACHE_RESET_DRAWS == 0 {
-            self.cache = SwashCache::new();
+            self.glyphs.clear();
             self.fits.clear();
         }
     }
 
     /// Scans system fonts once, when text leaves the bundled subset.
     fn ensure_fallback(&mut self, text: &str) {
-        if self.system_fonts || text.chars().all(bundled) {
+        if !self.fallbacks.is_empty() || text.chars().all(bundled) {
             return;
         }
-
-        let mut font_system = FontSystem::new();
-        load_primary_font(font_system.db_mut(), self.custom.as_ref());
-        self.font_system = font_system;
-        self.system_fonts = true;
-        self.cache = SwashCache::new();
+        self.db.load_system_fonts();
+        self.fallbacks = self.load_fallbacks();
+        self.glyphs.clear();
         self.fits.clear();
     }
+
+    fn resolve_primary(&mut self) -> Option<Face> {
+        let id = self
+            .db
+            .faces()
+            .find(|face| face.families.iter().any(|(name, _)| name == &self.family))
+            .map(|face| face.id);
+        if let Some(id) = id
+            && let Some(face) = self.face_for_id(id)
+        {
+            return Some(face);
+        }
+        let query = fontdb::Query {
+            families: &[fontdb::Family::Name(&self.family)],
+            ..fontdb::Query::default()
+        };
+        let id = self.db.query(&query)?;
+        self.face_for_id(id)
+    }
+
+    fn face_for_id(&mut self, id: fontdb::ID) -> Option<Face> {
+        // SAFETY: the database outlives every Face built from it.
+        let (data, offset) = unsafe { self.db.make_shared_face_data(id)? };
+        Face::new(data, offset)
+    }
+
+    fn load_fallbacks(&mut self) -> Vec<Face> {
+        let mut ids: Vec<fontdb::ID> = self
+            .db
+            .faces()
+            .filter(|face| {
+                face.families.iter().any(|(name, _)| {
+                    name.eq_ignore_ascii_case("Noto Sans")
+                        || name.eq_ignore_ascii_case("Noto Sans CJK JP")
+                        || name.eq_ignore_ascii_case("Noto Color Emoji")
+                        || name.eq_ignore_ascii_case("DejaVu Sans")
+                })
+            })
+            .map(|face| face.id)
+            .collect();
+        if ids.is_empty() {
+            ids = self
+                .db
+                .faces()
+                .filter(|face| !face.monospaced)
+                .take(4)
+                .map(|face| face.id)
+                .collect();
+        }
+        ids.into_iter()
+            .filter_map(|id| self.face_for_id(id))
+            .collect()
+    }
+
+    fn layout(&mut self, text: &str, style: TextStyle) -> Layout {
+        let mut layout = Layout::default();
+        let primary: Option<Face> = self.primary.clone();
+        let fallbacks: Vec<Face> = self.fallbacks.clone();
+        let primary_ref = primary.as_ref().map(Face::as_swash);
+        let fallback_refs: Vec<FontRef> = fallbacks.iter().map(Face::as_swash).collect();
+        let chars: Vec<char> = text.chars().collect();
+        let mut run_start = 0;
+        let mut run_font: Option<Face> = None;
+        let mut index = 0;
+
+        while index < chars.len() {
+            let ch = chars[index];
+            let font: Option<Face> = if primary_ref.is_some_and(|font| charmap_has(Some(&font), ch))
+            {
+                primary.clone()
+            } else if let Some(font) = fallback_refs
+                .iter()
+                .copied()
+                .find(|font| charmap_has(Some(font), ch))
+            {
+                fallbacks.iter().find(|face| face.key == font.key).cloned()
+            } else {
+                primary.clone()
+            };
+
+            match (&run_font, &font) {
+                (Some(current), Some(next)) if current.key == next.key => {}
+                (Some(current), _) => {
+                    self.shape_run(&chars[run_start..index], current, style, &mut layout);
+                    run_start = index;
+                }
+                (None, _) => run_start = index,
+            }
+            run_font = font;
+            index += 1;
+        }
+
+        if run_start < chars.len()
+            && let Some(font) = run_font
+        {
+            self.shape_run(&chars[run_start..], &font, style, &mut layout);
+        }
+
+        layout.width = layout.width.ceil();
+        layout
+    }
+
+    fn shape_run(&mut self, chars: &[char], face: &Face, style: TextStyle, layout: &mut Layout) {
+        let font = face.as_swash();
+        let script = first_script(chars);
+        let mut shaper = self
+            .shape
+            .builder(font)
+            .script(script)
+            .direction(Direction::LeftToRight)
+            .size(style.size)
+            .build();
+        shaper.add_str(&chars.iter().collect::<String>());
+        let metrics = shaper.metrics();
+        let baseline =
+            (style.line_height - (metrics.ascent + metrics.descent)) / 2.0 + metrics.ascent;
+        let mut pen_x = layout.width;
+        let mut ids: Vec<u16> = Vec::new();
+        shaper.shape_with(|cluster| {
+            for glyph in cluster.glyphs {
+                let x = pen_x + glyph.x;
+                let y = baseline - glyph.y;
+                pen_x += glyph.advance;
+                layout.width = layout.width.max(pen_x);
+                layout.glyphs.push(PlacedGlyph {
+                    key: font.key,
+                    id: glyph.id,
+                    x: x as i32,
+                    y: y as i32,
+                });
+                ids.push(glyph.id);
+            }
+        });
+        for id in ids {
+            self.rasterize(font.key, style.size, id, font);
+        }
+    }
+
+    fn rasterize(&mut self, key: CacheKey, size: f32, glyph_id: u16, font: FontRef) {
+        let entry = (key, size.to_bits(), glyph_id);
+        if self.glyphs.contains_key(&entry) {
+            return;
+        }
+        let mut scaler = self.scale.builder(font).size(size).hint(true).build();
+        let image = swash::scale::Render::new(&[
+            Source::ColorOutline(0),
+            Source::ColorBitmap(StrikeWith::BestFit),
+            Source::Outline,
+        ])
+        .format(swash::zeno::Format::Alpha)
+        .render(&mut scaler, glyph_id)
+        .unwrap_or_default();
+        self.glyphs.insert(entry, image);
+    }
+}
+
+struct Layout {
+    width: f32,
+    glyphs: Vec<PlacedGlyph>,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            width: 0.0,
+            glyphs: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PlacedGlyph {
+    key: CacheKey,
+    id: u16,
+    x: i32,
+    y: i32,
+}
+
+fn charmap_has(font: Option<&FontRef>, ch: char) -> bool {
+    font.map(|font| Charmap::from_font(font).map(ch as u32) != 0)
+        .unwrap_or(false)
+}
+
+fn first_script(chars: &[char]) -> Script {
+    chars
+        .iter()
+        .find_map(|ch| {
+            let script = ch.script();
+            if script.is_real() { Some(script) } else { None }
+        })
+        .unwrap_or(Script::Latin)
 }
 
 /// Registers the configured font, or the bundled one, without copying it.
 ///
 /// The database keeps a reference to the bytes instead of an owned `Vec`, so
 /// the bundled font stays in the binary's read-only data.
-fn load_primary_font(db: &mut fontdb::Database, custom: Option<&Arc<Vec<u8>>>) {
+fn load_primary_font(
+    db: &mut fontdb::Database,
+    custom: Option<&Arc<dyn AsRef<[u8]> + Send + Sync>>,
+) {
     let source: Arc<dyn AsRef<[u8]> + Send + Sync> = match custom {
         Some(bytes) => bytes.clone(),
         None => Arc::new(FONT),
@@ -271,5 +487,28 @@ mod tests {
         assert!(bundled('…'));
         assert!(!bundled('你'));
         assert!(!bundled('😀'));
+    }
+
+    #[test]
+    fn measures_and_draws_bundled_text() {
+        let mut text = TextRenderer::new(&FontConfig::default());
+        let style = TextStyle {
+            size: 20.0,
+            line_height: 24.0,
+            weight: 600,
+        };
+        assert!(text.measure("Hello", style) > 0);
+        let mut pixels = vec![0u8; 64 * 16 * 4];
+        text.draw(
+            &mut pixels,
+            64,
+            16,
+            0,
+            0,
+            "Hi",
+            style,
+            crate::config::Color::new(255, 255, 255, 255),
+        );
+        assert!(pixels.iter().any(|&b| b != 0));
     }
 }
