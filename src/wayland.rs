@@ -460,7 +460,7 @@ pub(crate) fn bar_margins(config: &Config) -> (i32, i32, i32, i32) {
 }
 
 /// Applies bar geometry changes and requests a fresh configure when resized.
-pub(crate) fn apply_bar_geometry(state: &mut State, layer_changed: bool) {
+pub(crate) fn apply_bar_geometry(state: &mut State) {
     let config = &state.config;
     let (top, right, bottom, left) = bar_margins(config);
 
@@ -469,11 +469,6 @@ pub(crate) fn apply_bar_geometry(state: &mut State, layer_changed: bool) {
         layer_surface.set_anchor(bar_anchor(config));
         layer_surface.set_margin(top, right, bottom, left);
         layer_surface.set_exclusive_zone(config.bar.exclusive_zone as i32);
-    }
-
-    if layer_changed {
-        // The protocol layer is selected when the surface is created.
-        eprintln!("Hyprrust: bar.layer changes take effect after a restart.");
     }
 
     let resized = state.buffer.as_ref().is_none_or(|buffer| {

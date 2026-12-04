@@ -49,7 +49,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         state.bar_layout = layout;
 
         // A config reload can remove the only Bluetooth module.
-        if state.panel_open && state.bar_layout.bluetooth_boxes.is_empty() {
+        if state.panel_open && !state.bar_layout.has_bluetooth() {
             set_panel_open(state, false);
         }
 
