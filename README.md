@@ -34,7 +34,7 @@ it should not wake, poll, or hold memory.
 - Live config reload; a broken file keeps the last good bar.
 - Event-driven Hyprland and D-Bus updates; no subprocesses for status.
 - Single shared-memory renderer with no GPU stack.
-- About `6.5MB` RSS and `5` CPU ticks per minute while idle.
+- About `5.1MB` RSS, two idle threads, and no render loop while idle.
 
 ## Source layout
 
@@ -241,10 +241,10 @@ Outside Hyprland the left label falls back to `WS ?`.
 - No continuous rendering. The clock causes at most one redraw per second.
 - The loop sleeps in `poll` until a Wayland event, a D-Bus message, or the next
   tick. Notifications and relevant BlueZ property changes wake it directly.
-- Local benchmark on the tested machine: a 2.5MB stripped release binary. The
-  earlier figures of about 6.5MB idle RSS and 5 CPU ticks per minute predate the
-  D-Bus rewrite and have not been re-measured. A CJK or emoji title scans system fonts once and raises RSS to about
-  11MB for the rest of the process. Measure again before making release claims.
+- Local benchmark on the tested machine: a 2.5MB stripped release binary,
+  about 5.1MB idle RSS, and two idle threads. A CJK or emoji title scans system
+  fonts once and raises RSS further for the rest of the process. CPU ticks per
+  minute were not re-measured after the D-Bus rewrite.
 
 ## Tests
 
