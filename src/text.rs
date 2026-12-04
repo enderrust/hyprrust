@@ -6,13 +6,19 @@
 //! keeps rasterized glyphs between frames; it is cleared periodically to bound
 //! memory growth from changing window titles.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    hash::{Hash, Hasher},
+};
 
 use cosmic_text::{
     Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, fontdb,
 };
 
-use crate::config::{FontConfig, TextStyle};
+use crate::{
+    config::{FontConfig, TextStyle},
+    draw::blend_pixel,
+};
 
 /// Bundled UI font, so every checkout renders the same thick, neutral text.
 ///
@@ -36,13 +42,33 @@ pub struct TextRenderer {
     system_fonts: bool,
     cache: SwashCache,
     draws: u64,
-    /// Fitted strings keyed by source text, maximum width, size, and weight.
-    fits: HashMap<(String, u32, u32, u16), String>,
+    /// Fitted strings keyed by a text hash, maximum width, size, and weight.
+    /// The value keeps the source text so a hash collision cannot return the
+    /// wrong label.
+    fits: HashMap<(u64, u32, u32, u16), (String, String)>,
 }
 
 impl TextRenderer {
     /// Loads the configured font. A broken custom path falls back to bundled.
     pub fn new(font: &FontConfig) -> Self {
+        let mut renderer = Self {
+            font_system: FontSystem::new_with_locale_and_db(
+                "en-US".to_string(),
+                fontdb::Database::new(),
+            ),
+            family: String::new(),
+            custom: None,
+            system_fonts: false,
+            cache: SwashCache::new(),
+            draws: 0,
+            fits: HashMap::new(),
+        };
+        renderer.set_font(font);
+        renderer
+    }
+
+    /// Swaps the font without rebuilding an already scanned system database.
+    pub fn set_font(&mut self, font: &FontConfig) {
         let custom = font
             .resolved_path()
             .and_then(|path| match std::fs::read(&path) {
@@ -53,21 +79,25 @@ impl TextRenderer {
                 }
             });
 
-        let mut db = fontdb::Database::new();
-        match &custom {
-            Some(bytes) => db.load_font_data(bytes.clone()),
-            None => db.load_font_data(FONT.to_vec()),
+        if self.system_fonts {
+            // Keep the system fallback after a font change; add only the new face.
+            match &custom {
+                Some(bytes) => self.font_system.db_mut().load_font_data(bytes.clone()),
+                None => self.font_system.db_mut().load_font_data(FONT.to_vec()),
+            }
+        } else {
+            let mut db = fontdb::Database::new();
+            match &custom {
+                Some(bytes) => db.load_font_data(bytes.clone()),
+                None => db.load_font_data(FONT.to_vec()),
+            }
+            self.font_system = FontSystem::new_with_locale_and_db("en-US".to_string(), db);
         }
 
-        Self {
-            font_system: FontSystem::new_with_locale_and_db("en-US".to_string(), db),
-            family: font.family.clone(),
-            custom,
-            system_fonts: false,
-            cache: SwashCache::new(),
-            draws: 0,
-            fits: HashMap::new(),
-        }
+        self.family = font.family.clone();
+        self.custom = custom;
+        self.cache = SwashCache::new();
+        self.fits.clear();
     }
 
     fn attrs(&self, weight: u16) -> Attrs<'_> {
@@ -101,12 +131,14 @@ impl TextRenderer {
     /// fine here: labels are short and measured at most once per redraw.
     pub fn fit(&mut self, text: &str, max_width: u32, style: TextStyle) -> String {
         let key = (
-            text.to_string(),
+            text_hash(text),
             max_width,
             style.size.to_bits(),
             style.weight,
         );
-        if let Some(cached) = self.fits.get(&key) {
+        if let Some((source, cached)) = self.fits.get(&key)
+            && source == text
+        {
             return cached.clone();
         }
 
@@ -130,7 +162,7 @@ impl TextRenderer {
             result
         };
 
-        self.fits.insert(key, fitted.clone());
+        self.fits.insert(key, (text.to_string(), fitted.clone()));
         fitted
     }
 
@@ -175,7 +207,7 @@ impl TextRenderer {
                             buffer_height,
                             x as i32 + glyph_x + column,
                             y as i32 + glyph_y + row,
-                            (r, g, b, a),
+                            crate::config::Color::new(r, g, b, a),
                         );
                     }
                 }
@@ -216,29 +248,11 @@ fn bundled(character: char) -> bool {
     )
 }
 
-/// Source-over blends one RGBA pixel into a BGRA slice.
-fn blend_pixel(
-    pixels: &mut [u8],
-    buffer_width: u32,
-    buffer_height: u32,
-    x: i32,
-    y: i32,
-    (r, g, b, a): (u8, u8, u8, u8),
-) {
-    if x < 0 || y < 0 || x >= buffer_width as i32 || y >= buffer_height as i32 {
-        return;
-    }
-
-    let offset = ((y as u32 * buffer_width + x as u32) * 4) as usize;
-    let alpha = a as u32;
-    let inverse = 255 - alpha;
-
-    for (index, source) in [b, g, r].into_iter().enumerate() {
-        let destination = pixels[offset + index] as u32;
-        pixels[offset + index] =
-            ((source as u32 * alpha + destination * inverse + 127) / 255) as u8;
-    }
-    pixels[offset + 3] = 255;
+/// Hashes a label for the fit cache without allocating a key string.
+fn text_hash(text: &str) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
 }
 
 #[cfg(test)]
@@ -252,17 +266,5 @@ mod tests {
         assert!(bundled('…'));
         assert!(!bundled('你'));
         assert!(!bundled('😀'));
-    }
-
-    #[test]
-    fn blend_uses_source_over_and_clips() {
-        let mut pixels = [0u8, 0, 0, 255, 0, 0, 0, 255];
-
-        blend_pixel(&mut pixels, 2, 1, 0, 0, (255, 255, 255, 128));
-        assert_eq!(pixels[..4], [128, 128, 128, 255]);
-
-        blend_pixel(&mut pixels, 2, 1, -1, 0, (255, 0, 0, 255));
-        blend_pixel(&mut pixels, 2, 1, 2, 0, (255, 0, 0, 255));
-        assert_eq!(pixels[4..8], [0, 0, 0, 255]);
     }
 }

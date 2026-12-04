@@ -5,7 +5,7 @@ use std::time::Instant;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
 use crate::{
-    config::{BarAlign, Config, PanelPosition},
+    config::{BarAlign, Config, ModuleKind, PanelPosition},
     state::State,
     wayland::sync_bluetooth,
 };
@@ -177,8 +177,16 @@ pub(crate) fn set_panel_open(state: &mut State, open: bool) {
         return;
     }
 
-    // Without a rendered Bluetooth module there is nothing to anchor to.
-    if open && state.bar_layout.bluetooth_boxes.is_empty() {
+    // Without a configured and rendered Bluetooth module there is nothing to
+    // anchor to. Checking both also rejects a stale layout after a reload.
+    if open
+        && (!state.bar_layout.has_bluetooth()
+            || !state
+                .config
+                .modules
+                .iter()
+                .any(|module| module.kind == ModuleKind::Bluetooth))
+    {
         return;
     }
 

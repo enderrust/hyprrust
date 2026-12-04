@@ -37,6 +37,11 @@ impl BarLayout {
     pub(crate) fn bluetooth_trigger(&self) -> Option<u32> {
         self.bluetooth_boxes.first().map(|(left, _)| *left)
     }
+
+    /// True when at least one Bluetooth module was actually rendered.
+    pub(crate) fn has_bluetooth(&self) -> bool {
+        self.bluetooth_trigger().is_some()
+    }
 }
 
 /// One measured module before placement.
@@ -450,7 +455,14 @@ fn fill_round_rect(
                 continue;
             }
 
-            blend_pixel(pixels, buffer_width, px, py, color);
+            blend_pixel(
+                pixels,
+                buffer_width,
+                buffer_height,
+                px as i32,
+                py as i32,
+                color,
+            );
         }
     }
 }
@@ -471,14 +483,36 @@ fn fill_rect(
 
     for py in y.min(buffer_height)..max_y {
         for px in x.min(buffer_width)..max_x {
-            blend_pixel(pixels, buffer_width, px, py, color);
+            blend_pixel(
+                pixels,
+                buffer_width,
+                buffer_height,
+                px as i32,
+                py as i32,
+                color,
+            );
         }
     }
 }
 
-/// Writes one color over one BGRA pixel.
-fn blend_pixel(pixels: &mut [u8], buffer_width: u32, x: u32, y: u32, color: Color) {
-    let offset = ((y * buffer_width + x) * 4) as usize;
+/// Source-over blends one non-premultiplied RGBA color into a BGRA slice.
+///
+/// Fully transparent pixels are skipped so a transparent fill leaves the
+/// destination untouched instead of painting black. Out-of-bounds pixels are
+/// clipped, which lets text glyphs overhang the buffer safely.
+pub(crate) fn blend_pixel(
+    pixels: &mut [u8],
+    buffer_width: u32,
+    buffer_height: u32,
+    x: i32,
+    y: i32,
+    color: Color,
+) {
+    if color.a == 0 || x < 0 || y < 0 || x >= buffer_width as i32 || y >= buffer_height as i32 {
+        return;
+    }
+
+    let offset = ((y as u32 * buffer_width + x as u32) * 4) as usize;
     let alpha = color.a as u32;
 
     if alpha == 255 {
@@ -492,7 +526,7 @@ fn blend_pixel(pixels: &mut [u8], buffer_width: u32, x: u32, y: u32, color: Colo
         pixels[offset + index] =
             ((source as u32 * alpha + destination * inverse + 127) / 255) as u8;
     }
-    pixels[offset + 3] = (alpha + (pixels[offset + 3] as u32 * inverse + 127) / 255) as u8;
+    pixels[offset + 3] = (alpha + (pixels[offset + 3] as u32 * inverse + 127) / 255).min(255) as u8;
 }
 
 #[cfg(test)]
@@ -551,5 +585,29 @@ mod tests {
         assert!(!layout.over_bluetooth(621.0, 4.0, 32));
         assert!(!layout.over_bluetooth(560.0, 32.0, 32));
         assert_eq!(layout.bluetooth_trigger(), Some(560));
+    }
+
+    #[test]
+    fn empty_layout_rejects_bluetooth_hit_testing() {
+        let layout = BarLayout::default();
+        assert!(!layout.over_bluetooth(0.0, 0.0, 32));
+        assert_eq!(layout.bluetooth_trigger(), None);
+    }
+
+    #[test]
+    fn blend_uses_source_over_and_skips_transparent() {
+        let mut pixels = [10u8, 20, 30, 255, 10, 20, 30, 255];
+
+        blend_pixel(&mut pixels, 2, 1, 0, 0, Color::new(255, 255, 255, 128));
+        assert_eq!(pixels[..4], [133, 138, 143, 255]);
+
+        // A fully transparent fill must not touch the destination.
+        blend_pixel(&mut pixels, 2, 1, 1, 0, Color::new(0, 0, 0, 0));
+        assert_eq!(pixels[4..8], [10, 20, 30, 255]);
+
+        // Out-of-bounds writes are clipped.
+        blend_pixel(&mut pixels, 2, 1, -1, 0, Color::new(255, 0, 0, 255));
+        blend_pixel(&mut pixels, 2, 1, 2, 0, Color::new(255, 0, 0, 255));
+        assert_eq!(pixels[4..8], [10, 20, 30, 255]);
     }
 }

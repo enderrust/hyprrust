@@ -15,7 +15,6 @@ use crate::{
     panel::{panel_anchor, resize_panel, set_panel_open, update_panel_margin},
     render::maybe_render,
     state::{State, shutdown_requested},
-    text::TextRenderer,
     wayland::{apply_bar_geometry, drain_notifications, sync_bluetooth},
 };
 
@@ -30,11 +29,11 @@ fn reload_config(state: &mut State) {
     }
     state.config_mtime = mtime;
 
-    match config::Config::load_from(&state.config_path) {
+    match config::Config::reload_from(&state.config_path, &state.config) {
         Ok(next) => {
             state.config_error = None;
             state.dirty = true;
-            if next != state.config {
+            if let Some(next) = next {
                 apply_config(state, next);
             }
         }
@@ -56,13 +55,18 @@ fn apply_config(state: &mut State, next: config::Config) {
     let panel_changed = old.panel != state.config.panel;
 
     if font_changed {
-        state.text = TextRenderer::new(&state.config.font);
+        state.text.set_font(&state.config.font);
     }
 
     state.clock = clock_signature(&state.config.modules);
 
+    if layer_changed {
+        // The protocol layer is selected when the surface is created.
+        eprintln!("Hyprrust: bar.layer changes take effect after a restart.");
+    }
+
     if bar_changed {
-        apply_bar_geometry(state, layer_changed);
+        apply_bar_geometry(state);
         update_panel_margin(state);
     }
 
@@ -76,13 +80,16 @@ fn apply_config(state: &mut State, next: config::Config) {
         }
     }
 
-    if state.panel_open
-        && !state
-            .config
-            .modules
-            .iter()
-            .any(|module| module.kind == config::ModuleKind::Bluetooth)
+    if !state
+        .config
+        .modules
+        .iter()
+        .any(|module| module.kind == config::ModuleKind::Bluetooth)
     {
+        // Drop a stale hit box before the next frame so pointer input cannot
+        // reopen a panel whose anchor module no longer exists.
+        state.bar_layout.bluetooth_boxes.clear();
+        state.panel_trigger_x = None;
         set_panel_open(state, false);
     }
 

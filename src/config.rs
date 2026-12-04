@@ -548,6 +548,15 @@ impl Config {
         config.normalize()?;
         Ok(config)
     }
+
+    /// Reloads a file, returning the new config only when it differs.
+    ///
+    /// Keeping the comparison here exercises the same parse and normalization
+    /// path the runtime uses, so a reload test needs no Wayland state.
+    pub fn reload_from(path: &Path, current: &Self) -> Result<Option<Self>, String> {
+        let next = Self::load_from(path)?;
+        Ok((next != *current).then_some(next))
+    }
 }
 
 /// Returns the configuration path in priority order.
@@ -688,6 +697,27 @@ mod tests {
         config.normalize().unwrap();
         assert_eq!(config.bar.height, 1);
         assert_eq!(config.bar.radius, 0);
+    }
+
+    #[test]
+    fn reload_from_returns_only_changed_configs() {
+        let path = std::env::temp_dir().join(format!(
+            "hyprrust-reload-{}-{}.toml",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+        fs::write(&path, "[bar]\nwidth = 1200\n").unwrap();
+
+        let current = Config::default();
+        let next = Config::reload_from(&path, &current).unwrap().unwrap();
+        assert_eq!(next.bar.width, 1200);
+
+        assert_eq!(Config::reload_from(&path, &next).unwrap(), None);
+
+        fs::write(&path, "[font]\nsize = 0.0\n").unwrap();
+        assert!(Config::reload_from(&path, &next).is_err());
+
+        let _ = fs::remove_file(path);
     }
 
     #[test]
