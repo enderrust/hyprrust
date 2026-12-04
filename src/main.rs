@@ -15,6 +15,8 @@
 
 mod config;
 mod dbus;
+#[cfg(test)]
+mod dbus_fixtures;
 mod draw;
 mod layout;
 mod metrics;
@@ -25,6 +27,7 @@ mod shm;
 mod state;
 mod text;
 mod wayland;
+mod wire;
 
 use std::{error::Error, io};
 
@@ -56,11 +59,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     let initial_metrics = sample_metrics(&mut cpu_prev);
     let workspace_monitor = WorkspaceMonitor::start();
     let workspace = workspace_monitor.snapshot();
-    let dbus_monitor = DbusMonitor::start();
+    let mut dbus_monitor = DbusMonitor::start();
     let initial_bluetooth = dbus_monitor
         .as_ref()
         .map(DbusMonitor::bluetooth_snapshot)
         .unwrap_or_default();
+    let initial_notifications = dbus_monitor
+        .as_mut()
+        .map_or(0, DbusMonitor::take_notifications);
     let mut text = TextRenderer::new(&config.font);
     let style = config.font.style(None);
     let initial_panel = panel_size(&config, &initial_bluetooth.devices, |label| {
@@ -113,8 +119,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         pointer_y: -1.0,
         pointer_on_bar: false,
         pointer_on_panel: false,
-        notifications: 0,
-        notifications_open: true,
+        notifications: initial_notifications,
         dbus_monitor,
         panel_input_region: None,
         text,

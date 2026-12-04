@@ -17,8 +17,6 @@ jobs:
         with:
           components: rustfmt
       - uses: Swatinem/rust-cache@v2
-      - name: Install native build dependencies
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
       - name: Check formatting
         run: cargo fmt --check
       - name: Run tests
