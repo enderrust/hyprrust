@@ -12,5 +12,19 @@ Restart=on-failure
 RestartSec=2
 Slice=session.slice
 
+# Hardening. Hyprrust only needs Unix sockets (Wayland, Hyprland IPC, D-Bus),
+# read access to /proc and /sys, and its config file. These directives are
+# enforced with seccomp and work in a user manager without extra privileges.
+# Check the result with: systemd-analyze --user security hyprrust.service
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
 [Install]
 WantedBy=graphical-session.target
