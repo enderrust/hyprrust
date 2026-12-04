@@ -9,6 +9,7 @@
 use std::{
     collections::HashMap,
     hash::{Hash, Hasher},
+    sync::Arc,
 };
 
 use cosmic_text::{
@@ -36,8 +37,9 @@ pub struct TextRenderer {
     font_system: FontSystem,
     /// Family name resolved from configuration.
     family: String,
-    /// Custom font bytes loaded directly, if any.
-    custom: Option<Vec<u8>>,
+    /// Custom font bytes loaded directly, if any. Shared with the font
+    /// database, so the file is held in memory once.
+    custom: Option<Arc<Vec<u8>>>,
     /// True after system fonts were scanned for a missing glyph.
     system_fonts: bool,
     cache: SwashCache,
@@ -72,7 +74,7 @@ impl TextRenderer {
         let custom = font
             .resolved_path()
             .and_then(|path| match std::fs::read(&path) {
-                Ok(bytes) => Some(bytes),
+                Ok(bytes) => Some(Arc::new(bytes)),
                 Err(error) => {
                     eprintln!("Cannot read font file {}: {error}", path.display());
                     None
@@ -81,16 +83,10 @@ impl TextRenderer {
 
         if self.system_fonts {
             // Keep the system fallback after a font change; add only the new face.
-            match &custom {
-                Some(bytes) => self.font_system.db_mut().load_font_data(bytes.clone()),
-                None => self.font_system.db_mut().load_font_data(FONT.to_vec()),
-            }
+            load_primary_font(self.font_system.db_mut(), custom.as_ref());
         } else {
             let mut db = fontdb::Database::new();
-            match &custom {
-                Some(bytes) => db.load_font_data(bytes.clone()),
-                None => db.load_font_data(FONT.to_vec()),
-            }
+            load_primary_font(&mut db, custom.as_ref());
             self.font_system = FontSystem::new_with_locale_and_db("en-US".to_string(), db);
         }
 
@@ -228,15 +224,24 @@ impl TextRenderer {
         }
 
         let mut font_system = FontSystem::new();
-        match &self.custom {
-            Some(bytes) => font_system.db_mut().load_font_data(bytes.clone()),
-            None => font_system.db_mut().load_font_data(FONT.to_vec()),
-        }
+        load_primary_font(font_system.db_mut(), self.custom.as_ref());
         self.font_system = font_system;
         self.system_fonts = true;
         self.cache = SwashCache::new();
         self.fits.clear();
     }
+}
+
+/// Registers the configured font, or the bundled one, without copying it.
+///
+/// The database keeps a reference to the bytes instead of an owned `Vec`, so
+/// the bundled font stays in the binary's read-only data.
+fn load_primary_font(db: &mut fontdb::Database, custom: Option<&Arc<Vec<u8>>>) {
+    let source: Arc<dyn AsRef<[u8]> + Send + Sync> = match custom {
+        Some(bytes) => bytes.clone(),
+        None => Arc::new(FONT),
+    };
+    db.load_font_source(fontdb::Source::Binary(source));
 }
 
 /// Returns true when the bundled subset covers `character`.
