@@ -1,4 +1,4 @@
-//! Single-threaded Wayland event loop and one-second update tick.
+//! Single-threaded Wayland event loop and periodic update tick.
 
 use std::{
     error::Error,
@@ -11,14 +11,14 @@ use wayland_client::Connection;
 
 use crate::{
     config,
-    metrics::{clock_signature, sample_metrics},
+    metrics::{MetricNeeds, WorkspaceInfo, clock_signature, sample_metrics, tick_interval},
     panel::{panel_anchor, resize_panel, set_panel_open, update_panel_margin},
     render::maybe_render,
     state::{State, shutdown_requested},
     wayland::{apply_bar_geometry, pump_session_bus, pump_system_bus},
 };
 
-/// Re-reads the config once per second when its modification time changed.
+/// Re-reads the config on each tick when its modification time changed.
 ///
 /// A broken file never replaces the running bar: the parse error stays visible
 /// until the next successful reload.
@@ -59,6 +59,8 @@ fn apply_config(state: &mut State, next: config::Config) {
     }
 
     state.clock = clock_signature(&state.config.modules);
+    state.tick_interval = tick_interval(&state.config.modules);
+    state.metrics_tick = 0;
 
     if layer_changed {
         // The protocol layer is selected when the surface is created.
@@ -95,6 +97,21 @@ fn apply_config(state: &mut State, next: config::Config) {
 
     state.dirty = true;
     println!("Hyprrust: config reloaded.");
+}
+
+/// Copies a changed Hyprland label into the bar state.
+fn apply_workspace(state: &mut State, workspace: WorkspaceInfo) {
+    if workspace.name == state.workspace_name
+        && workspace.title == state.window_title
+        && workspace.class == state.window_class
+    {
+        return;
+    }
+
+    state.workspace_name = workspace.name;
+    state.window_title = workspace.title;
+    state.window_class = workspace.class;
+    state.dirty = true;
 }
 
 /// Keeps the in-bar error label short.
@@ -134,31 +151,39 @@ pub fn run(
         if now >= next_tick {
             reload_config(state);
 
-            let updated_clock = clock_signature(&state.config.modules);
-            if updated_clock != state.clock {
-                state.clock = updated_clock;
-                state.dirty = true;
-            }
-
-            let workspace = state.workspace_monitor.snapshot();
-            if workspace.name != state.workspace_name
-                || workspace.title != state.window_title
-                || workspace.class != state.window_class
+            if state
+                .config
+                .modules
+                .iter()
+                .any(|module| module.kind == config::ModuleKind::Clock)
             {
-                state.workspace_name = workspace.name;
-                state.window_title = workspace.title;
-                state.window_class = workspace.class;
-                state.dirty = true;
+                let updated_clock = clock_signature(&state.config.modules);
+                if updated_clock != state.clock {
+                    state.clock = updated_clock;
+                    state.dirty = true;
+                }
             }
 
-            let updated_metrics = sample_metrics(&mut state.cpu_prev);
+            if let Some(workspace) = state.workspace_monitor.tick() {
+                apply_workspace(state, workspace);
+            }
+
+            state.metrics_tick = state.metrics_tick.wrapping_add(1);
+            let needs = MetricNeeds::from_modules(&state.config.modules);
+            let updated_metrics = sample_metrics(
+                &mut state.cpu_prev,
+                needs,
+                state.metrics,
+                state.metrics_tick,
+                &mut state.metric_paths,
+            );
             if updated_metrics != state.metrics {
                 state.metrics = updated_metrics;
                 state.dirty = true;
             }
 
             while next_tick <= now {
-                next_tick += Duration::from_secs(1);
+                next_tick += state.tick_interval;
             }
         }
 
@@ -217,8 +242,8 @@ pub fn run(
             (monitor.session_fd(), monitor.system_fd())
         });
 
-        // Wayland, session bus, system bus. poll() ignores entries whose fd is
-        // negative, so a bus that is missing or closed simply drops out.
+        // Wayland, session bus, system bus, Hyprland events. poll() ignores
+        // entries whose fd is negative, so a missing socket drops out.
         let mut fds = [
             libc::pollfd {
                 fd: wayland_fd,
@@ -232,6 +257,11 @@ pub fn run(
             },
             libc::pollfd {
                 fd: system_fd.unwrap_or(-1),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: state.workspace_monitor.fd().unwrap_or(-1),
                 events: libc::POLLIN,
                 revents: 0,
             },
@@ -270,6 +300,12 @@ pub fn run(
 
             if fds[2].revents != 0 {
                 pump_system_bus(state);
+            }
+
+            if fds[3].revents != 0
+                && let Some(workspace) = state.workspace_monitor.pump()
+            {
+                apply_workspace(state, workspace);
             }
         } else {
             drop(guard);

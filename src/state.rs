@@ -3,7 +3,7 @@
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
-    time::{Instant, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use wayland_client::protocol::{
@@ -15,7 +15,7 @@ use crate::{
     config::Config,
     dbus::DbusMonitor,
     draw::BarLayout,
-    metrics::{SystemMetrics, WorkspaceMonitor},
+    metrics::{MetricPaths, SystemMetrics, WorkspaceMonitor},
     shm::ShmBuffer,
     text::TextRenderer,
 };
@@ -63,7 +63,7 @@ pub(crate) struct State {
     // True when visible text changed and a redraw is pending.
     pub(crate) dirty: bool,
     pub(crate) argb8888_supported: bool,
-    // Text sampled on the one-second tick.
+    // Text sampled on the periodic tick.
     pub(crate) workspace_name: String,
     pub(crate) window_title: String,
     pub(crate) window_class: String,
@@ -71,6 +71,12 @@ pub(crate) struct State {
     /// Signature of all configured clock formats, used to detect changes.
     pub(crate) clock: String,
     pub(crate) metrics: SystemMetrics,
+    /// Tick counter that paces slow metric reads.
+    pub(crate) metrics_tick: u64,
+    /// Event-loop period derived from the configured modules.
+    pub(crate) tick_interval: Duration,
+    /// Resolved sysfs paths, so idle ticks do not rescan directories.
+    pub(crate) metric_paths: MetricPaths,
     /// Previous `/proc/stat` CPU sample, used to compute a delta percentage.
     pub(crate) cpu_prev: Option<(u64, u64)>,
     /// Interactive positions recorded by the last bar frame.

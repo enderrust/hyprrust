@@ -1,7 +1,8 @@
 //! D-Bus connections for notifications and BlueZ state.
 //!
 //! Two non-blocking Unix sockets, one per bus, are polled by the main loop
-//! next to the Wayland socket. There are no worker threads and no async
+//! next to the Wayland and Hyprland sockets. There are no worker threads and
+//! no async
 //! runtime. The handshake at startup is bounded by a short timeout so a stuck
 //! bus cannot hang the bar.
 //!

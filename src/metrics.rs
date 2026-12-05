@@ -1,17 +1,20 @@
 //! Clock, system metrics, and Hyprland workspace label.
 
 use std::{
-    fs,
+    fs::{self, File},
     io::{BufRead, BufReader, Read, Write},
     net::Shutdown,
-    os::unix::net::UnixStream,
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::net::UnixStream,
+    },
     path::PathBuf,
-    sync::{Arc, Mutex},
-    thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-/// Workspace name and focused window, refreshed off the UI thread.
+use crate::config::{ModuleConfig, ModuleKind};
+
+/// Workspace name and focused window.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct WorkspaceInfo {
     pub(crate) name: String,
@@ -19,72 +22,173 @@ pub(crate) struct WorkspaceInfo {
     pub(crate) class: String,
 }
 
-/// Samples the Hyprland label on a worker thread so IPC never blocks the UI.
+/// Follows the Hyprland event socket from the main loop.
+///
+/// The socket is non-blocking and polled with the Wayland and D-Bus fds, so no
+/// worker thread is needed. When the socket is unavailable, the periodic tick
+/// falls back to the previous polled query.
 pub(crate) struct WorkspaceMonitor {
-    label: Arc<Mutex<WorkspaceInfo>>,
-    _thread: JoinHandle<()>,
+    info: WorkspaceInfo,
+    stream: Option<UnixStream>,
+    buffer: Vec<u8>,
+    next_retry: Instant,
 }
 
 impl WorkspaceMonitor {
     pub(crate) fn start() -> Self {
-        let label = Arc::new(Mutex::new(workspace_status()));
-        let shared = Arc::clone(&label);
-
-        let worker = thread::spawn(move || workspace_loop(shared));
-
-        Self {
-            label,
-            _thread: worker,
+        let mut monitor = Self {
+            info: WorkspaceInfo::default(),
+            stream: None,
+            buffer: Vec::new(),
+            next_retry: Instant::now(),
+        };
+        if monitor.connect().is_none() && monitor.stream.is_none() {
+            monitor.info = workspace_status();
         }
+        monitor
     }
 
     pub(crate) fn snapshot(&self) -> WorkspaceInfo {
-        self.label
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()
+        self.info.clone()
     }
-}
 
-/// Follows Hyprland events and refreshes only when the label can change.
-///
-/// The event socket avoids two polled queries per second. When it is not
-/// available, fall back to the previous once-per-second poll.
-fn workspace_loop(shared: Arc<Mutex<WorkspaceInfo>>) {
-    loop {
-        if let Some(stream) =
-            hypr_socket(".socket2.sock").and_then(|path| UnixStream::connect(path).ok())
-        {
-            let reader = BufReader::new(stream);
-            for line in reader.lines() {
-                let Ok(line) = line else { break };
-                if relevant_event(&line) {
-                    refresh_label(&shared);
+    pub(crate) fn fd(&self) -> Option<RawFd> {
+        self.stream.as_ref().map(AsRawFd::as_raw_fd)
+    }
+
+    /// Reads pending events. Returns a new snapshot only when it changed.
+    pub(crate) fn pump(&mut self) -> Option<WorkspaceInfo> {
+        let mut dead = false;
+        if let Some(stream) = self.stream.as_mut() {
+            let mut chunk = [0u8; 4096];
+            for _ in 0..64 {
+                match stream.read(&mut chunk) {
+                    Ok(0) => {
+                        dead = true;
+                        break;
+                    }
+                    Ok(count) => self.buffer.extend_from_slice(&chunk[..count]),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        dead = true;
+                        break;
+                    }
                 }
             }
-        } else {
-            thread::sleep(Duration::from_secs(1));
-            refresh_label(&shared);
+        }
+        if dead {
+            self.disconnect();
         }
 
-        // A closed event socket reconnects without spinning.
-        thread::sleep(Duration::from_millis(500));
-    }
-}
+        let mut changed = false;
+        while let Some(end) = self.buffer.iter().position(|byte| *byte == b'\n') {
+            let line = String::from_utf8_lossy(&self.buffer[..end]).into_owned();
+            self.buffer.drain(..=end);
+            changed |= self.apply_event(&line);
+        }
 
-fn refresh_label(shared: &Mutex<WorkspaceInfo>) {
-    let next = workspace_status();
-    let mut current = shared.lock().unwrap_or_else(|error| error.into_inner());
-    if *current != next {
-        *current = next;
-    }
-}
+        if self.buffer.len() > 64 * 1024 {
+            // A single line this long is not a Hyprland event.
+            self.disconnect();
+        }
 
-/// Returns true for Hyprland events that change the workspace label.
-fn relevant_event(line: &str) -> bool {
-    line.starts_with("workspace>>")
-        || line.starts_with("activewindow>>")
-        || line.starts_with("windowtitle>>")
+        changed.then(|| self.info.clone())
+    }
+
+    /// Reconnects or polls when there is no event socket.
+    pub(crate) fn tick(&mut self) -> Option<WorkspaceInfo> {
+        if self.stream.is_some() {
+            return None;
+        }
+        if Instant::now() < self.next_retry {
+            return None;
+        }
+        if let Some(info) = self.connect() {
+            return Some(info);
+        }
+        self.next_retry = Instant::now() + Duration::from_millis(500);
+        let next = workspace_status();
+        if next == self.info {
+            None
+        } else {
+            self.info = next;
+            Some(self.info.clone())
+        }
+    }
+
+    fn connect(&mut self) -> Option<WorkspaceInfo> {
+        let Some(path) = hypr_socket(".socket2.sock") else {
+            self.next_retry = Instant::now() + Duration::from_millis(500);
+            return None;
+        };
+        let Ok(stream) = UnixStream::connect(path) else {
+            self.next_retry = Instant::now() + Duration::from_millis(500);
+            return None;
+        };
+        if stream.set_nonblocking(true).is_err() {
+            self.next_retry = Instant::now() + Duration::from_millis(500);
+            return None;
+        }
+        self.stream = Some(stream);
+        self.buffer.clear();
+        // Events between the previous socket and this one are lost, so resync.
+        let next = workspace_status();
+        let changed = next != self.info;
+        self.info = next;
+        changed.then(|| self.info.clone())
+    }
+
+    fn disconnect(&mut self) {
+        self.stream = None;
+        self.buffer.clear();
+        self.next_retry = Instant::now() + Duration::from_millis(500);
+    }
+
+    /// Applies one Hyprland event line and reports whether the label changed.
+    fn apply_event(&mut self, line: &str) -> bool {
+        if let Some(name) = line.strip_prefix("workspace>>") {
+            let name = clean_label(name);
+            if name.is_empty() || name == self.info.name {
+                return false;
+            }
+            self.info.name = name;
+            return true;
+        }
+
+        if let Some(rest) = line.strip_prefix("activewindow>>") {
+            let (class, title) = rest.split_once(',').unwrap_or((rest, ""));
+            let class = clean_label(class);
+            let title = clean_label(title);
+            let title = if title.is_empty() {
+                class.clone()
+            } else {
+                title
+            };
+            if class == self.info.class && title == self.info.title {
+                return false;
+            }
+            self.info.class = class;
+            self.info.title = title;
+            return true;
+        }
+
+        if let Some(title) = line.strip_prefix("windowtitle>>") {
+            let title = clean_label(title);
+            let title = if title.is_empty() && !self.info.class.is_empty() {
+                self.info.class.clone()
+            } else {
+                title
+            };
+            if title == self.info.title {
+                return false;
+            }
+            self.info.title = title;
+            return true;
+        }
+
+        false
+    }
 }
 
 /// Opens one of Hyprland's runtime sockets. Returns `None` outside Hyprland.
@@ -157,15 +261,41 @@ pub(crate) fn clock_signature(modules: &[crate::config::ModuleConfig]) -> String
 /// `free` report as used memory. Any read or parse failure returns `None` so
 /// the bar can show `R--` instead of terminating.
 fn memory_percent_now() -> Option<u8> {
-    let contents = fs::read_to_string("/proc/meminfo").ok()?;
-    let (total, available) = parse_meminfo(&contents)?;
-    memory_percent(total, available)
+    let file = File::open("/proc/meminfo").ok()?;
+    let mut total = None;
+    let mut available = None;
+
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        let Some((key, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let Some(value) = rest
+            .split_whitespace()
+            .next()
+            .and_then(|value| value.parse::<u64>().ok())
+        else {
+            continue;
+        };
+
+        match key {
+            "MemTotal" => total = Some(value),
+            "MemAvailable" => available = Some(value),
+            _ => {}
+        }
+
+        if total.is_some() && available.is_some() {
+            break;
+        }
+    }
+
+    memory_percent(total?, available?)
 }
 
 /// Extracts `MemTotal` and `MemAvailable` from `/proc/meminfo` text.
 ///
 /// Both values are in the same unit (kB), so their ratio is unit-independent.
 /// Returns `None` if either key is missing or has a non-numeric value.
+#[cfg(test)]
 fn parse_meminfo(contents: &str) -> Option<(u64, u64)> {
     let mut total = None;
     let mut available = None;
@@ -214,21 +344,112 @@ pub(crate) struct SystemMetrics {
     pub(crate) battery: Option<u32>,
 }
 
-/// Samples every system metric. CPU needs the previous counter sample.
-pub(crate) fn sample_metrics(cpu_prev: &mut Option<(u64, u64)>) -> SystemMetrics {
-    let current = cpu_sample();
+/// Metrics that configured modules actually display.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MetricNeeds {
+    cpu: bool,
+    ram: bool,
+    temp: bool,
+    storage: bool,
+    battery: bool,
+}
+
+impl MetricNeeds {
+    pub(crate) fn from_modules(modules: &[ModuleConfig]) -> Self {
+        let mut needs = Self::default();
+        for module in modules {
+            match module.kind {
+                ModuleKind::Cpu => needs.cpu = true,
+                ModuleKind::Ram => needs.ram = true,
+                ModuleKind::Temp => needs.temp = true,
+                ModuleKind::Storage => needs.storage = true,
+                ModuleKind::Battery => needs.battery = true,
+                _ => {}
+            }
+        }
+        needs
+    }
+}
+
+/// Paths resolved once, so idle ticks read one file per slow metric.
+#[derive(Default)]
+pub(crate) struct MetricPaths {
+    thermal: Option<Vec<(PathBuf, bool)>>,
+    battery: Option<PathBuf>,
+}
+
+/// Slow metrics are refreshed at this cadence, in ticks.
+const SLOW_METRIC_TICKS: u64 = 10;
+/// RAM changes less often than CPU but more often than hardware sensors.
+const RAM_METRIC_TICKS: u64 = 2;
+
+/// Returns the event-loop tick period for the configured modules.
+pub(crate) fn tick_interval(modules: &[ModuleConfig]) -> Duration {
+    if modules.iter().any(|module| {
+        matches!(
+            module.kind,
+            ModuleKind::Clock
+                | ModuleKind::Cpu
+                | ModuleKind::Ram
+                | ModuleKind::Temp
+                | ModuleKind::Storage
+                | ModuleKind::Battery
+        )
+    }) {
+        Duration::from_secs(1)
+    } else {
+        Duration::from_secs(5)
+    }
+}
+
+/// Samples the metrics the configuration uses, refreshing slow ones on a
+/// separate cadence. CPU needs the previous counter sample.
+pub(crate) fn sample_metrics(
+    cpu_prev: &mut Option<(u64, u64)>,
+    needs: MetricNeeds,
+    previous: SystemMetrics,
+    tick: u64,
+    paths: &mut MetricPaths,
+) -> SystemMetrics {
+    let current = if needs.cpu { cpu_sample() } else { None };
     let cpu = match (*cpu_prev, current) {
         (Some(previous), Some(current)) => cpu_percent(previous, current).map(u32::from),
         _ => None,
     };
-    *cpu_prev = current;
+    if needs.cpu {
+        *cpu_prev = current;
+    }
 
     SystemMetrics {
-        cpu,
-        ram: memory_percent_now().map(u32::from),
-        temp: temperature_celsius(),
-        storage: storage_percent().map(u32::from),
-        battery: battery_percent().map(u32::from),
+        cpu: if needs.cpu { cpu } else { None },
+        ram: if !needs.ram {
+            None
+        } else if tick % RAM_METRIC_TICKS == 0 || tick == 1 {
+            memory_percent_now().map(u32::from)
+        } else {
+            previous.ram
+        },
+        temp: if !needs.temp {
+            None
+        } else if tick % SLOW_METRIC_TICKS == 0 || tick == 1 {
+            temperature_celsius(&mut paths.thermal)
+        } else {
+            previous.temp
+        },
+        storage: if !needs.storage {
+            None
+        } else if tick % SLOW_METRIC_TICKS == 0 || tick == 1 {
+            storage_percent().map(u32::from)
+        } else {
+            previous.storage
+        },
+        battery: if !needs.battery {
+            None
+        } else if tick % SLOW_METRIC_TICKS == 0 || tick == 1 {
+            battery_percent(&mut paths.battery).map(u32::from)
+        } else {
+            previous.battery
+        },
     }
 }
 
@@ -238,8 +459,11 @@ pub(crate) fn sample_metrics(cpu_prev: &mut Option<(u64, u64)>) -> SystemMetrics
 /// first eight are summed so guest time is not counted twice. Idle includes
 /// `idle` and `iowait`.
 pub(crate) fn cpu_sample() -> Option<(u64, u64)> {
-    let contents = fs::read_to_string("/proc/stat").ok()?;
-    let mut fields = contents.lines().next()?.split_whitespace();
+    let mut line = String::new();
+    BufReader::new(File::open("/proc/stat").ok()?)
+        .read_line(&mut line)
+        .ok()?;
+    let mut fields = line.split_whitespace();
 
     if fields.next()? != "cpu" {
         return None;
@@ -279,32 +503,57 @@ fn cpu_percent(previous: (u64, u64), current: (u64, u64)) -> Option<u8> {
 /// Prefers a package/CPU thermal zone (`x86_pkg_temp`, `k10temp`, or a zone
 /// whose type mentions `cpu`). If none is present, uses the hottest zone so
 /// the metric still works on other hardware. Missing zones return `None`.
-fn temperature_celsius() -> Option<u32> {
-    let entries = fs::read_dir("/sys/class/thermal").ok()?;
+fn temperature_celsius(cache: &mut Option<Vec<(PathBuf, bool)>>) -> Option<u32> {
+    if let Some(zones) = cache.as_ref() {
+        if let Some(degrees) = read_thermal(zones) {
+            return Some(degrees);
+        }
+        *cache = None;
+    }
+
+    let zones = scan_thermal_zones()?;
+    let degrees = read_thermal(&zones);
+    *cache = Some(zones);
+    degrees
+}
+
+/// Reads cached zone temperatures without rescanning the directory.
+fn read_thermal(zones: &[(PathBuf, bool)]) -> Option<u32> {
     let mut preferred = None;
     let mut hottest = None;
 
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(raw) = fs::read_to_string(path.join("temp")) else {
-            continue;
-        };
-        let Ok(millidegrees) = raw.trim().parse::<i64>() else {
-            continue;
-        };
-
+    for (path, is_preferred) in zones {
+        let raw = fs::read_to_string(path.join("temp")).ok()?;
+        let millidegrees = raw.trim().parse::<i64>().ok()?;
         let degrees = (millidegrees / 1000).max(0) as u32;
+
         hottest = Some(hottest.map_or(degrees, |best: u32| best.max(degrees)));
-
-        let kind = fs::read_to_string(path.join("type")).unwrap_or_default();
-        let kind = kind.trim().to_ascii_lowercase();
-
-        if kind == "x86_pkg_temp" || kind == "k10temp" || kind.contains("cpu") {
+        if *is_preferred {
             preferred = Some(preferred.map_or(degrees, |best: u32| best.max(degrees)));
         }
     }
 
     preferred.or(hottest)
+}
+
+/// Resolves thermal zone paths and their preferred status once.
+fn scan_thermal_zones() -> Option<Vec<(PathBuf, bool)>> {
+    let entries = fs::read_dir("/sys/class/thermal").ok()?;
+    let mut zones = Vec::new();
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.join("temp").exists() {
+            continue;
+        }
+
+        let kind = fs::read_to_string(path.join("type")).unwrap_or_default();
+        let kind = kind.trim().to_ascii_lowercase();
+        let preferred = kind == "x86_pkg_temp" || kind == "k10temp" || kind.contains("cpu");
+        zones.push((path, preferred));
+    }
+
+    (!zones.is_empty()).then_some(zones)
 }
 
 /// Returns rounded used space on `/` as a percentage.
@@ -333,7 +582,31 @@ fn storage_percent() -> Option<u8> {
 /// Only supplies whose `type` is `Battery` and whose `scope` is `System` are
 /// accepted. This avoids reporting a wireless mouse or keyboard battery as the
 /// system battery. Desktops without a battery return `None`.
-fn battery_percent() -> Option<u8> {
+fn battery_percent(cache: &mut Option<PathBuf>) -> Option<u8> {
+    if let Some(path) = cache.as_ref() {
+        if let Some(capacity) = read_battery(path) {
+            return Some(capacity);
+        }
+        *cache = None;
+    }
+
+    let path = scan_battery()?;
+    let capacity = read_battery(&path);
+    *cache = Some(path);
+    capacity
+}
+
+fn read_battery(path: &PathBuf) -> Option<u8> {
+    let capacity = fs::read_to_string(path.join("capacity")).ok()?;
+    capacity
+        .trim()
+        .parse::<u8>()
+        .ok()
+        .map(|capacity| capacity.min(100))
+}
+
+/// Resolves the system battery path once.
+fn scan_battery() -> Option<PathBuf> {
     let entries = fs::read_dir("/sys/class/power_supply").ok()?;
 
     for entry in entries.flatten() {
@@ -348,14 +621,8 @@ fn battery_percent() -> Option<u8> {
         let is_system = fs::read_to_string(path.join("scope"))
             .map(|scope| scope.trim() == "System")
             .unwrap_or(true);
-        if !is_system {
-            continue;
-        }
-
-        if let Ok(capacity) = fs::read_to_string(path.join("capacity"))
-            && let Ok(capacity) = capacity.trim().parse::<u8>()
-        {
-            return Some(capacity.min(100));
+        if is_system && path.join("capacity").exists() {
+            return Some(path);
         }
     }
 
@@ -571,12 +838,56 @@ mod tests {
     }
 
     #[test]
-    fn workspace_events_filter_irrelevant_lines() {
-        assert!(relevant_event("workspace>>2"));
-        assert!(relevant_event("activewindow>>foot,Terminal"));
-        assert!(relevant_event("windowtitle>>Terminal"));
-        assert!(!relevant_event("focusedmon>>DP-1,1"));
-        assert!(!relevant_event(""));
+    fn workspace_events_update_label() {
+        let mut monitor = WorkspaceMonitor {
+            info: WorkspaceInfo::default(),
+            stream: None,
+            buffer: Vec::new(),
+            next_retry: Instant::now(),
+        };
+
+        assert!(monitor.apply_event("workspace>>2"));
+        assert_eq!(monitor.info.name, "2");
+        assert!(monitor.apply_event("activewindow>>kitty,Terminal"));
+        assert_eq!(monitor.info.class, "kitty");
+        assert_eq!(monitor.info.title, "Terminal");
+        assert!(monitor.apply_event("windowtitle>>New title"));
+        assert_eq!(monitor.info.title, "New title");
+        assert!(!monitor.apply_event("windowtitle>>New title"));
+        assert!(!monitor.apply_event("focusedmon>>DP-1,1"));
+        assert!(!monitor.apply_event(""));
+    }
+
+    #[test]
+    fn workspace_pump_reads_split_events() {
+        let (mut writer, reader) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        let mut monitor = WorkspaceMonitor {
+            info: WorkspaceInfo::default(),
+            stream: Some(reader),
+            buffer: Vec::new(),
+            next_retry: Instant::now(),
+        };
+
+        writer
+            .write_all(b"workspace>>2\nactivewindow>>kitty,Term")
+            .unwrap();
+        writer.write_all(b"inal\n").unwrap();
+        let info = monitor.pump().unwrap();
+        assert_eq!(info.name, "2");
+        assert_eq!(info.title, "Terminal");
+
+        writer.write_all(b"windowtitle>>New\n").unwrap();
+        assert_eq!(monitor.pump().unwrap().title, "New");
+    }
+
+    #[test]
+    fn tick_interval_follows_configured_modules() {
+        let clock: ModuleConfig = toml::from_str("zone=\"center\"\ntype=\"clock\"").unwrap();
+        assert_eq!(tick_interval(&[clock]), Duration::from_secs(1));
+
+        let text: ModuleConfig = toml::from_str("zone=\"left\"\ntype=\"text\"").unwrap();
+        assert_eq!(tick_interval(&[text]), Duration::from_secs(5));
     }
 
     #[test]

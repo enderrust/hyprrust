@@ -68,7 +68,14 @@ pub(crate) fn draw_bar(
     data: &BarData<'_>,
     config_error: Option<&str>,
 ) -> BarLayout {
-    pixels.fill(0);
+    // A square, fully opaque background covers every pixel, so the clear is
+    // only needed for rounded corners or transparency.
+    let covers_all = config.bar.radius == 0
+        && config.bar.background.a == 255
+        && (config.bar.border_width == 0 || config.bar.border_color.a == 255);
+    if !covers_all {
+        pixels.fill(0);
+    }
     draw_background(pixels, width, height, config);
 
     if let Some(error) = config_error.filter(|error| !error.is_empty()) {
@@ -387,8 +394,11 @@ pub(crate) fn draw_panel(
     config: &Config,
     devices: &[String],
 ) {
-    // Clear first so a zero-progress frame is fully transparent.
-    pixels.fill(0);
+    // Clear first so a zero-progress frame is fully transparent. A fully open
+    // opaque panel already covers every pixel.
+    if !(progress >= 1.0 && config.panel.background.a == 255) {
+        pixels.fill(0);
+    }
 
     let panel = &config.panel;
     let style = config.font.style(None);
@@ -483,6 +493,19 @@ fn fill_round_rect(
     color: Color,
 ) {
     let radius = radius.min(width / 2).min(height / 2);
+    if radius == 0 {
+        fill_rect(
+            pixels,
+            buffer_width,
+            buffer_height,
+            x,
+            y,
+            width,
+            height,
+            color,
+        );
+        return;
+    }
 
     let max_y = y.saturating_add(height).min(buffer_height);
     let max_x = x.saturating_add(width).min(buffer_width);
@@ -532,19 +555,30 @@ fn fill_rect(
     height: u32,
     color: Color,
 ) {
+    let x0 = x.min(buffer_width);
     let max_x = x.saturating_add(width).min(buffer_width);
     let max_y = y.saturating_add(height).min(buffer_height);
 
     for py in y.min(buffer_height)..max_y {
-        for px in x.min(buffer_width)..max_x {
-            blend_pixel(
-                pixels,
-                buffer_width,
-                buffer_height,
-                px as i32,
-                py as i32,
-                color,
-            );
+        let start = ((py * buffer_width + x0) as usize) * 4;
+        let end = ((py * buffer_width + max_x) as usize) * 4;
+
+        if color.a == 255 {
+            let pixel = [color.b, color.g, color.r, 255];
+            for destination in pixels[start..end].chunks_exact_mut(4) {
+                destination.copy_from_slice(&pixel);
+            }
+        } else {
+            for px in x0..max_x {
+                blend_pixel(
+                    pixels,
+                    buffer_width,
+                    buffer_height,
+                    px as i32,
+                    py as i32,
+                    color,
+                );
+            }
         }
     }
 }

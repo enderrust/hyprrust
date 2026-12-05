@@ -6,8 +6,8 @@
 //! font discovery at startup. Rasterized glyphs are cached and cleared
 //! periodically to bound memory growth from changing window titles.
 //!
-//! shortcut: no bidi reordering or complex-script itemization; upgrade to
-//! cosmic-text if Arabic/Indic shaping is needed.
+//! shortcut: no bidi reordering or complex-script itemization; add a shaping
+//! library such as cosmic-text if Arabic/Indic shaping is needed.
 
 use std::{
     collections::HashMap,
@@ -37,6 +37,10 @@ const FONT: &[u8] = include_bytes!("../assets/fonts/GoogleSansFlex-SemiBold.ttf"
 /// shortcut: time-based bound, not an LRU; replace if profiling shows the
 /// cache still grows too much within one window.
 const CACHE_RESET_DRAWS: u64 = 4096;
+/// Upper bound for cached raster images.
+const MAX_GLYPHS: usize = 4096;
+/// Upper bound for fitted labels.
+const MAX_FITS: usize = 512;
 
 /// One font face kept alive by shared bytes.
 #[derive(Clone)]
@@ -65,7 +69,7 @@ impl Face {
 pub struct TextRenderer {
     db: fontdb::Database,
     primary: Option<Face>,
-    fallbacks: Vec<Face>,
+    fallbacks: Arc<[Face]>,
     /// Family name resolved from configuration.
     family: String,
     /// Faces resolved by family name, for per-module overrides.
@@ -88,7 +92,7 @@ impl TextRenderer {
         let mut renderer = Self {
             db: fontdb::Database::new(),
             primary: None,
-            fallbacks: Vec::new(),
+            fallbacks: Arc::<[Face]>::from(Vec::new()),
             family: String::new(),
             named: HashMap::new(),
             shape: ShapeContext::new(),
@@ -119,7 +123,7 @@ impl TextRenderer {
         self.family = font.family.clone();
         self.primary = self.resolve_primary();
         if self.fallbacks.is_empty() {
-            self.fallbacks = self.load_fallbacks();
+            self.fallbacks = self.load_fallbacks().into();
         }
         self.glyphs.clear();
         self.fits.clear();
@@ -130,7 +134,8 @@ impl TextRenderer {
     /// Returns the shaped width of one line in pixels.
     pub fn measure(&mut self, text: &str, style: TextStyle, family: Option<&str>) -> u32 {
         self.ensure_fallback(text);
-        self.layout_for(text, style, family).width as u32
+        self.ensure_layout(text, style, family);
+        self.layout.as_ref().unwrap().4.width as u32
     }
 
     /// Keeps as much of `text` as fits in `max_width`, ending with an ellipsis.
@@ -177,6 +182,9 @@ impl TextRenderer {
             result
         };
 
+        if self.fits.len() >= MAX_FITS {
+            self.fits.clear();
+        }
         self.fits.insert(key, (text.to_string(), fitted.clone()));
         fitted
     }
@@ -198,14 +206,13 @@ impl TextRenderer {
         family: Option<&str>,
     ) {
         self.ensure_fallback(text);
-        let glyphs = self.layout_for(text, style, family).glyphs.clone();
+        self.ensure_layout(text, style, family);
+        let layout = &self.layout.as_ref().unwrap().4;
+        let glyphs = &self.glyphs;
         let alpha = color.a as u32;
 
-        for glyph in &glyphs {
-            let Some(image) = self
-                .glyphs
-                .get(&(glyph.key, style.size.to_bits(), glyph.id))
-            else {
+        for glyph in &layout.glyphs {
+            let Some(image) = glyphs.get(&(glyph.key, style.size.to_bits(), glyph.id)) else {
                 continue;
             };
             let gx = x as i32 + glyph.x + image.placement.left;
@@ -254,7 +261,9 @@ impl TextRenderer {
         self.draws += 1;
         if self.draws % CACHE_RESET_DRAWS == 0 {
             self.glyphs.clear();
+            self.glyphs.shrink_to_fit();
             self.fits.clear();
+            self.fits.shrink_to_fit();
             self.layout = None;
         }
     }
@@ -265,7 +274,7 @@ impl TextRenderer {
             return;
         }
         self.db.load_system_fonts();
-        self.fallbacks = self.load_fallbacks();
+        self.fallbacks = self.load_fallbacks().into();
         self.glyphs.clear();
         self.fits.clear();
         self.layout = None;
@@ -342,8 +351,8 @@ impl TextRenderer {
             .collect()
     }
 
-    /// Returns the shaped layout, reusing the last one for the same inputs.
-    fn layout_for(&mut self, text: &str, style: TextStyle, family: Option<&str>) -> &Layout {
+    /// Shapes the line once, reusing the last layout for the same inputs.
+    fn ensure_layout(&mut self, text: &str, style: TextStyle, family: Option<&str>) {
         let key = (
             text_hash(text),
             style.size.to_bits(),
@@ -360,7 +369,6 @@ impl TextRenderer {
             let layout = self.layout(text, style, family);
             self.layout = Some((key.0, key.1, key.2, key.3, layout));
         }
-        &self.layout.as_ref().unwrap().4
     }
 
     fn layout(&mut self, text: &str, style: TextStyle, family: Option<&str>) -> Layout {
@@ -371,9 +379,7 @@ impl TextRenderer {
                 .or_else(|| self.primary.clone()),
             None => self.primary.clone(),
         };
-        let fallbacks: Vec<Face> = self.fallbacks.clone();
-        let primary_ref = primary.as_ref().map(Face::as_swash);
-        let fallback_refs: Vec<FontRef> = fallbacks.iter().map(Face::as_swash).collect();
+        let fallbacks = Arc::clone(&self.fallbacks);
         let chars: Vec<char> = text.chars().collect();
         let mut run_start = 0;
         let mut run_font: Option<Face> = None;
@@ -381,15 +387,10 @@ impl TextRenderer {
 
         while index < chars.len() {
             let ch = chars[index];
-            let font: Option<Face> = if primary_ref.is_some_and(|font| charmap_has(Some(&font), ch))
-            {
+            let font: Option<Face> = if primary.as_ref().is_some_and(|face| face_has(face, ch)) {
                 primary.clone()
-            } else if let Some(font) = fallback_refs
-                .iter()
-                .copied()
-                .find(|font| charmap_has(Some(font), ch))
-            {
-                fallbacks.iter().find(|face| face.key == font.key).cloned()
+            } else if let Some(face) = fallbacks.iter().find(|face| face_has(face, ch)) {
+                Some(face.clone())
             } else {
                 primary.clone()
             };
@@ -466,6 +467,9 @@ impl TextRenderer {
         .format(swash::zeno::Format::Alpha)
         .render(&mut scaler, glyph_id)
         .unwrap_or_default();
+        if self.glyphs.len() >= MAX_GLYPHS {
+            self.glyphs.clear();
+        }
         self.glyphs.insert(entry, image);
     }
 }
@@ -492,9 +496,9 @@ struct PlacedGlyph {
     y: i32,
 }
 
-fn charmap_has(font: Option<&FontRef>, ch: char) -> bool {
-    font.map(|font| Charmap::from_font(font).map(ch as u32) != 0)
-        .unwrap_or(false)
+fn face_has(face: &Face, ch: char) -> bool {
+    let font = face.as_swash();
+    Charmap::from_font(&font).map(ch as u32) != 0
 }
 
 fn first_script(chars: &[char]) -> Script {
