@@ -70,7 +70,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut text = TextRenderer::new(&config.font);
     let style = config.font.style(None);
     let initial_panel = panel_size(&config, &initial_bluetooth.devices, |label| {
-        text.measure(label, style)
+        text.measure(label, style, None)
     });
     let clock = clock_signature(&config.modules);
     let mut state = State {

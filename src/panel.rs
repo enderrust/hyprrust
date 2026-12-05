@@ -139,7 +139,7 @@ pub(crate) fn resize_panel(state: &mut State) {
     let (width, height) = {
         let config = &state.config;
         let text = &mut state.text;
-        panel_size(config, &devices, |label| text.measure(label, style))
+        panel_size(config, &devices, |label| text.measure(label, style, None))
     };
 
     if width == state.panel_width

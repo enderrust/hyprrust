@@ -476,9 +476,9 @@ pub(crate) fn workspace_status() -> WorkspaceInfo {
         })
         .unwrap_or_default();
 
-    let class = clean_label(&class, 48);
+    let class = clean_label(&class);
     let title = {
-        let title = clean_label(&title, 64);
+        let title = clean_label(&title);
         if title.is_empty() {
             class.clone()
         } else {
@@ -489,15 +489,10 @@ pub(crate) fn workspace_status() -> WorkspaceInfo {
     WorkspaceInfo { name, title, class }
 }
 
-/// Uppercases text, removes control characters, and caps the character count.
-///
-/// Non-ASCII text is kept; the measured text renderer handles shaping and
-/// width-based truncation.
-pub(crate) fn clean_label(text: &str, max_chars: usize) -> String {
-    text.to_uppercase()
-        .chars()
+/// Removes control characters. Case and length are applied per module.
+pub(crate) fn clean_label(text: &str) -> String {
+    text.chars()
         .filter(|character| !character.is_control())
-        .take(max_chars)
         .collect()
 }
 
@@ -568,12 +563,11 @@ mod tests {
     }
 
     #[test]
-    fn clean_label_uppercases_and_keeps_unicode() {
-        assert_eq!(clean_label("Geometry Dash", 18), "GEOMETRY DASH");
-        assert_eq!(clean_label("A😀B", 10), "A😀B");
-        assert_eq!(clean_label("Grüße", 10), "GRÜSSE");
-        assert_eq!(clean_label("abcdef", 3), "ABC");
-        assert_eq!(clean_label("line\nbreak", 20), "LINEBREAK");
+    fn clean_label_strips_control_characters_and_keeps_unicode() {
+        assert_eq!(clean_label("Geometry Dash"), "Geometry Dash");
+        assert_eq!(clean_label("A😀B"), "A😀B");
+        assert_eq!(clean_label("Grüße"), "Grüße");
+        assert_eq!(clean_label("line\nbreak"), "linebreak");
     }
 
     #[test]
