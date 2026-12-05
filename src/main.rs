@@ -9,9 +9,9 @@
 //! `/proc/meminfo`, `/sys/class/thermal`, `statvfs`, `/sys/class/power_supply`,
 //! BlueZ, and notification `Notify` calls. Every source is optional.
 //!
-//! There are no timer threads, timer file descriptors, or GPU libraries, and
+//! There are no worker threads, timer file descriptors, or GPU libraries, and
 //! no continuous rendering. `draw_bar` fills pixels directly; `text` shapes
-//! and rasterizes through cosmic-text and the bundled font.
+//! and rasterizes through swash and fontdb with the bundled font.
 
 mod config;
 mod dbus;
@@ -37,7 +37,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_l
 use crate::{
     dbus::DbusMonitor,
     layout::APP_ID,
-    metrics::{WorkspaceMonitor, clock_signature, sample_metrics},
+    metrics::{MetricNeeds, WorkspaceMonitor, clock_signature, sample_metrics, tick_interval},
     panel::{panel_anchor, panel_margins, panel_size},
     runtime::run,
     state::{BarRole, PanelRole, State, install_signal_handlers},
@@ -56,7 +56,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     let _registry = conn.display().get_registry(&qh, ());
 
     let mut cpu_prev = metrics::cpu_sample();
-    let initial_metrics = sample_metrics(&mut cpu_prev);
+    let mut metric_paths = metrics::MetricPaths::default();
+    let needs = MetricNeeds::from_modules(&config.modules);
+    let initial_metrics = sample_metrics(
+        &mut cpu_prev,
+        needs,
+        metrics::SystemMetrics::default(),
+        0,
+        &mut metric_paths,
+    );
     let workspace_monitor = WorkspaceMonitor::start();
     let workspace = workspace_monitor.snapshot();
     let mut dbus_monitor = DbusMonitor::start();
@@ -73,6 +81,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         text.measure(label, style, None)
     });
     let clock = clock_signature(&config.modules);
+    let event_tick = tick_interval(&config.modules);
     let mut state = State {
         running: true,
         config,
@@ -106,6 +115,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         workspace_monitor,
         clock,
         metrics: initial_metrics,
+        metrics_tick: 0,
+        tick_interval: event_tick,
+        metric_paths,
         cpu_prev,
         bar_layout: Default::default(),
         bluetooth_on: initial_bluetooth.powered,
