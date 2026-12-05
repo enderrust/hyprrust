@@ -68,14 +68,18 @@ pub struct TextRenderer {
     fallbacks: Vec<Face>,
     /// Family name resolved from configuration.
     family: String,
+    /// Faces resolved by family name, for per-module overrides.
+    named: HashMap<String, Option<Face>>,
     shape: ShapeContext,
     scale: ScaleContext,
     glyphs: HashMap<(CacheKey, u32, u16), swash::scale::image::Image>,
+    /// Last shaped line, reused by `measure` and `draw` in the same frame.
+    layout: Option<(u64, u32, u16, Option<u64>, Layout)>,
     draws: u64,
     /// Fitted strings keyed by a text hash, maximum width, size, and weight.
     /// The value keeps the source text so a hash collision cannot return the
     /// wrong label.
-    fits: HashMap<(u64, u32, u32, u16), (String, String)>,
+    fits: HashMap<(u64, u32, u32, u16, Option<u64>), (String, String)>,
 }
 
 impl TextRenderer {
@@ -86,9 +90,11 @@ impl TextRenderer {
             primary: None,
             fallbacks: Vec::new(),
             family: String::new(),
+            named: HashMap::new(),
             shape: ShapeContext::new(),
             scale: ScaleContext::new(),
             glyphs: HashMap::new(),
+            layout: None,
             draws: 0,
             fits: HashMap::new(),
         };
@@ -117,24 +123,33 @@ impl TextRenderer {
         }
         self.glyphs.clear();
         self.fits.clear();
+        self.named.clear();
+        self.layout = None;
     }
 
     /// Returns the shaped width of one line in pixels.
-    pub fn measure(&mut self, text: &str, style: TextStyle) -> u32 {
+    pub fn measure(&mut self, text: &str, style: TextStyle, family: Option<&str>) -> u32 {
         self.ensure_fallback(text);
-        self.layout(text, style).width as u32
+        self.layout_for(text, style, family).width as u32
     }
 
     /// Keeps as much of `text` as fits in `max_width`, ending with an ellipsis.
     ///
     /// Returns the original text when it already fits. Per-character fits are
     /// fine here: labels are short and measured at most once per redraw.
-    pub fn fit(&mut self, text: &str, max_width: u32, style: TextStyle) -> String {
+    pub fn fit(
+        &mut self,
+        text: &str,
+        max_width: u32,
+        style: TextStyle,
+        family: Option<&str>,
+    ) -> String {
         let key = (
             text_hash(text),
             max_width,
             style.size.to_bits(),
             style.weight,
+            family.map(text_hash),
         );
         if let Some((source, cached)) = self.fits.get(&key)
             && source == text
@@ -142,7 +157,7 @@ impl TextRenderer {
             return cached.clone();
         }
 
-        let fitted = if self.measure(text, style) <= max_width {
+        let fitted = if self.measure(text, style, family) <= max_width {
             text.to_string()
         } else {
             let mut chars: Vec<char> = text.chars().collect();
@@ -153,7 +168,7 @@ impl TextRenderer {
                 let mut candidate: String = chars.iter().collect();
                 candidate.push('…');
 
-                if self.measure(&candidate, style) <= max_width {
+                if self.measure(&candidate, style, family) <= max_width {
                     result = candidate;
                     break;
                 }
@@ -180,12 +195,13 @@ impl TextRenderer {
         text: &str,
         style: TextStyle,
         color: crate::config::Color,
+        family: Option<&str>,
     ) {
         self.ensure_fallback(text);
-        let layout = self.layout(text, style);
+        let glyphs = self.layout_for(text, style, family).glyphs.clone();
         let alpha = color.a as u32;
 
-        for glyph in &layout.glyphs {
+        for glyph in &glyphs {
             let Some(image) = self
                 .glyphs
                 .get(&(glyph.key, style.size.to_bits(), glyph.id))
@@ -239,6 +255,7 @@ impl TextRenderer {
         if self.draws % CACHE_RESET_DRAWS == 0 {
             self.glyphs.clear();
             self.fits.clear();
+            self.layout = None;
         }
     }
 
@@ -251,6 +268,7 @@ impl TextRenderer {
         self.fallbacks = self.load_fallbacks();
         self.glyphs.clear();
         self.fits.clear();
+        self.layout = None;
     }
 
     fn resolve_primary(&mut self) -> Option<Face> {
@@ -268,8 +286,26 @@ impl TextRenderer {
             families: &[fontdb::Family::Name(&self.family)],
             ..fontdb::Query::default()
         };
-        let id = self.db.query(&query)?;
+        let id = self.db.query(&query).or_else(|| {
+            // A custom path whose internal family differs from `family` still
+            // renders: fall back to the only face the database holds.
+            self.db.faces().next().map(|face| face.id)
+        })?;
         self.face_for_id(id)
+    }
+
+    fn face_for_family(&mut self, family: &str) -> Option<Face> {
+        if let Some(face) = self.named.get(family) {
+            return face.clone();
+        }
+        let id = self
+            .db
+            .faces()
+            .find(|face| face.families.iter().any(|(name, _)| name == family))
+            .map(|face| face.id);
+        let face = id.and_then(|id| self.face_for_id(id));
+        self.named.insert(family.to_string(), face.clone());
+        face
     }
 
     fn face_for_id(&mut self, id: fontdb::ID) -> Option<Face> {
@@ -306,9 +342,35 @@ impl TextRenderer {
             .collect()
     }
 
-    fn layout(&mut self, text: &str, style: TextStyle) -> Layout {
+    /// Returns the shaped layout, reusing the last one for the same inputs.
+    fn layout_for(&mut self, text: &str, style: TextStyle, family: Option<&str>) -> &Layout {
+        let key = (
+            text_hash(text),
+            style.size.to_bits(),
+            style.weight,
+            family.map(text_hash),
+        );
+        let reuse = self
+            .layout
+            .as_ref()
+            .is_some_and(|(hash, size, weight, fam, _)| {
+                *hash == key.0 && *size == key.1 && *weight == key.2 && *fam == key.3
+            });
+        if !reuse {
+            let layout = self.layout(text, style, family);
+            self.layout = Some((key.0, key.1, key.2, key.3, layout));
+        }
+        &self.layout.as_ref().unwrap().4
+    }
+
+    fn layout(&mut self, text: &str, style: TextStyle, family: Option<&str>) -> Layout {
         let mut layout = Layout::default();
-        let primary: Option<Face> = self.primary.clone();
+        let primary: Option<Face> = match family {
+            Some(family) => self
+                .face_for_family(family)
+                .or_else(|| self.primary.clone()),
+            None => self.primary.clone(),
+        };
         let fallbacks: Vec<Face> = self.fallbacks.clone();
         let primary_ref = primary.as_ref().map(Face::as_swash);
         let fallback_refs: Vec<FontRef> = fallbacks.iter().map(Face::as_swash).collect();
@@ -497,7 +559,7 @@ mod tests {
             line_height: 24.0,
             weight: 600,
         };
-        assert!(text.measure("Hello", style) > 0);
+        assert!(text.measure("Hello", style, None) > 0);
         let mut pixels = vec![0u8; 64 * 16 * 4];
         text.draw(
             &mut pixels,
@@ -508,7 +570,24 @@ mod tests {
             "Hi",
             style,
             crate::config::Color::new(255, 255, 255, 255),
+            None,
         );
         assert!(pixels.iter().any(|&b| b != 0));
+    }
+
+    #[test]
+    fn layout_cache_reuses_and_custom_family_falls_back() {
+        let mut text = TextRenderer::new(&FontConfig::default());
+        let style = TextStyle {
+            size: 20.0,
+            line_height: 24.0,
+            weight: 600,
+        };
+        assert_eq!(
+            text.measure("Hi", style, None),
+            text.measure("Hi", style, None)
+        );
+        // A family that the bundled font does not declare still renders.
+        assert!(text.measure("Hi", style, Some("Missing Family")) > 0);
     }
 }

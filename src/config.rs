@@ -356,6 +356,12 @@ pub struct ModuleConfig {
     pub color: Option<Color>,
     pub size: Option<f32>,
     pub weight: Option<u16>,
+    /// Font family override for this module.
+    pub family: Option<String>,
+    /// Uppercase this module's text. Defaults to true.
+    pub uppercase: Option<bool>,
+    /// Cap this module's text length. Defaults to 64.
+    pub max_chars: Option<usize>,
     pub max_width: Option<u32>,
     /// Omit the module when its data source is unavailable.
     #[serde(default)]
@@ -388,6 +394,9 @@ impl ModuleConfig {
             color: Some(kind.default_color()),
             size: None,
             weight: None,
+            family: None,
+            uppercase: None,
+            max_chars: None,
             max_width: None,
             hide_if_missing: false,
             gap: None,
@@ -522,6 +531,7 @@ impl Config {
             }
             module.size = module.size.map(|size| size.clamp(1.0, 512.0));
             module.weight = module.weight.map(|weight| weight.clamp(1, 1000));
+            module.max_chars = module.max_chars.map(|count| count.clamp(1, 4096));
             module.max_width = module.max_width.map(|width| width.clamp(1, 8192));
             module.width = module.width.map(|width| width.clamp(1, 8192));
             module.height = module.height.map(|height| height.clamp(1, 2048));

@@ -54,6 +54,7 @@ struct Run {
     width: u32,
     height: u32,
     x: u32,
+    family: Option<String>,
 }
 
 /// Paints the bar and returns the positions of interactive modules.
@@ -76,8 +77,9 @@ pub(crate) fn draw_bar(
             &format!("CONFIG ERROR: {error}"),
             width.saturating_sub(2 * config.bar.padding),
             style,
+            None,
         );
-        let label_width = text.measure(&label, style);
+        let label_width = text.measure(&label, style, None);
         let x = width.saturating_sub(label_width) / 2;
         let y = height.saturating_sub(style.line_height.ceil() as u32) / 2;
         text.draw(
@@ -89,6 +91,7 @@ pub(crate) fn draw_bar(
             &label,
             style,
             Color::new(255, 90, 90, 255),
+            None,
         );
         return BarLayout::default();
     }
@@ -126,7 +129,15 @@ pub(crate) fn draw_bar(
 
         let y = height.saturating_sub(run.style.line_height.ceil() as u32) / 2;
         text.draw(
-            pixels, width, height, run.x, y, &run.text, run.style, run.color,
+            pixels,
+            width,
+            height,
+            run.x,
+            y,
+            &run.text,
+            run.style,
+            run.color,
+            run.family.as_deref(),
         );
 
         if run.kind == ModuleKind::Bluetooth {
@@ -161,6 +172,7 @@ fn measure_module(
                 .height
                 .unwrap_or(config.bar.height.saturating_sub(2 * config.bar.padding)),
             x: 0,
+            family: None,
         });
     }
 
@@ -170,10 +182,10 @@ fn measure_module(
     }
 
     let content = match module.max_width {
-        Some(max_width) => text.fit(&content, max_width, style),
+        Some(max_width) => text.fit(&content, max_width, style, module.family.as_deref()),
         None => content,
     };
-    let width = text.measure(&content, style);
+    let width = text.measure(&content, style, module.family.as_deref());
 
     if width == 0 {
         return None;
@@ -188,6 +200,7 @@ fn measure_module(
         width,
         height: style.line_height.ceil() as u32,
         x: 0,
+        family: module.family.clone(),
     })
 }
 
@@ -196,26 +209,31 @@ fn module_content(module: &ModuleConfig, data: &BarData<'_>) -> Option<String> {
     let format = module.text_format();
 
     match module.kind {
-        ModuleKind::Workspace => Some(
-            fill(
-                format,
-                &[
-                    ("name", data.workspace),
-                    ("title", data.window_title),
-                    ("class", data.window_class),
-                ],
+        ModuleKind::Workspace => {
+            let title = transform(module, data.window_title);
+            let class = transform(module, data.window_class);
+            Some(
+                fill(
+                    format,
+                    &[
+                        ("name", data.workspace),
+                        ("title", &title),
+                        ("class", &class),
+                    ],
+                )
+                .trim_end()
+                .to_string(),
             )
-            .trim_end()
-            .to_string(),
-        ),
-        ModuleKind::Window => Some(
-            fill(
-                format,
-                &[("title", data.window_title), ("class", data.window_class)],
+        }
+        ModuleKind::Window => {
+            let title = transform(module, data.window_title);
+            let class = transform(module, data.window_class);
+            Some(
+                fill(format, &[("title", &title), ("class", &class)])
+                    .trim_end()
+                    .to_string(),
             )
-            .trim_end()
-            .to_string(),
-        ),
+        }
         ModuleKind::Clock => Some(crate::metrics::format_clock(format)),
         ModuleKind::Cpu => metric(format, data.metrics.cpu, module.hide_if_missing),
         ModuleKind::Ram => metric(format, data.metrics.ram, module.hide_if_missing),
@@ -233,9 +251,27 @@ fn module_content(module: &ModuleConfig, data: &BarData<'_>) -> Option<String> {
         ModuleKind::Notifications => {
             Some(fill(format, &[("count", &data.notifications.to_string())]))
         }
-        ModuleKind::Text => Some(module.text.clone().unwrap_or_else(|| format.to_string())),
+        ModuleKind::Text => Some(transform_with(
+            module,
+            module.text.as_deref().unwrap_or(format),
+            false,
+        )),
         ModuleKind::Separator => None,
     }
+}
+
+/// Applies the module's case and length overrides to literal text.
+fn transform(module: &ModuleConfig, text: &str) -> String {
+    transform_with(module, text, true)
+}
+
+fn transform_with(module: &ModuleConfig, text: &str, uppercase: bool) -> String {
+    let text = if module.uppercase.unwrap_or(uppercase) {
+        text.to_uppercase()
+    } else {
+        text.to_string()
+    };
+    text.chars().take(module.max_chars.unwrap_or(64)).collect()
 }
 
 /// Formats one metric module.
@@ -249,10 +285,25 @@ fn metric(format: &str, value: Option<u32>, hide_if_missing: bool) -> Option<Str
 
 /// Replaces every `{key}` placeholder in `template`.
 fn fill(template: &str, values: &[(&str, &str)]) -> String {
-    let mut result = template.to_string();
-    for (key, value) in values {
-        result = result.replace(&format!("{{{key}}}"), value);
+    let mut result = String::with_capacity(template.len());
+    let mut rest = template;
+
+    while let Some(open) = rest.find('{') {
+        result.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        if let Some(close) = after.find('}') {
+            let key = &after[..close];
+            if let Some((_, value)) = values.iter().find(|(name, _)| *name == key) {
+                result.push_str(value);
+                rest = &after[close + 1..];
+                continue;
+            }
+        }
+        result.push('{');
+        rest = after;
     }
+
+    result.push_str(rest);
     result
 }
 
@@ -371,6 +422,7 @@ pub(crate) fn draw_panel(
             &panel.title,
             style,
             panel.title_color,
+            None,
         );
         y = y.saturating_add(line_height + panel.title_gap);
     }
@@ -381,7 +433,7 @@ pub(crate) fn draw_panel(
 
     let max_text_width = width.saturating_sub(2 * panel.padding_x);
     if devices.is_empty() {
-        let label = text.fit(&panel.empty, max_text_width, style);
+        let label = text.fit(&panel.empty, max_text_width, style, None);
         text.draw(
             pixels,
             width,
@@ -391,6 +443,7 @@ pub(crate) fn draw_panel(
             &label,
             style,
             panel.muted_color,
+            None,
         );
         return;
     }
@@ -402,7 +455,7 @@ pub(crate) fn draw_panel(
         }
 
         let raw = fill(&panel.format, &[("name", device)]);
-        let label = text.fit(&raw, max_text_width, style);
+        let label = text.fit(&raw, max_text_width, style, None);
         text.draw(
             pixels,
             width,
@@ -412,6 +465,7 @@ pub(crate) fn draw_panel(
             &label,
             style,
             panel.item_color,
+            None,
         );
     }
 }
@@ -547,6 +601,7 @@ mod tests {
             width,
             height: 12,
             x: 0,
+            family: None,
         }
     }
 
@@ -609,5 +664,25 @@ mod tests {
         blend_pixel(&mut pixels, 2, 1, -1, 0, Color::new(255, 0, 0, 255));
         blend_pixel(&mut pixels, 2, 1, 2, 0, Color::new(255, 0, 0, 255));
         assert_eq!(pixels[4..8], [10, 20, 30, 255]);
+    }
+}
+
+#[cfg(test)]
+mod transform_tests {
+    use super::*;
+
+    fn module() -> ModuleConfig {
+        toml::from_str("zone=\"left\"\ntype=\"text\"").unwrap()
+    }
+
+    #[test]
+    fn transform_honours_case_and_length() {
+        let mut m = module();
+        assert_eq!(transform_with(&m, "Hi", false), "Hi");
+        assert_eq!(transform(&m, "Hi"), "HI");
+        m.uppercase = Some(false);
+        assert_eq!(transform(&m, "Hi"), "Hi");
+        m.max_chars = Some(2);
+        assert_eq!(transform(&m, "abcdef"), "ab");
     }
 }
