@@ -10,7 +10,7 @@ use std::{
 use wayland_client::Connection;
 
 use crate::{
-    config,
+    actions, config,
     metrics::{MetricNeeds, WorkspaceInfo, clock_signature, sample_metrics, tick_interval},
     panel::{panel_anchor, resize_panel, set_panel_open, update_panel_margin},
     render::maybe_render,
@@ -61,6 +61,12 @@ fn apply_config(state: &mut State, next: config::Config) {
     state.clock = clock_signature(&state.config.modules);
     state.tick_interval = tick_interval(&state.config.modules);
     state.metrics_tick = 0;
+    state
+        .custom_outputs
+        .resize(state.config.modules.len(), String::new());
+    state
+        .custom_next
+        .resize(state.config.modules.len(), Instant::now());
 
     if layer_changed {
         // The protocol layer is selected when the surface is created.
@@ -99,11 +105,71 @@ fn apply_config(state: &mut State, next: config::Config) {
     println!("Hyprrust: config reloaded.");
 }
 
+/// Appends the current metrics to the graph histories.
+fn push_history(state: &mut State) {
+    const LIMIT: usize = 60;
+    let values = [
+        state.metrics.cpu,
+        state.metrics.ram,
+        state.metrics.temp,
+        state.metrics.storage,
+        state.metrics.battery,
+    ];
+
+    for (history, value) in state.histories.iter_mut().zip(values) {
+        let Some(value) = value else { continue };
+        if history.len() >= LIMIT {
+            history.remove(0);
+        }
+        history.push(value.min(100) as u8);
+    }
+}
+
+/// Runs due `custom` modules and `exec:` sources, caching their first line.
+fn update_custom(state: &mut State, now: Instant) {
+    let mut changed = false;
+
+    for index in 0..state.config.modules.len() {
+        let module = &state.config.modules[index];
+        let command = module.command.as_deref().or_else(|| {
+            module
+                .source
+                .as_deref()
+                .and_then(|source| source.strip_prefix("exec:"))
+        });
+        let Some(command) = command else { continue };
+
+        let next = state.custom_next.get(index).copied().unwrap_or(now);
+        if now < next {
+            continue;
+        }
+
+        let interval = Duration::from_secs(module.interval.unwrap_or(30));
+        if let Some(slot) = state.custom_next.get_mut(index) {
+            *slot = now + interval;
+        }
+
+        let output = actions::capture(command).unwrap_or_default();
+        if let Some(slot) = state.custom_outputs.get_mut(index)
+            && *slot != output
+        {
+            *slot = output;
+            changed = true;
+        }
+    }
+
+    if changed {
+        state.dirty = true;
+    }
+}
+
 /// Copies a changed Hyprland label into the bar state.
 fn apply_workspace(state: &mut State, workspace: WorkspaceInfo) {
     if workspace.name == state.workspace_name
         && workspace.title == state.window_title
         && workspace.class == state.window_class
+        && workspace.occupied == state.workspace_occupied
+        && workspace.urgent == state.workspace_urgent
     {
         return;
     }
@@ -111,6 +177,8 @@ fn apply_workspace(state: &mut State, workspace: WorkspaceInfo) {
     state.workspace_name = workspace.name;
     state.window_title = workspace.title;
     state.window_class = workspace.class;
+    state.workspace_occupied = workspace.occupied;
+    state.workspace_urgent = workspace.urgent;
     state.dirty = true;
 }
 
@@ -181,6 +249,8 @@ pub fn run(
                 state.metrics = updated_metrics;
                 state.dirty = true;
             }
+            push_history(state);
+            update_custom(state, now);
 
             while next_tick <= now {
                 next_tick += state.tick_interval;
@@ -204,7 +274,11 @@ pub fn run(
             && state.panel_progress != if state.panel_open { 1.0 } else { 0.0 }
         {
             let target = if state.panel_open { 1.0 } else { 0.0 };
-            let step = 0.08;
+            let step = if state.config.panel.animation_ms == 0 {
+                1.0
+            } else {
+                (40.0 / state.config.panel.animation_ms as f32).max(0.01)
+            };
             state.panel_progress = if state.panel_progress < target {
                 (state.panel_progress + step).min(target)
             } else {

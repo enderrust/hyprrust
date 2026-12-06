@@ -1,7 +1,7 @@
 //! Direct ARGB8888 drawing for the configurable bar and panel.
 
 use crate::{
-    config::{Color, Config, ModuleConfig, ModuleKind, TextStyle, Zone},
+    config::{Color, Config, ModuleConfig, ModuleKind, RenderKind, TextStyle, Zone},
     metrics::SystemMetrics,
     text::TextRenderer,
 };
@@ -14,6 +14,11 @@ pub(crate) struct BarData<'a> {
     pub(crate) metrics: SystemMetrics,
     pub(crate) bluetooth_on: Option<bool>,
     pub(crate) notifications: u32,
+    pub(crate) occupied: &'a [String],
+    pub(crate) urgent: &'a [String],
+    pub(crate) custom: &'a [String],
+    pub(crate) histories: &'a [Vec<u8>],
+    pub(crate) hovered_module: Option<usize>,
 }
 
 /// Positions recorded while drawing, used for pointer hit testing.
@@ -21,6 +26,8 @@ pub(crate) struct BarData<'a> {
 pub(crate) struct BarLayout {
     /// Left and right edge of every rendered Bluetooth module.
     pub(crate) bluetooth_boxes: Vec<(u32, u32)>,
+    /// One box per rendered run: module, left, top, right, bottom.
+    pub(crate) module_boxes: Vec<(usize, u32, u32, u32, u32)>,
 }
 
 impl BarLayout {
@@ -42,19 +49,50 @@ impl BarLayout {
     pub(crate) fn has_bluetooth(&self) -> bool {
         self.bluetooth_trigger().is_some()
     }
+
+    /// Returns the module index under bar-local `(x, y)`.
+    pub(crate) fn module_at(&self, x: f64, y: f64) -> Option<usize> {
+        self.module_boxes
+            .iter()
+            .rev()
+            .find(|(_, left, top, right, bottom)| {
+                x >= *left as f64 && x <= *right as f64 && y >= *top as f64 && y <= *bottom as f64
+            })
+            .map(|(index, ..)| *index)
+    }
 }
 
 /// One measured module before placement.
+#[derive(Clone)]
 struct Run {
     text: String,
     color: Color,
     style: TextStyle,
     kind: ModuleKind,
     gap: u32,
+    /// Full pill width, including padding and expansion.
     width: u32,
+    /// Full pill height.
     height: u32,
     x: u32,
     family: Option<String>,
+    module: usize,
+    background: Color,
+    hover_background: Option<Color>,
+    hover_color: Option<Color>,
+    border_width: u32,
+    border_color: Color,
+    radius: u32,
+    padding_x: u32,
+    padding_y: u32,
+    icon: Option<String>,
+    icon_color: Color,
+    icon_width: u32,
+    hovered: bool,
+    render: RenderKind,
+    fraction: Option<f32>,
+    history: Vec<u8>,
+    group: Option<String>,
 }
 
 /// Paints the bar and returns the positions of interactive modules.
@@ -107,16 +145,17 @@ pub(crate) fn draw_bar(
     let mut center = Vec::new();
     let mut right = Vec::new();
 
-    for module in &config.modules {
-        let Some(run) = measure_module(text, config, module, data) else {
+    for (index, module) in config.modules.iter().enumerate() {
+        let Some(mut runs) = measure_module(text, config, module, data, index) else {
             continue;
         };
 
-        match module.zone {
-            Zone::Left => left.push(run),
-            Zone::Center => center.push(run),
-            Zone::Right => right.push(run),
-        }
+        let zone = match module.zone {
+            Zone::Left => &mut left,
+            Zone::Center => &mut center,
+            Zone::Right => &mut right,
+        };
+        zone.append(&mut runs);
     }
 
     place_zone(&mut left, Zone::Left, width, config.bar.padding);
@@ -124,28 +163,148 @@ pub(crate) fn draw_bar(
     place_zone(&mut right, Zone::Right, width, config.bar.padding);
 
     let mut layout = BarLayout::default();
+    draw_runs(&left, pixels, width, height, text, &mut layout);
+    draw_runs(&center, pixels, width, height, text, &mut layout);
+    draw_runs(&right, pixels, width, height, text, &mut layout);
 
-    for run in left.iter().chain(center.iter()).chain(right.iter()) {
-        if run.kind.is_separator() {
-            let y = height.saturating_sub(run.height) / 2;
-            fill_rect(
-                pixels, width, height, run.x, y, run.width, run.height, run.color,
+    layout
+}
+
+/// Draws one zone: shared group pills first, then each run's pill and text.
+fn draw_runs(
+    runs: &[Run],
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    text: &mut TextRenderer,
+    layout: &mut BarLayout,
+) {
+    // A group pill spans consecutive runs that name the same group.
+    let mut index = 0;
+    while index < runs.len() {
+        let Some(group) = runs[index].group.as_deref() else {
+            index += 1;
+            continue;
+        };
+        let start = index;
+        index += 1;
+        while index < runs.len() && runs[index].group.as_deref() == Some(group) {
+            index += 1;
+        }
+        let members = &runs[start..index];
+        if members.len() < 2 {
+            // A group of one keeps its own pill instead of losing it.
+            let run = &members[0];
+            let background = if run.hovered {
+                run.hover_background.unwrap_or(run.background)
+            } else {
+                run.background
+            };
+            draw_pill(
+                pixels,
+                width,
+                height,
+                run.x,
+                run,
+                run.width,
+                background,
+                run.border_color,
+                run.border_width,
+                run.radius,
             );
             continue;
         }
-
-        let y = height.saturating_sub(run.style.line_height.ceil() as u32) / 2;
-        text.draw(
+        let first = &members[0];
+        let left = members.iter().map(|run| run.x).min().unwrap_or(first.x);
+        let right = members
+            .iter()
+            .map(|run| run.x.saturating_add(run.width))
+            .max()
+            .unwrap_or(left.saturating_add(first.width));
+        draw_pill(
             pixels,
             width,
             height,
-            run.x,
-            y,
-            &run.text,
-            run.style,
-            run.color,
-            run.family.as_deref(),
+            left,
+            first,
+            right.saturating_sub(left),
+            first.background,
+            first.border_color,
+            first.border_width,
+            first.radius,
         );
+    }
+
+    for run in runs {
+        let pill_y = height.saturating_sub(run.height) / 2;
+
+        if run.kind == ModuleKind::Separator {
+            fill_rect(
+                pixels, width, height, run.x, pill_y, run.width, run.height, run.color,
+            );
+            layout.module_boxes.push((
+                run.module,
+                run.x,
+                pill_y,
+                run.x + run.width,
+                pill_y + run.height,
+            ));
+            continue;
+        }
+
+        if run.group.is_none() {
+            let background = if run.hovered {
+                run.hover_background.unwrap_or(run.background)
+            } else {
+                run.background
+            };
+            draw_pill(
+                pixels,
+                width,
+                height,
+                run.x,
+                run,
+                run.width,
+                background,
+                run.border_color,
+                run.border_width,
+                run.radius,
+            );
+        }
+
+        let line_height = run.style.line_height.ceil() as u32;
+        let text_y = height.saturating_sub(line_height) / 2;
+        let color = if run.hovered {
+            run.hover_color.unwrap_or(run.color)
+        } else {
+            run.color
+        };
+        let mut text_x = run.x.saturating_add(run.padding_x);
+
+        if let Some(icon) = run.icon.as_deref().filter(|icon| !icon.is_empty()) {
+            text.draw(
+                pixels,
+                width,
+                height,
+                text_x,
+                text_y,
+                icon,
+                run.style,
+                run.icon_color,
+                run.family.as_deref(),
+            );
+            text_x = text_x.saturating_add(run.icon_width);
+        }
+
+        draw_value(run, pixels, width, height, text, text_x, text_y, color);
+
+        layout.module_boxes.push((
+            run.module,
+            run.x,
+            pill_y,
+            run.x.saturating_add(run.width),
+            pill_y.saturating_add(run.height),
+        ));
 
         if run.kind == ModuleKind::Bluetooth {
             layout
@@ -153,8 +312,164 @@ pub(crate) fn draw_bar(
                 .push((run.x, run.x.saturating_add(run.width)));
         }
     }
+}
 
-    layout
+/// Paints one optional pill background and border.
+#[allow(clippy::too_many_arguments)]
+fn draw_pill(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    x: u32,
+    run: &Run,
+    pill_width: u32,
+    background: Color,
+    border_color: Color,
+    border_width: u32,
+    radius: u32,
+) {
+    let pill_height = run
+        .height
+        .max(run.style.line_height.ceil() as u32 + 2 * run.padding_y);
+    let y = height.saturating_sub(pill_height) / 2;
+
+    if border_width > 0 && border_color.a > 0 {
+        fill_round_rect(
+            pixels,
+            width,
+            height,
+            x,
+            y,
+            pill_width,
+            pill_height,
+            radius,
+            border_color,
+        );
+        let inset = border_width;
+        if background.a > 0 {
+            fill_round_rect(
+                pixels,
+                width,
+                height,
+                x.saturating_add(inset),
+                y.saturating_add(inset),
+                pill_width.saturating_sub(2 * inset),
+                pill_height.saturating_sub(2 * inset),
+                radius.saturating_sub(inset),
+                background,
+            );
+        }
+    } else if background.a > 0 {
+        fill_round_rect(
+            pixels,
+            width,
+            height,
+            x,
+            y,
+            pill_width,
+            pill_height,
+            radius,
+            background,
+        );
+    }
+}
+
+/// Draws the text, bar, or sparkline for one run.
+#[allow(clippy::too_many_arguments)]
+fn draw_value(
+    run: &Run,
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    text: &mut TextRenderer,
+    x: u32,
+    text_y: u32,
+    color: Color,
+) {
+    let line_height = run.style.line_height.ceil() as u32;
+    let content_width = run
+        .width
+        .saturating_sub(2 * run.padding_x)
+        .saturating_sub(run.icon_width)
+        .max(text.measure(&run.text, run.style, run.family.as_deref()));
+
+    match run.render {
+        RenderKind::Bar => {
+            let bar_height = run
+                .height
+                .saturating_sub(2 * run.padding_y)
+                .max(4)
+                .min(line_height);
+            let y = height.saturating_sub(bar_height) / 2;
+            fill_round_rect(
+                pixels,
+                width,
+                height,
+                x,
+                y,
+                content_width,
+                bar_height,
+                bar_height / 2,
+                Color::new(color.r, color.g, color.b, 48),
+            );
+            let filled =
+                (content_width as f32 * run.fraction.unwrap_or(0.0).clamp(0.0, 1.0)) as u32;
+            if filled > 0 {
+                fill_round_rect(
+                    pixels,
+                    width,
+                    height,
+                    x,
+                    y,
+                    filled.max(bar_height),
+                    bar_height,
+                    bar_height / 2,
+                    color,
+                );
+            }
+        }
+        RenderKind::Graph => {
+            let bar_height = run
+                .height
+                .saturating_sub(2 * run.padding_y)
+                .max(4)
+                .min(line_height);
+            let baseline = height.saturating_sub(bar_height) / 2 + bar_height;
+            let step = if run.history.len() > 1 {
+                content_width as f32 / (run.history.len() - 1) as f32
+            } else {
+                content_width as f32
+            };
+            for (index, value) in run.history.iter().enumerate() {
+                let px = x as f32 + index as f32 * step;
+                let levels = (*value as f32 / 100.0).clamp(0.0, 1.0) * bar_height as f32;
+                let top = baseline.saturating_sub(levels as u32);
+                fill_rect(
+                    pixels,
+                    width,
+                    height,
+                    px as u32,
+                    top,
+                    step.ceil() as u32,
+                    baseline.saturating_sub(top),
+                    color,
+                );
+            }
+        }
+        RenderKind::Label => {
+            text.draw(
+                pixels,
+                width,
+                height,
+                x,
+                text_y,
+                &run.text,
+                run.style,
+                color,
+                run.family.as_deref(),
+            );
+        }
+    }
 }
 
 /// Measures one module and applies its template and truncation rules.
@@ -163,12 +478,13 @@ fn measure_module(
     config: &Config,
     module: &ModuleConfig,
     data: &BarData<'_>,
-) -> Option<Run> {
+    index: usize,
+) -> Option<Vec<Run>> {
     let style = config.font.style(Some(module));
     let gap = module.gap.unwrap_or(config.bar.gap);
 
     if module.kind.is_separator() {
-        return Some(Run {
+        return Some(vec![Run {
             text: String::new(),
             color: module.text_color(),
             style,
@@ -180,10 +496,31 @@ fn measure_module(
                 .unwrap_or(config.bar.height.saturating_sub(2 * config.bar.padding)),
             x: 0,
             family: None,
-        });
+            module: index,
+            background: Color::new(0, 0, 0, 0),
+            hover_background: None,
+            hover_color: None,
+            border_width: 0,
+            border_color: Color::new(0, 0, 0, 0),
+            radius: 0,
+            padding_x: 0,
+            padding_y: 0,
+            icon: None,
+            icon_color: module.text_color(),
+            icon_width: 0,
+            hovered: false,
+            render: RenderKind::Label,
+            fraction: None,
+            history: Vec::new(),
+            group: None,
+        }]);
     }
 
-    let content = module_content(module, data)?;
+    if module.workspace_pills() {
+        return workspace_runs(text, module, data, index, style, gap);
+    }
+
+    let content = module_content(module, data, index)?;
     if content.is_empty() {
         return None;
     }
@@ -192,27 +529,343 @@ fn measure_module(
         Some(max_width) => text.fit(&content, max_width, style, module.family.as_deref()),
         None => content,
     };
-    let width = text.measure(&content, style, module.family.as_deref());
 
-    if width == 0 {
+    let run = build_run(
+        text,
+        module,
+        data,
+        index,
+        style,
+        gap,
+        content,
+        module.text_color(),
+        module.background.unwrap_or(Color::new(0, 0, 0, 0)),
+        0,
+    );
+
+    if run.width <= 2 * run.padding_x {
         return None;
     }
 
-    Some(Run {
+    Some(vec![run])
+}
+
+/// Builds one run from already-formatted text.
+#[allow(clippy::too_many_arguments)]
+fn build_run(
+    text: &mut TextRenderer,
+    module: &ModuleConfig,
+    data: &BarData<'_>,
+    index: usize,
+    style: TextStyle,
+    gap: u32,
+    content: String,
+    color: Color,
+    background: Color,
+    extra_width: u32,
+) -> Run {
+    let padding_x = module.padding_x.unwrap_or(0);
+    let padding_y = module.padding_y.unwrap_or(0);
+    let icon = resolve_icon(module, data);
+    let icon_width = icon
+        .as_deref()
+        .filter(|icon| !icon.is_empty())
+        .map(|icon| text.measure(icon, style, module.family.as_deref()) + 4)
+        .unwrap_or(0);
+    let content_width = text.measure(&content, style, module.family.as_deref());
+    let render = module.render.unwrap_or(RenderKind::Label);
+    let graph_width = match render {
+        RenderKind::Label => 0,
+        RenderKind::Bar | RenderKind::Graph => module.width.unwrap_or(80),
+    };
+    let width = content_width
+        .max(graph_width)
+        .saturating_add(icon_width)
+        .saturating_add(2 * padding_x)
+        .saturating_add(extra_width);
+    let height = (style.line_height.ceil() as u32)
+        .saturating_add(2 * padding_y)
+        .max(module.bar_height.unwrap_or(0));
+
+    let value = metric_value(module, data);
+    let named = match module.kind {
+        ModuleKind::Bluetooth => data.bluetooth_on.map(|on| if on { "on" } else { "off" }),
+        _ => None,
+    };
+    let history = metric_index(module)
+        .and_then(|index| data.histories.get(index))
+        .cloned()
+        .unwrap_or_default();
+    let fraction = value.map(|value| (value as f32 / 100.0).clamp(0.0, 1.0));
+
+    let mut run = Run {
         text: content,
-        color: module.text_color(),
+        color,
         style,
         kind: module.kind,
         gap,
         width,
-        height: style.line_height.ceil() as u32,
+        height,
         x: 0,
         family: module.family.clone(),
-    })
+        module: index,
+        background,
+        hover_background: module.hover_background,
+        hover_color: module.hover_color,
+        border_width: module.border_width.unwrap_or(0),
+        border_color: module.border_color.unwrap_or(Color::new(0, 0, 0, 0)),
+        radius: module.radius.unwrap_or(0),
+        padding_x,
+        padding_y,
+        icon,
+        icon_color: module.icon_color.unwrap_or(color),
+        icon_width,
+        hovered: data.hovered_module == Some(index),
+        render,
+        fraction,
+        history,
+        group: module.group.clone(),
+    };
+    apply_state_rules(module, &mut run, value, named);
+    run
+}
+
+/// Renders one pill per workspace with state-aware colors.
+#[allow(clippy::too_many_arguments)]
+fn workspace_runs(
+    text: &mut TextRenderer,
+    module: &ModuleConfig,
+    data: &BarData<'_>,
+    index: usize,
+    style: TextStyle,
+    gap: u32,
+) -> Option<Vec<Run>> {
+    let mut names = data.occupied.to_vec();
+    let count = module.workspace_count.unwrap_or(10);
+
+    if module.persistent {
+        for number in 1..=count {
+            let name = number.to_string();
+            if !names.iter().any(|entry| entry == &name) {
+                names.push(name);
+            }
+        }
+    }
+    if !data.workspace.is_empty()
+        && data.workspace != "?"
+        && !names.iter().any(|entry| entry == data.workspace)
+    {
+        names.push(data.workspace.to_string());
+    }
+
+    if names.is_empty() {
+        return None;
+    }
+
+    names.sort_by(
+        |a, b| match (a.parse::<u32>().ok(), b.parse::<u32>().ok()) {
+            (Some(left), Some(right)) => left.cmp(&right),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.cmp(b),
+        },
+    );
+    names.dedup();
+
+    let format = module.text_format();
+    let mut runs = Vec::with_capacity(names.len());
+
+    for name in names {
+        let active = name == data.workspace;
+        let urgent = data.urgent.iter().any(|entry| entry == &name);
+        let occupied = data.occupied.iter().any(|entry| entry == &name);
+        let label = module
+            .labels
+            .as_ref()
+            .and_then(|labels| labels.get(&name))
+            .cloned()
+            .unwrap_or_else(|| name.clone());
+        let content = fill(&format, &[("name", &label), ("title", "")])
+            .trim_end()
+            .to_string();
+
+        let color = if urgent {
+            module.urgent_color
+        } else if active {
+            module.active_color
+        } else if occupied {
+            module.occupied_color
+        } else {
+            module.empty_color
+        }
+        .unwrap_or_else(|| module.text_color());
+        let background = if urgent {
+            module.urgent_background
+        } else if active {
+            module.active_background
+        } else if occupied {
+            module.occupied_background
+        } else {
+            module.empty_background
+        }
+        .unwrap_or_else(|| module.background.unwrap_or(Color::new(0, 0, 0, 0)));
+        let extra = if active {
+            module.active_width.unwrap_or(0)
+        } else {
+            0
+        };
+        runs.push(build_run(
+            text, module, data, index, style, gap, content, color, background, extra,
+        ));
+    }
+
+    Some(runs)
+}
+
+/// Resolves an icon prefix, including fixed level ramps and `{value}`.
+fn resolve_icon(module: &ModuleConfig, data: &BarData<'_>) -> Option<String> {
+    if let Some(levels) = module
+        .icon_levels
+        .as_ref()
+        .filter(|levels| !levels.is_empty())
+    {
+        let level = metric_value(module, data)
+            .map(|value| (value / 10) as usize)
+            .unwrap_or(0)
+            .min(levels.len() - 1);
+        return Some(levels[level].clone());
+    }
+
+    let icon = module.icon.as_deref()?;
+    let value = metric_value(module, data)
+        .map(|value| value.to_string())
+        .unwrap_or_default();
+    Some(fill(icon, &[("value", &value)]))
+}
+
+/// Numeric value of a module, from its built-in kind or `source`.
+fn metric_value(module: &ModuleConfig, data: &BarData<'_>) -> Option<u32> {
+    if let Some(source) = module.source.as_deref() {
+        return match source {
+            "sys.cpu" => data.metrics.cpu,
+            "sys.ram" => data.metrics.ram,
+            "sys.temp" => data.metrics.temp,
+            "sys.storage" => data.metrics.storage,
+            "sys.battery" => data.metrics.battery,
+            _ => None,
+        };
+    }
+
+    match module.kind {
+        ModuleKind::Cpu => data.metrics.cpu,
+        ModuleKind::Ram => data.metrics.ram,
+        ModuleKind::Temp => data.metrics.temp,
+        ModuleKind::Storage => data.metrics.storage,
+        ModuleKind::Battery => data.metrics.battery,
+        _ => None,
+    }
+}
+
+/// Index into `BarData::histories` for graph modules.
+fn metric_index(module: &ModuleConfig) -> Option<usize> {
+    let source = module.source.as_deref();
+    if matches!(source, Some("sys.cpu")) || module.kind == ModuleKind::Cpu {
+        Some(0)
+    } else if matches!(source, Some("sys.ram")) || module.kind == ModuleKind::Ram {
+        Some(1)
+    } else if matches!(source, Some("sys.temp")) || module.kind == ModuleKind::Temp {
+        Some(2)
+    } else if matches!(source, Some("sys.storage")) || module.kind == ModuleKind::Storage {
+        Some(3)
+    } else if matches!(source, Some("sys.battery")) || module.kind == ModuleKind::Battery {
+        Some(4)
+    } else {
+        None
+    }
+}
+
+/// Applies `[[module.state]]` rules in order; the last match wins.
+fn apply_state_rules(
+    module: &ModuleConfig,
+    run: &mut Run,
+    value: Option<u32>,
+    named: Option<&str>,
+) {
+    for rule in &module.states {
+        if !predicate_matches(&rule.when, value, named) {
+            continue;
+        }
+        if let Some(color) = rule.color {
+            run.color = color;
+        }
+        if let Some(background) = rule.background {
+            run.background = background;
+        }
+        if let Some(border) = rule.border_color {
+            run.border_color = border;
+        }
+    }
+}
+
+/// Evaluates the small predicate language used by state rules.
+fn predicate_matches(when: &str, value: Option<u32>, named: Option<&str>) -> bool {
+    let when = when.trim();
+
+    if let Some((left, right)) = when.split_once("==") {
+        let left = left.trim();
+        let right = right.trim().trim_matches('"');
+        if left == "state" {
+            return named == Some(right);
+        }
+        if let Some(value) = value {
+            return value.to_string() == right;
+        }
+        return false;
+    }
+
+    if let Some((left, right)) = when.split_once("!=") {
+        let left = left.trim();
+        let right = right.trim().trim_matches('"');
+        if left == "state" {
+            return named != Some(right);
+        }
+        if let Some(value) = value {
+            return value.to_string() != right;
+        }
+        return false;
+    }
+
+    for operator in [">=", "<=", ">", "<"] {
+        let Some((left, right)) = when.split_once(operator) else {
+            continue;
+        };
+        if left.trim() != "value" {
+            return false;
+        }
+        let Ok(threshold) = right.trim().parse::<u32>() else {
+            return false;
+        };
+        let Some(value) = value else {
+            return false;
+        };
+        return match operator {
+            ">=" => value >= threshold,
+            "<=" => value <= threshold,
+            ">" => value > threshold,
+            "<" => value < threshold,
+            _ => false,
+        };
+    }
+
+    false
 }
 
 /// Renders a module's text, or `None` when it should be hidden.
-fn module_content(module: &ModuleConfig, data: &BarData<'_>) -> Option<String> {
+fn module_content(module: &ModuleConfig, data: &BarData<'_>, index: usize) -> Option<String> {
+    if let Some(source) = module.source.as_deref() {
+        return source_content(module, source, data, index);
+    }
+
     let format = module.text_format();
 
     match module.kind {
@@ -264,7 +917,49 @@ fn module_content(module: &ModuleConfig, data: &BarData<'_>) -> Option<String> {
             false,
         )),
         ModuleKind::Separator => None,
+        ModuleKind::Custom => {
+            let output = data.custom.get(index).cloned().unwrap_or_default();
+            if output.is_empty() && module.hide_if_missing {
+                return None;
+            }
+            Some(fill(format, &[("output", &output)]).trim_end().to_string())
+        }
     }
+}
+
+/// Resolves a generic `source = "..."` module.
+fn source_content(
+    module: &ModuleConfig,
+    source: &str,
+    data: &BarData<'_>,
+    index: usize,
+) -> Option<String> {
+    let format = module.text_format();
+    let value = match source {
+        "sys.cpu" => data.metrics.cpu,
+        "sys.ram" => data.metrics.ram,
+        "sys.temp" => data.metrics.temp,
+        "sys.storage" => data.metrics.storage,
+        "sys.battery" => data.metrics.battery,
+        "wm.workspace" => return Some(fill(format, &[("name", data.workspace)])),
+        "wm.title" => return Some(fill(format, &[("title", data.window_title)])),
+        "wm.class" => return Some(fill(format, &[("class", data.window_class)])),
+        _ => {
+            if let Some(text) = source.strip_prefix("static:") {
+                return Some(text.to_string());
+            }
+            if source.starts_with("exec:") {
+                let output = data.custom.get(index).cloned().unwrap_or_default();
+                if output.is_empty() && module.hide_if_missing {
+                    return None;
+                }
+                return Some(fill(format, &[("output", &output)]).trim_end().to_string());
+            }
+            return None;
+        }
+    };
+
+    metric(format, value, module.hide_if_missing)
 }
 
 /// Applies the module's case and length overrides to literal text.
@@ -403,31 +1098,80 @@ pub(crate) fn draw_panel(
     let panel = &config.panel;
     let style = config.font.style(None);
     let line_height = style.line_height.ceil() as u32;
-    let visible_height = (height as f32 * progress) as u32;
+    let margin = panel.shadow_size;
+    let content_width = width.saturating_sub(2 * margin);
+    let content_height = height.saturating_sub(2 * margin);
+    let visible_height = (content_height as f32 * progress) as u32;
 
-    fill_rect(
-        pixels,
-        width,
-        height,
-        0,
-        0,
-        width,
-        visible_height,
-        panel.background,
-    );
+    if margin > 0 && panel.shadow_color.a > 0 && visible_height > 0 {
+        let shadow_y = margin
+            .saturating_add_signed(panel.shadow_offset_y)
+            .min(height.saturating_sub(visible_height.min(height)));
+        fill_round_rect(
+            pixels,
+            width,
+            height,
+            margin,
+            shadow_y,
+            content_width,
+            visible_height,
+            panel.radius,
+            panel.shadow_color,
+        );
+    }
+
+    if panel.border_width > 0 && panel.border_color.a > 0 {
+        fill_round_rect(
+            pixels,
+            width,
+            height,
+            margin,
+            margin,
+            content_width,
+            visible_height,
+            panel.radius,
+            panel.border_color,
+        );
+        let inset = panel.border_width;
+        if panel.background.a > 0 {
+            fill_round_rect(
+                pixels,
+                width,
+                height,
+                margin.saturating_add(inset),
+                margin.saturating_add(inset),
+                content_width.saturating_sub(2 * inset),
+                visible_height.saturating_sub(2 * inset),
+                panel.radius.saturating_sub(inset),
+                panel.background,
+            );
+        }
+    } else if panel.background.a > 0 {
+        fill_round_rect(
+            pixels,
+            width,
+            height,
+            margin,
+            margin,
+            content_width,
+            visible_height,
+            panel.radius,
+            panel.background,
+        );
+    }
 
     if progress <= 0.3 {
         return;
     }
 
-    let mut y = panel.padding_y;
+    let mut y = margin.saturating_add(panel.padding_y);
 
     if !panel.title.is_empty() {
         text.draw(
             pixels,
             width,
             height,
-            panel.padding_x,
+            margin.saturating_add(panel.padding_x),
             y,
             &panel.title,
             style,
@@ -441,14 +1185,14 @@ pub(crate) fn draw_panel(
         return;
     }
 
-    let max_text_width = width.saturating_sub(2 * panel.padding_x);
+    let max_text_width = content_width.saturating_sub(2 * panel.padding_x);
     if devices.is_empty() {
         let label = text.fit(&panel.empty, max_text_width, style, None);
         text.draw(
             pixels,
             width,
             height,
-            panel.padding_x,
+            margin.saturating_add(panel.padding_x),
             y,
             &label,
             style,
@@ -458,9 +1202,10 @@ pub(crate) fn draw_panel(
         return;
     }
 
+    let clip_bottom = margin.saturating_add(visible_height);
     for (index, device) in devices.iter().take(panel.max_rows).enumerate() {
         let row_y = y + index as u32 * (line_height + panel.row_gap);
-        if row_y + line_height > visible_height {
+        if row_y + line_height > clip_bottom {
             break;
         }
 
@@ -470,7 +1215,7 @@ pub(crate) fn draw_panel(
             pixels,
             width,
             height,
-            panel.padding_x,
+            margin.saturating_add(panel.padding_x),
             row_y,
             &label,
             style,
@@ -636,6 +1381,23 @@ mod tests {
             height: 12,
             x: 0,
             family: None,
+            module: 0,
+            background: Color::new(0, 0, 0, 0),
+            hover_background: None,
+            hover_color: None,
+            border_width: 0,
+            border_color: Color::new(0, 0, 0, 0),
+            radius: 0,
+            padding_x: 0,
+            padding_y: 0,
+            icon: None,
+            icon_color: Color::new(0, 0, 0, 255),
+            icon_width: 0,
+            hovered: false,
+            render: RenderKind::Label,
+            fraction: None,
+            history: Vec::new(),
+            group: None,
         }
     }
 
@@ -657,6 +1419,17 @@ mod tests {
     }
 
     #[test]
+    fn state_predicates_compare_values_and_named_states() {
+        assert!(predicate_matches("value < 15", Some(10), None));
+        assert!(!predicate_matches("value < 15", Some(15), None));
+        assert!(predicate_matches("value >= 90", Some(90), None));
+        assert!(!predicate_matches("value > 90", None, None));
+        assert!(predicate_matches("state == \"on\"", None, Some("on")));
+        assert!(predicate_matches("state != \"off\"", None, Some("on")));
+        assert!(!predicate_matches("nonsense", Some(1), None));
+    }
+
+    #[test]
     fn fill_replaces_every_known_key() {
         assert_eq!(
             fill("WS {name} {title}", &[("name", "3"), ("title", "EDITOR")]),
@@ -668,6 +1441,7 @@ mod tests {
     fn bluetooth_hit_box_checks_y_and_edges() {
         let layout = BarLayout {
             bluetooth_boxes: vec![(560, 620)],
+            ..BarLayout::default()
         };
         assert!(layout.over_bluetooth(560.0, 4.0, 32));
         assert!(layout.over_bluetooth(620.0, 31.0, 32));

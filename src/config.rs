@@ -5,6 +5,7 @@
 //! the last working configuration.
 
 use std::{
+    collections::HashMap,
     fmt, fs,
     path::{Path, PathBuf},
     str::FromStr,
@@ -53,6 +54,26 @@ pub enum Zone {
     Right,
 }
 
+/// How a generic data module draws its value.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum RenderKind {
+    #[default]
+    Label,
+    Bar,
+    Graph,
+}
+
+/// A state override such as `when = "value < 15"`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct StateRule {
+    pub when: String,
+    pub color: Option<Color>,
+    pub background: Option<Color>,
+    pub border_color: Option<Color>,
+}
+
 /// Panel side relative to the bar.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -79,6 +100,8 @@ pub enum ModuleKind {
     #[default]
     Text,
     Separator,
+    /// Runs a shell command and displays its first output line.
+    Custom,
 }
 
 impl ModuleKind {
@@ -96,6 +119,7 @@ impl ModuleKind {
             Self::Notifications => "N {count}",
             Self::Text => "",
             Self::Separator => "",
+            Self::Custom => "{output}",
         }
     }
 
@@ -109,6 +133,7 @@ impl ModuleKind {
             Self::Bluetooth => Color::new(120, 200, 140, 255),
             Self::Notifications => Color::new(140, 180, 220, 255),
             Self::Separator => Color::new(65, 72, 82, 255),
+            Self::Custom => Color::new(190, 198, 208, 255),
         }
     }
 
@@ -317,6 +342,16 @@ pub struct PanelConfig {
     pub title_color: Color,
     pub item_color: Color,
     pub muted_color: Color,
+    /// Corner radius and border for the panel surface.
+    pub radius: u32,
+    pub border_width: u32,
+    pub border_color: Color,
+    /// Extra transparent margin around the panel used to paint a drop shadow.
+    pub shadow_size: u32,
+    pub shadow_color: Color,
+    pub shadow_offset_y: i32,
+    /// Open/close reveal duration in milliseconds.
+    pub animation_ms: u64,
 }
 
 impl Default for PanelConfig {
@@ -339,6 +374,13 @@ impl Default for PanelConfig {
             title_color: Color::new(200, 210, 220, 255),
             item_color: Color::new(180, 190, 200, 255),
             muted_color: Color::new(140, 150, 160, 255),
+            radius: 0,
+            border_width: 0,
+            border_color: Color::new(0, 0, 0, 0),
+            shadow_size: 0,
+            shadow_color: Color::new(0, 0, 0, 0),
+            shadow_offset_y: 0,
+            animation_ms: 320,
         }
     }
 }
@@ -348,7 +390,8 @@ impl Default for PanelConfig {
 #[serde(deny_unknown_fields)]
 pub struct ModuleConfig {
     pub zone: Zone,
-    #[serde(rename = "type")]
+    /// Optional when `source` supplies the data. Defaults to a text module.
+    #[serde(rename = "type", default)]
     pub kind: ModuleKind,
     pub format: Option<String>,
     /// Literal content for `text` modules.
@@ -368,10 +411,62 @@ pub struct ModuleConfig {
     pub hide_if_missing: bool,
     /// Spacing before this module. Falls back to `bar.gap`.
     pub gap: Option<u32>,
-    /// Separator width.
+    /// Separator width, or bar/graph width for data modules.
     pub width: Option<u32>,
     /// Separator height.
     pub height: Option<u32>,
+    /// Pill background behind this module.
+    pub background: Option<Color>,
+    pub hover_background: Option<Color>,
+    pub hover_color: Option<Color>,
+    /// Inner horizontal/vertical padding for the module pill.
+    pub padding_x: Option<u32>,
+    pub padding_y: Option<u32>,
+    pub radius: Option<u32>,
+    pub border_width: Option<u32>,
+    pub border_color: Option<Color>,
+    /// Icon drawn before the module text.
+    pub icon: Option<String>,
+    pub icon_color: Option<Color>,
+    /// Optional icon ramp indexed by `value / 10` (0..=10).
+    pub icon_levels: Option<Vec<String>>,
+    /// Workspace name to label mapping, e.g. `{ "1" = "一" }`.
+    pub labels: Option<HashMap<String, String>>,
+    /// Show `1..workspace_count` even while empty.
+    #[serde(default)]
+    pub persistent: bool,
+    pub workspace_count: Option<u32>,
+    pub active_color: Option<Color>,
+    pub occupied_color: Option<Color>,
+    pub empty_color: Option<Color>,
+    pub urgent_color: Option<Color>,
+    pub active_background: Option<Color>,
+    pub occupied_background: Option<Color>,
+    pub empty_background: Option<Color>,
+    pub urgent_background: Option<Color>,
+    /// Extra horizontal space added to the active workspace pill.
+    pub active_width: Option<u32>,
+    // Pointer actions. Commands run through `sh -c` on the main process.
+    pub on_click: Option<String>,
+    pub on_right_click: Option<String>,
+    pub on_middle_click: Option<String>,
+    pub on_scroll_up: Option<String>,
+    pub on_scroll_down: Option<String>,
+    pub on_hover: Option<String>,
+    /// `custom` module command and refresh interval in seconds.
+    pub command: Option<String>,
+    pub interval: Option<u64>,
+    /// Generic data source: sys.cpu, sys.ram, sys.temp, sys.storage,
+    /// sys.battery, wm.workspace, wm.title, wm.class, exec:<command>,
+    /// static:<text>.
+    pub source: Option<String>,
+    pub render: Option<RenderKind>,
+    pub bar_height: Option<u32>,
+    /// Modules sharing a group name draw behind one shared pill.
+    pub group: Option<String>,
+    /// Threshold/styling overrides evaluated after the base style.
+    #[serde(default, rename = "state")]
+    pub states: Vec<StateRule>,
 }
 
 impl ModuleConfig {
@@ -383,6 +478,24 @@ impl ModuleConfig {
 
     pub(crate) fn text_color(&self) -> Color {
         self.color.unwrap_or_else(|| self.kind.default_color())
+    }
+
+    /// True when the workspace module should render one pill per workspace
+    /// instead of a single formatted label.
+    pub(crate) fn workspace_pills(&self) -> bool {
+        self.kind == ModuleKind::Workspace
+            && (self.persistent
+                || self.labels.is_some()
+                || self.workspace_count.is_some()
+                || self.active_color.is_some()
+                || self.occupied_color.is_some()
+                || self.empty_color.is_some()
+                || self.urgent_color.is_some()
+                || self.active_background.is_some()
+                || self.occupied_background.is_some()
+                || self.empty_background.is_some()
+                || self.urgent_background.is_some()
+                || self.active_width.is_some())
     }
 
     fn new(zone: Zone, kind: ModuleKind) -> Self {
@@ -402,6 +515,42 @@ impl ModuleConfig {
             gap: None,
             width: None,
             height: None,
+            background: None,
+            hover_background: None,
+            hover_color: None,
+            padding_x: None,
+            padding_y: None,
+            radius: None,
+            border_width: None,
+            border_color: None,
+            icon: None,
+            icon_color: None,
+            icon_levels: None,
+            labels: None,
+            persistent: false,
+            workspace_count: None,
+            active_color: None,
+            occupied_color: None,
+            empty_color: None,
+            urgent_color: None,
+            active_background: None,
+            occupied_background: None,
+            empty_background: None,
+            urgent_background: None,
+            active_width: None,
+            on_click: None,
+            on_right_click: None,
+            on_middle_click: None,
+            on_scroll_up: None,
+            on_scroll_down: None,
+            on_hover: None,
+            command: None,
+            interval: None,
+            source: None,
+            render: None,
+            bar_height: None,
+            group: None,
+            states: Vec::new(),
         }
     }
 }
@@ -410,6 +559,9 @@ impl ModuleConfig {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// Named values referenced as `$name` anywhere in the file.
+    #[serde(default)]
+    pub vars: HashMap<String, toml::Value>,
     pub bar: BarConfig,
     pub font: FontConfig,
     pub panel: PanelConfig,
@@ -420,6 +572,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            vars: HashMap::new(),
             bar: BarConfig::default(),
             font: FontConfig::default(),
             panel: PanelConfig::default(),
@@ -515,6 +668,11 @@ impl Config {
         self.panel.max_width = self.panel.max_width.clamp(self.panel.min_width, 8192);
         self.panel.max_rows = self.panel.max_rows.clamp(1, 64);
         self.panel.max_width = self.panel.max_width.max(self.panel.min_width);
+        self.panel.radius = self.panel.radius.min(1024);
+        self.panel.border_width = self.panel.border_width.min(64);
+        self.panel.shadow_size = self.panel.shadow_size.min(64);
+        self.panel.shadow_offset_y = self.panel.shadow_offset_y.clamp(-64, 64);
+        self.panel.animation_ms = self.panel.animation_ms.clamp(0, 10_000);
 
         if self.modules.len() > 256 {
             return Err("too many modules (maximum 256)".to_string());
@@ -536,6 +694,14 @@ impl Config {
             module.width = module.width.map(|width| width.clamp(1, 8192));
             module.height = module.height.map(|height| height.clamp(1, 2048));
             module.gap = module.gap.map(|gap| gap.min(self.bar.width));
+            module.padding_x = module.padding_x.map(|padding| padding.min(1024));
+            module.padding_y = module.padding_y.map(|padding| padding.min(1024));
+            module.radius = module.radius.map(|radius| radius.min(1024));
+            module.border_width = module.border_width.map(|width| width.min(64));
+            module.active_width = module.active_width.map(|width| width.min(4096));
+            module.workspace_count = module.workspace_count.map(|count| count.clamp(1, 256));
+            module.bar_height = module.bar_height.map(|height| height.clamp(1, 2048));
+            module.interval = module.interval.map(|seconds| seconds.clamp(1, 86_400));
         }
 
         Ok(())
@@ -553,6 +719,7 @@ impl Config {
             }
         };
 
+        let text = expand_vars(&text);
         let mut config: Self =
             toml::from_str(&text).map_err(|error| format!("invalid TOML: {error}"))?;
         config.normalize()?;
@@ -567,6 +734,68 @@ impl Config {
         let next = Self::load_from(path)?;
         Ok((next != *current).then_some(next))
     }
+}
+
+/// Replaces `$name` tokens with values from the `[vars]` table.
+///
+/// Substitution happens before TOML parsing, so a token can stand in for a
+/// color, a number, or a command. Unresolved tokens are left untouched so TOML
+/// reports a useful error instead of silently dropping text.
+fn expand_vars(text: &str) -> String {
+    #[derive(Default, Deserialize)]
+    struct VarsFile {
+        #[serde(default)]
+        vars: HashMap<String, toml::Value>,
+    }
+
+    let Some(start) = text.find("[vars]").map(|index| index + "[vars]".len()) else {
+        return text.to_string();
+    };
+    let rest = &text[start..];
+    let end = rest.find("\n[").unwrap_or(rest.len());
+    let section = format!("[vars]\n{}", &rest[..end]);
+    let Ok(file) = toml::from_str::<VarsFile>(&section) else {
+        return text.to_string();
+    };
+    let vars = file.vars;
+    if vars.is_empty() {
+        return text.to_string();
+    }
+
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+
+    while let Some(dollar) = rest.find('$') {
+        out.push_str(&rest[..dollar]);
+        let after = &rest[dollar + 1..];
+        let end = after
+            .char_indices()
+            .find(|(_, character)| !(character.is_ascii_alphanumeric() || *character == '_'))
+            .map(|(index, _)| index)
+            .unwrap_or(after.len());
+        let name = &after[..end];
+
+        match vars.get(name) {
+            Some(value) if !name.is_empty() => {
+                match value {
+                    toml::Value::String(text) => out.push_str(text),
+                    toml::Value::Integer(number) => out.push_str(&number.to_string()),
+                    toml::Value::Float(number) => out.push_str(&number.to_string()),
+                    toml::Value::Boolean(flag) => out.push_str(&flag.to_string()),
+                    toml::Value::Datetime(date) => out.push_str(&date.to_string()),
+                    _ => {}
+                }
+                rest = &after[end..];
+            }
+            _ => {
+                out.push('$');
+                rest = after;
+            }
+        }
+    }
+
+    out.push_str(rest);
+    out
 }
 
 /// Returns the configuration path in priority order.
@@ -707,6 +936,34 @@ mod tests {
         config.normalize().unwrap();
         assert_eq!(config.bar.height, 1);
         assert_eq!(config.bar.radius, 0);
+    }
+
+    #[test]
+    fn vars_expand_before_toml_parsing() {
+        let expanded = expand_vars(
+            "[vars]\nbg = \"#112233\"\nradius = 12\n[bar]\nbackground = \"$bg\"\nradius = $radius\n",
+        );
+        assert!(expanded.contains("background = \"#112233\""));
+        assert!(expanded.contains("radius = 12"));
+    }
+
+    #[test]
+    fn source_modules_parse_without_a_type() {
+        let config: Config =
+            toml::from_str("[[module]]\nzone = 'right'\nsource = 'sys.cpu'\nrender = 'bar'\n")
+                .unwrap();
+        assert_eq!(config.modules[0].source.as_deref(), Some("sys.cpu"));
+        assert_eq!(config.modules[0].render, Some(RenderKind::Bar));
+    }
+
+    #[test]
+    fn state_rules_parse_as_module_tables() {
+        let config: Config = toml::from_str(
+            "[[module]]\nzone='right'\ntype='battery'\n[[module.state]]\nwhen='value < 15'\ncolor='#f38ba8'\n",
+        )
+        .unwrap();
+        assert_eq!(config.modules[0].states.len(), 1);
+        assert_eq!(config.modules[0].states[0].when, "value < 15");
     }
 
     #[test]

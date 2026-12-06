@@ -73,7 +73,7 @@ block to remove the module.
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `zone` | `left` / `center` / `right` | Required zone |
-| `type` | module type | Required type |
+| `type` | module type | Optional when `source` is set |
 | `format` | string | Text template; keys depend on the type |
 | `color` | color | Text or separator color |
 | `size` | float | Size override |
@@ -81,9 +81,171 @@ block to remove the module.
 | `max_width` | integer | Truncate with `…` at this width |
 | `hide_if_missing` | bool | Omit the module when its data is unavailable |
 | `gap` | integer | Space before this module; defaults to `bar.gap` |
-| `width` | integer | Separator width |
+| `width` | integer | Separator width, or bar/graph width |
 | `height` | integer | Separator height |
 | `text` | string | Literal text for the `text` type |
+| `source` | string | Generic data source; see below |
+| `render` | `label` / `bar` / `graph` | How the value is drawn |
+| `bar_height` | integer | Minimum pill height |
+| `group` | string | Consecutive modules with the same group share one pill |
+
+### Pill styling
+
+Each module can draw its own pill behind its text:
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `background` | color | Pill fill |
+| `hover_background` | color | Fill while the pointer is over the module |
+| `hover_color` | color | Text/icon color while hovered |
+| `padding_x`, `padding_y` | integer | Inner spacing inside the pill |
+| `radius` | integer | Pill corner radius |
+| `border_width` | integer | Pill border thickness |
+| `border_color` | color | Pill border color |
+| `icon` | string | Icon prefix drawn before the text; `{value}` is substituted |
+| `icon_color` | color | Icon color; defaults to the text color |
+| `icon_levels` | array | Icon ramp selected by `value / 10`, for example 11 battery glyphs |
+
+### Data sources and renderers
+
+Instead of a built-in `type`, a module can name a `source` and leave `type`
+out:
+
+| Source | Value |
+| --- | --- |
+| `sys.cpu`, `sys.ram`, `sys.temp`, `sys.storage`, `sys.battery` | Live system metric |
+| `wm.workspace`, `wm.title`, `wm.class` | Hyprland workspace and focused window |
+| `exec:<command>` | First non-empty line of a shell command, refreshed every `interval` seconds |
+| `static:<text>` | Fixed text |
+
+`render` chooses the presentation:
+
+- `label` (default) draws the formatted text.
+- `bar` draws a horizontal fill at `value%` across `width` pixels.
+- `graph` draws a sparkline of the recent history for system metrics.
+
+```toml
+[[module]]
+zone = "right"
+source = "sys.cpu"
+render = "bar"
+width = 80
+icon = ""
+```
+
+### Custom command modules
+
+`type = "custom"` (or any module with `command`) runs a shell command and
+shows its first output line. `interval` sets the refresh period in seconds
+(default `30`). Commands run through `sh -c` on the main process.
+
+```toml
+[[module]]
+zone = "right"
+type = "custom"
+command = "date +%H:%M"
+interval = 10
+```
+
+### Workspace pills
+
+A `workspace` module switches to one pill per workspace when any of the
+workspace-specific fields below are present. This gives per-workspace colors
+and labels:
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `persistent` | bool | Always show `1..workspace_count`, even while empty |
+| `workspace_count` | integer | Number of persistent workspaces |
+| `labels` | table | Map a workspace name to a display label, e.g. `{ "1" = "一" }` |
+| `active_color` / `active_background` | color | Focused workspace |
+| `occupied_color` / `occupied_background` | color | Workspace with windows |
+| `empty_color` / `empty_background` | color | Existing but empty workspace |
+| `urgent_color` / `urgent_background` | color | Workspace that signalled urgency |
+| `active_width` | integer | Extra width added to the active pill |
+
+```toml
+[[module]]
+zone = "left"
+type = "workspace"
+format = "{name}"
+persistent = true
+workspace_count = 5
+labels = { "1" = "", "2" = "" }
+active_background = "#cba6f7"
+active_color = "#1e1e2e"
+radius = 8
+padding_x = 8
+```
+
+### Pointer actions
+
+| Key | Runs when |
+| --- | --- |
+| `on_click` | Left click |
+| `on_right_click` | Right click |
+| `on_middle_click` | Middle click |
+| `on_scroll_up` / `on_scroll_down` | Scroll wheel over the module |
+| `on_hover` | Pointer first enters the module |
+
+An action is one of:
+
+- `exec:<command>` or a raw shell command, run through `sh -c`.
+- `reload_config` re-reads the config file.
+- `toggle_popup:bluetooth` opens or closes the Bluetooth panel.
+- `workspace:next` / `workspace:prev` dispatch through `hyprctl`.
+
+```toml
+[[module]]
+zone = "right"
+type = "clock"
+on_click = "toggle_popup:bluetooth"
+on_right_click = "exec:notify-send hello"
+on_scroll_up = "workspace:prev"
+on_scroll_down = "workspace:next"
+```
+
+### State rules
+
+`[[module.state]]` overrides styling when a predicate matches. Rules apply in
+file order and the last match wins.
+
+```toml
+[[module]]
+zone = "right"
+type = "battery"
+format = "B{value}"
+
+[[module.state]]
+when = "value < 15"
+color = "#f38ba8"
+
+[[module.state]]
+when = "value >= 95"
+color = "#a6e3a1"
+```
+
+Predicates compare `value` (`<`, `<=`, `>`, `>=`, `==`, `!=`) or a named
+`state` (`state == "on"`, used by Bluetooth).
+
+### Groups
+
+Modules that are consecutive in the same zone and share a `group` name draw
+behind one shared pill. Individual text and colors are kept.
+
+```toml
+[[module]]
+zone = "left"
+type = "workspace"
+group = "left"
+
+[[module]]
+zone = "left"
+type = "window"
+group = "left"
+```
+
+### Module types
 
 ### Module types
 
@@ -101,6 +263,7 @@ block to remove the module.
 | `notifications` | `{count}` | Notifications seen this session |
 | `text` | none | Literal `text` value |
 | `separator` | none | A `width` × `height` rectangle |
+| `custom` | `{output}` | First line of `command`, refreshed every `interval` seconds |
 
 A missing metric renders `--`, or disappears when `hide_if_missing = true`.
 The Bluetooth module is also the panel trigger. If no Bluetooth module is
@@ -132,10 +295,37 @@ patterns are allowed.
 | `title_color` | color | `#c8d2dc` | Heading color |
 | `item_color` | color | `#b4bec8` | Device color |
 | `muted_color` | color | `#8c96a0` | Empty text color |
+| `radius` | integer | `0` | Panel corner radius |
+| `border_width` | integer | `0` | Panel border thickness |
+| `border_color` | color | `#00000000` | Panel border color |
+| `shadow_size` | integer | `0` | Transparent margin used to paint a drop shadow |
+| `shadow_color` | color | `#00000000` | Drop shadow color |
+| `shadow_offset_y` | integer | `0` | Vertical shadow offset |
+| `animation_ms` | integer | `320` | Open/close reveal duration; `0` disables it |
 
 The panel width follows its longest visible line, capped by `max_width`. The
 panel follows the first rendered Bluetooth module when the bar is resized,
 re-aligned, or reordered.
+
+## Theme variables
+
+`[vars]` defines named values that are substituted anywhere in the file as
+`$name` before parsing. A token can stand in for a color, a number, or a
+command. Unresolved tokens are left untouched so TOML reports a useful error.
+
+```toml
+[vars]
+bg = "#1e1e2e"
+accent = "#cba6f7"
+
+[bar]
+background = "$bg"
+
+[[module]]
+zone = "left"
+type = "workspace"
+active_background = "$accent"
+```
 
 ## Colors
 
@@ -153,6 +343,7 @@ into glyph coverage.
 
 - Horizontal bars only, on the top or bottom edge.
 - One output.
-- No command, script, image, or click-action modules.
+- Groups share a pill between consecutive modules; they are not nested
+  containers, and the Bluetooth panel is the only popup engine.
 - Unknown keys and module types are rejected, so a typo cannot silently change
   the bar.

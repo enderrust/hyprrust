@@ -20,6 +20,10 @@ pub(crate) struct WorkspaceInfo {
     pub(crate) name: String,
     pub(crate) title: String,
     pub(crate) class: String,
+    /// Workspaces that currently exist (occupied or active).
+    pub(crate) occupied: Vec<String>,
+    /// Workspaces that signalled urgency.
+    pub(crate) urgent: Vec<String>,
 }
 
 /// Follows the Hyprland event socket from the main loop.
@@ -149,10 +153,45 @@ impl WorkspaceMonitor {
     fn apply_event(&mut self, line: &str) -> bool {
         if let Some(name) = line.strip_prefix("workspace>>") {
             let name = clean_label(name);
-            if name.is_empty() || name == self.info.name {
+            if name.is_empty() {
                 return false;
             }
-            self.info.name = name;
+            let mut changed = false;
+            if name != self.info.name {
+                self.info.name = name.clone();
+                changed = true;
+            }
+            if !self.info.occupied.iter().any(|entry| entry == &name) {
+                self.info.occupied.push(name.clone());
+                changed = true;
+            }
+            self.info.urgent.retain(|entry| entry != &name);
+            return changed;
+        }
+
+        if let Some(name) = line.strip_prefix("createworkspace>>") {
+            let name = clean_label(name);
+            if name.is_empty() || self.info.occupied.iter().any(|entry| entry == &name) {
+                return false;
+            }
+            self.info.occupied.push(name);
+            return true;
+        }
+
+        if let Some(name) = line.strip_prefix("destroyworkspace>>") {
+            let name = clean_label(name);
+            let before = self.info.occupied.len();
+            self.info.occupied.retain(|entry| entry != &name);
+            self.info.urgent.retain(|entry| entry != &name);
+            return self.info.occupied.len() != before;
+        }
+
+        if let Some(name) = line.strip_prefix("urgent>>") {
+            let name = clean_label(name);
+            if name.is_empty() || self.info.urgent.iter().any(|entry| entry == &name) {
+                return false;
+            }
+            self.info.urgent.push(name);
             return true;
         }
 
@@ -394,7 +433,8 @@ pub(crate) fn tick_interval(modules: &[ModuleConfig]) -> Duration {
                 | ModuleKind::Temp
                 | ModuleKind::Storage
                 | ModuleKind::Battery
-        )
+                | ModuleKind::Custom
+        ) || module.source.is_some()
     }) {
         Duration::from_secs(1)
     } else {
@@ -671,6 +711,47 @@ fn json_string(json: &str, key: &str) -> Option<String> {
     None
 }
 
+/// Extracts every string value for one key from a Hyprland JSON array.
+fn json_strings(json: &str, key: &str) -> Vec<String> {
+    let needle = format!("\"{key}\": \"");
+    let mut values = Vec::new();
+    let mut rest = json;
+
+    while let Some(open) = rest.find(&needle) {
+        let start = open + needle.len();
+        let after = &rest[start..];
+        let bytes = after.as_bytes();
+        let mut index = 0;
+        let mut end = None;
+        while index < bytes.len() {
+            match bytes[index] {
+                b'\\' => index += 2,
+                b'"' => {
+                    end = Some(index);
+                    break;
+                }
+                _ => index += 1,
+            }
+        }
+        let Some(end) = end else { break };
+        values.push(unescape_json(&after[..end]));
+        rest = &after[end..];
+    }
+
+    values
+}
+
+/// Returns every workspace name Hyprland currently knows about.
+fn workspace_names() -> Vec<String> {
+    hypr_json("j/workspaces")
+        .map(|json| json_strings(&json, "name"))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|name| clean_label(&name))
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
 /// Unescapes the JSON string escapes that can appear in a window title.
 fn unescape_json(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -753,7 +834,18 @@ pub(crate) fn workspace_status() -> WorkspaceInfo {
         }
     };
 
-    WorkspaceInfo { name, title, class }
+    let mut occupied = workspace_names();
+    if !occupied.iter().any(|entry| entry == &name) {
+        occupied.push(name.clone());
+    }
+
+    WorkspaceInfo {
+        name,
+        title,
+        class,
+        occupied,
+        urgent: Vec::new(),
+    }
 }
 
 /// Removes control characters. Case and length are applied per module.

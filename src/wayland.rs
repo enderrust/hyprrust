@@ -15,8 +15,9 @@ use wayland_client::{
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 use crate::{
+    actions::{self, Action},
     config::{BarAlign, BarPosition, Config, LayerSetting},
-    layout::BTN_LEFT,
+    layout::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT},
     panel::set_panel_open,
     shm::{ShmBuffer, create_shm_buffer},
     state::{BarRole, PanelRole, State},
@@ -134,9 +135,33 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 state: button_state,
                 ..
             } => {
+                if button_state != WEnum::Value(wl_pointer::ButtonState::Pressed)
+                    || !state.pointer_on_bar
+                {
+                    return;
+                }
+
+                let index = state.bar_layout.module_at(state.pointer_x, state.pointer_y);
+
+                if let Some(index) = index {
+                    let action = state
+                        .config
+                        .modules
+                        .get(index)
+                        .and_then(|module| match button {
+                            BTN_LEFT => module.on_click.as_deref(),
+                            BTN_RIGHT => module.on_right_click.as_deref(),
+                            BTN_MIDDLE => module.on_middle_click.as_deref(),
+                            _ => None,
+                        });
+
+                    if let Some(action) = action.map(str::to_string) {
+                        run_action(state, &action);
+                        return;
+                    }
+                }
+
                 if button == BTN_LEFT
-                    && button_state == WEnum::Value(wl_pointer::ButtonState::Pressed)
-                    && state.pointer_on_bar
                     && state.bar_layout.over_bluetooth(
                         state.pointer_x,
                         state.pointer_y,
@@ -149,6 +174,26 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                         state.hover_suppressed = true;
                     }
                     set_panel_open(state, open);
+                }
+            }
+            wl_pointer::Event::Axis { axis, value, .. } => {
+                if !state.pointer_on_bar || axis != WEnum::Value(wl_pointer::Axis::VerticalScroll) {
+                    return;
+                }
+
+                let Some(index) = state.bar_layout.module_at(state.pointer_x, state.pointer_y)
+                else {
+                    return;
+                };
+                let action = state.config.modules.get(index).and_then(|module| {
+                    if value > 0.0 {
+                        module.on_scroll_down.as_deref()
+                    } else {
+                        module.on_scroll_up.as_deref()
+                    }
+                });
+                if let Some(action) = action.map(str::to_string) {
+                    run_action(state, &action);
                 }
             }
             wl_pointer::Event::Enter { surface, .. } => {
@@ -165,6 +210,27 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
             } => {
                 state.pointer_x = surface_x;
                 state.pointer_y = surface_y;
+
+                let hovered = if state.pointer_on_bar {
+                    state.bar_layout.module_at(surface_x, surface_y)
+                } else {
+                    None
+                };
+                if hovered != state.hover_module {
+                    state.hover_module = hovered;
+                    state.dirty = true;
+                    if let Some(index) = hovered {
+                        let action = state
+                            .config
+                            .modules
+                            .get(index)
+                            .and_then(|module| module.on_hover.as_deref())
+                            .map(str::to_string);
+                        if let Some(action) = action {
+                            run_action(state, &action);
+                        }
+                    }
+                }
 
                 // Motion over the panel must not apply bar-local hit testing.
                 if state.pointer_on_bar {
@@ -191,6 +257,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 if state.surface.as_ref() == Some(&surface) {
                     state.pointer_on_bar = false;
                     state.hover_suppressed = false;
+                    if state.hover_module.take().is_some() {
+                        state.dirty = true;
+                    }
                 }
                 if state.panel_surface.as_ref() == Some(&surface) {
                     state.pointer_on_panel = false;
@@ -489,6 +558,27 @@ where
         .as_ref()
         .ok_or_else(|| std::io::Error::other("wl_shm is unavailable"))?;
     create_shm_buffer(shm, width, height, qh, user_data)
+}
+
+/// Runs one parsed pointer action.
+fn run_action(state: &mut State, action: &str) {
+    match actions::parse(action) {
+        Some(Action::Shell(command)) => actions::spawn_shell(&command),
+        Some(Action::Reload) => {
+            // Clearing the mtime makes the next tick reload the file.
+            state.config_mtime = None;
+        }
+        Some(Action::Bluetooth) => {
+            let open = !state.panel_open;
+            if !open {
+                state.hover_suppressed = true;
+            }
+            set_panel_open(state, open);
+        }
+        Some(Action::WorkspaceNext) => actions::dispatch_workspace(true),
+        Some(Action::WorkspacePrevious) => actions::dispatch_workspace(false),
+        None => {}
+    }
 }
 
 delegate_noop!(State: ignore wl_compositor::WlCompositor);
