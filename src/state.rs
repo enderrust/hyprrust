@@ -67,7 +67,16 @@ pub(crate) struct State {
     pub(crate) workspace_name: String,
     pub(crate) window_title: String,
     pub(crate) window_class: String,
+    pub(crate) workspace_occupied: Vec<String>,
+    pub(crate) workspace_urgent: Vec<String>,
     pub(crate) workspace_monitor: WorkspaceMonitor,
+    /// Cached output of every `custom`/`exec:` module, indexed by module.
+    pub(crate) custom_outputs: Vec<String>,
+    pub(crate) custom_next: Vec<Instant>,
+    /// Ring histories for graph renderers.
+    pub(crate) histories: Vec<Vec<u8>>,
+    /// Module under the pointer, for hover styling and `on_hover`.
+    pub(crate) hover_module: Option<usize>,
     /// Signature of all configured clock formats, used to detect changes.
     pub(crate) clock: String,
     pub(crate) metrics: SystemMetrics,

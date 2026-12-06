@@ -30,7 +30,16 @@ it should not wake, poll, or hold memory.
   RAM, temperature, storage, battery, Bluetooth, and notification modules.
 - TOML geometry, typography, colors, module order, separators, and per-module
   overrides.
-- Bluetooth panel with configurable title, rows, colors, and placement.
+- Per-module pills with icons, padding, radius, borders, hover colors, and
+  shared groups.
+- Workspace pills with active/occupied/empty/urgent states, custom labels, and
+  persistent workspace ranges.
+- Generic `source` data (`sys.*`, `wm.*`, `exec:`, `static:`) drawn as labels,
+  bars, or sparkline graphs, plus `custom` command modules.
+- Pointer actions (`exec:`, `reload_config`, panel toggle, workspace switch) and
+  `[[module.state]]` predicate styling.
+- Theme variables via `[vars]`, and a Bluetooth panel with configurable shape,
+  border, shadow, and animation.
 - Live config reload; a broken file keeps the last good bar.
 - Event-driven Hyprland and D-Bus updates; no subprocesses for status.
 - Single shared-memory renderer with no GPU stack.
@@ -40,6 +49,7 @@ it should not wake, poll, or hold memory.
 
 - `main.rs`: startup, config load, surface creation, teardown.
 - `config.rs`: TOML schema, defaults, color parsing, validation.
+- `actions.rs`: pointer action parsing and shell command execution.
 - `runtime.rs`: event loop, periodic tick, config reload.
 - `state.rs`: shared runtime state and shutdown signal.
 - `wayland.rs`: registry, seat, pointer, layer, buffer dispatch.
@@ -135,8 +145,16 @@ restart because the protocol layer is fixed when the surface is created.
 Modules are `[[module]]` blocks. Their file order is render order inside the
 `left`, `center`, and `right` zones. Available types are `workspace`, `window`,
 `clock`, `cpu`, `ram`, `temp`, `storage`, `battery`, `bluetooth`,
-`notifications`, `text`, and `separator`. Each accepts its own `format`,
-`color`, `size`, `weight`, `max_width`, `gap`, and `hide_if_missing`.
+`notifications`, `text`, `separator`, and `custom`. Each accepts its own
+`format`, `color`, `size`, `weight`, `max_width`, `gap`, and `hide_if_missing`.
+
+Modules can also style themselves as pills (`background`, `padding_x`,
+`radius`, `border_*`, `icon`, `hover_*`), respond to pointer actions
+(`on_click`, `on_right_click`, `on_middle_click`, `on_scroll_*`, `on_hover`),
+and override styling with `[[module.state]]` predicates. A module can use a
+generic `source` instead of a `type` and draw it as a `label`, `bar`, or
+`graph`. See [the configuration guide](docs/configuration.md#modules) for the
+full schema.
 
 ## Layout
 
@@ -274,8 +292,12 @@ client against a private `dbus-daemon`; see `src/dbus.rs`.
   calls in D-Bus monitor mode. Calls with a non-zero `replaces_id` update an
   existing notification and are not counted. Expiry and dismissal are not
   tracked, so the count is a session total, not an unread count.
-- Bluetooth hover is currently a debug behavior. Click and hover share the
-  same open state.
+- Bluetooth hover is a convenience behavior: hovering the Bluetooth module opens
+  the panel and click and hover share the same open state.
+- Groups share one pill between consecutive modules in the same zone. They are
+  not nested containers, and the Bluetooth panel is the only popup engine.
+- Shell actions and `custom`/`exec:` commands run synchronously in the update
+  tick; a slow command can delay that tick.
 - Battery expects a system-scope battery; device-scope batteries such as a
   wireless mouse are ignored.
 - Window titles are capped at 64 characters, then truncated to a module's

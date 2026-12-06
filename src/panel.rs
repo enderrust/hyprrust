@@ -58,7 +58,9 @@ where
         .saturating_add(title_height)
         .saturating_add(body_height);
 
-    (width, height)
+    // Transparent margin for the drop shadow.
+    let margin = panel.shadow_size.saturating_mul(2);
+    (width.saturating_add(margin), height.saturating_add(margin))
 }
 
 /// Anchor bits for the panel surface.
@@ -104,7 +106,8 @@ pub(crate) fn panel_left_margin(
         BarAlign::Center => (output_width - bar.width as i32) / 2,
         BarAlign::Right => output_width - bar.width as i32 - bar.margin_x as i32,
     };
-    let desired = bar_left + trigger_x.unwrap_or(0) as i32 + config.panel.offset_x;
+    let desired = bar_left + trigger_x.unwrap_or(0) as i32 + config.panel.offset_x
+        - config.panel.shadow_size as i32;
 
     desired
         .min((output_width - panel_width as i32).max(0))

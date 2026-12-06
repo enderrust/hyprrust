@@ -13,6 +13,7 @@
 //! no continuous rendering. `draw_bar` fills pixels directly; `text` shapes
 //! and rasterizes through swash and fontdb with the bundled font.
 
+mod actions;
 mod config;
 mod dbus;
 #[cfg(test)]
@@ -29,7 +30,7 @@ mod text;
 mod wayland;
 mod wire;
 
-use std::{error::Error, io};
+use std::{error::Error, io, time::Instant};
 
 use wayland_client::Connection;
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
@@ -82,6 +83,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
     let clock = clock_signature(&config.modules);
     let event_tick = tick_interval(&config.modules);
+    let module_count = config.modules.len();
     let mut state = State {
         running: true,
         config,
@@ -112,7 +114,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         workspace_name: workspace.name,
         window_title: workspace.title,
         window_class: workspace.class,
+        workspace_occupied: workspace.occupied,
+        workspace_urgent: workspace.urgent,
         workspace_monitor,
+        custom_outputs: vec![String::new(); module_count],
+        custom_next: vec![Instant::now(); module_count],
+        histories: vec![Vec::new(); 5],
+        hover_module: None,
         clock,
         metrics: initial_metrics,
         metrics_tick: 0,

@@ -28,6 +28,11 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             metrics: state.metrics,
             bluetooth_on: state.bluetooth_on,
             notifications: state.notifications,
+            occupied: &state.workspace_occupied,
+            urgent: &state.workspace_urgent,
+            custom: &state.custom_outputs,
+            histories: &state.histories,
+            hovered_module: state.hover_module,
         };
 
         let layout = draw_bar(
