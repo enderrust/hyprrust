@@ -3,8 +3,9 @@
 use std::error::Error;
 
 use crate::{
+    config::PopupSource,
     draw::{BarData, draw_bar, draw_panel},
-    panel::{resize_panel, set_panel_open, update_panel_margin},
+    panel::{close_panel, resize_panel, update_panel_margin},
     state::State,
 };
 
@@ -50,15 +51,19 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         surface.commit();
         state.buffer_released = false;
 
-        let trigger = layout.bluetooth_trigger();
+        let trigger = layout.module_left(state.popup_module).or_else(|| {
+            (state.popup_name == "bluetooth")
+                .then(|| layout.bluetooth_trigger())
+                .flatten()
+        });
         state.bar_layout = layout;
 
-        // A config reload can remove the only Bluetooth module.
-        if state.panel_open && !state.bar_layout.has_bluetooth() {
-            set_panel_open(state, false);
+        // A config reload or layout change can remove the trigger module.
+        if state.panel_open && trigger.is_none() {
+            close_panel(state);
         }
 
-        // The panel follows the rendered Bluetooth module, not a fixed x.
+        // The panel follows the module that opened it, not a fixed x.
         if state.panel_trigger_x != trigger {
             state.panel_trigger_x = trigger;
             update_panel_margin(state);
@@ -83,6 +88,14 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         };
         surface.set_input_region(input_region);
 
+        let (panel, rows): (&crate::config::PanelConfig, &[String]) =
+            match state.config.popup(&state.popup_name) {
+                Some((panel, PopupSource::Exec(_))) => (panel, &state.popup_lines),
+                Some((panel, PopupSource::Static(lines))) => (panel, lines),
+                Some((panel, PopupSource::Bluetooth)) => (panel, &state.bluetooth_devices),
+                None => (&state.config.panel, [].as_slice()),
+            };
+
         draw_panel(
             buffer.mapping.bytes_mut(),
             buffer.width,
@@ -90,7 +103,8 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             &mut state.text,
             state.panel_progress,
             &state.config,
-            &state.bluetooth_devices,
+            panel,
+            rows,
         );
 
         surface.attach(Some(&buffer.proxy), 0, 0);

@@ -32,6 +32,7 @@ pub(crate) struct BarLayout {
 
 impl BarLayout {
     /// Returns true when bar-local `(x, y)` is over a Bluetooth module.
+    #[cfg(test)]
     pub(crate) fn over_bluetooth(&self, x: f64, y: f64, bar_height: u32) -> bool {
         y >= 0.0
             && y < bar_height as f64
@@ -48,6 +49,16 @@ impl BarLayout {
     /// True when at least one Bluetooth module was actually rendered.
     pub(crate) fn has_bluetooth(&self) -> bool {
         self.bluetooth_trigger().is_some()
+    }
+
+    /// Left edge of a rendered module, used to anchor its popup.
+    pub(crate) fn module_left(&self, module: Option<usize>) -> Option<u32> {
+        let module = module?;
+        self.module_boxes
+            .iter()
+            .rev()
+            .find(|(index, ..)| *index == module)
+            .map(|(_, left, ..)| *left)
     }
 
     /// Returns the module index under bar-local `(x, y)`.
@@ -1087,15 +1098,15 @@ pub(crate) fn draw_panel(
     text: &mut TextRenderer,
     progress: f32,
     config: &Config,
-    devices: &[String],
+    panel: &crate::config::PanelConfig,
+    rows: &[String],
 ) {
     // Clear first so a zero-progress frame is fully transparent. A fully open
     // opaque panel already covers every pixel.
-    if !(progress >= 1.0 && config.panel.background.a == 255) {
+    if !(progress >= 1.0 && panel.background.a == 255) {
         pixels.fill(0);
     }
 
-    let panel = &config.panel;
     let style = config.font.style(None);
     let line_height = style.line_height.ceil() as u32;
     let margin = panel.shadow_size;
@@ -1186,7 +1197,7 @@ pub(crate) fn draw_panel(
     }
 
     let max_text_width = content_width.saturating_sub(2 * panel.padding_x);
-    if devices.is_empty() {
+    if rows.is_empty() {
         let label = text.fit(&panel.empty, max_text_width, style, None);
         text.draw(
             pixels,
@@ -1203,13 +1214,13 @@ pub(crate) fn draw_panel(
     }
 
     let clip_bottom = margin.saturating_add(visible_height);
-    for (index, device) in devices.iter().take(panel.max_rows).enumerate() {
+    for (index, row) in rows.iter().take(panel.max_rows).enumerate() {
         let row_y = y + index as u32 * (line_height + panel.row_gap);
         if row_y + line_height > clip_bottom {
             break;
         }
 
-        let raw = fill(&panel.format, &[("name", device)]);
+        let raw = crate::panel::fill_row(&panel.format, row, index);
         let label = text.fit(&raw, max_text_width, style, None);
         text.draw(
             pixels,

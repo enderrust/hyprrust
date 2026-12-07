@@ -1,43 +1,55 @@
-//! Bluetooth panel sizing, placement, and open/close state transitions.
+//! Popup panel sizing, placement, content, and open/close transitions.
+//!
+//! The Bluetooth panel is the built-in popup named `bluetooth`. Any module can
+//! name another popup, and the same surface renders whichever one is open.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
 use crate::{
-    config::{BarAlign, Config, ModuleKind, PanelPosition},
+    actions,
+    config::{BarAlign, Config, ModuleConfig, PanelConfig, PanelPosition, PopupSource},
     state::State,
     wayland::sync_bluetooth,
 };
 
-/// Returns the panel size needed for the configured title and device list.
+/// Replaces row placeholders in a popup template.
+pub(crate) fn fill_row(template: &str, row: &str, index: usize) -> String {
+    template
+        .replace("{name}", row)
+        .replace("{line}", row)
+        .replace("{index}", &(index + 1).to_string())
+}
+
+/// Returns the panel size needed for the configured title and rows.
 ///
 /// Width follows the measured longest visible line; height follows the row
 /// count. The comparator is injected so tests do not need system fonts.
-pub(crate) fn panel_size<F>(config: &Config, devices: &[String], mut measure: F) -> (u32, u32)
+pub(crate) fn panel_size<F>(
+    panel: &PanelConfig,
+    rows: &[String],
+    line_height: u32,
+    mut measure: F,
+) -> (u32, u32)
 where
     F: FnMut(&str) -> u32,
 {
-    let panel = &config.panel;
-    let style = config.font.style(None);
-    let line_height = style.line_height.ceil() as u32;
-
     let mut max_width = if panel.title.is_empty() {
         0
     } else {
         measure(&panel.title)
     };
 
-    let rows = if devices.is_empty() {
+    let rows = if rows.is_empty() {
         max_width = max_width.max(measure(&panel.empty));
         1
     } else {
-        let rows = devices.len().min(panel.max_rows);
-        for device in devices.iter().take(rows) {
-            let row = panel.format.replace("{name}", device);
-            max_width = max_width.max(measure(&row));
+        let count = rows.len().min(panel.max_rows);
+        for (index, row) in rows.iter().take(count).enumerate() {
+            max_width = max_width.max(measure(&fill_row(&panel.format, row, index)));
         }
-        rows
+        count
     };
 
     let width = max_width
@@ -64,8 +76,8 @@ where
 }
 
 /// Anchor bits for the panel surface.
-pub(crate) fn panel_anchor(config: &Config) -> zwlr_layer_surface_v1::Anchor {
-    let anchor = match config.panel.position {
+pub(crate) fn panel_anchor(panel: &PanelConfig) -> zwlr_layer_surface_v1::Anchor {
+    let anchor = match panel.position {
         PanelPosition::Below => zwlr_layer_surface_v1::Anchor::Top,
         PanelPosition::Above => zwlr_layer_surface_v1::Anchor::Bottom,
     };
@@ -75,23 +87,24 @@ pub(crate) fn panel_anchor(config: &Config) -> zwlr_layer_surface_v1::Anchor {
 /// Margins `(top, right, bottom, left)` that attach the panel to the bar.
 pub(crate) fn panel_margins(
     config: &Config,
+    panel: &PanelConfig,
     output_width: i32,
     panel_width: u32,
     trigger_x: Option<u32>,
 ) -> (i32, i32, i32, i32) {
-    let panel = &config.panel;
     let vertical = match panel.position {
         PanelPosition::Below => (panel.offset_y, 0),
         PanelPosition::Above => (0, panel.offset_y),
     };
 
-    let left = panel_left_margin(config, output_width, panel_width, trigger_x);
+    let left = panel_left_margin(config, panel, output_width, panel_width, trigger_x);
     (vertical.0, 0, vertical.1, left)
 }
 
-/// Left margin that puts the panel under the Bluetooth module.
+/// Left margin that puts the panel under the triggering module.
 pub(crate) fn panel_left_margin(
     config: &Config,
+    panel: &PanelConfig,
     output_width: i32,
     panel_width: u32,
     trigger_x: Option<u32>,
@@ -106,12 +119,30 @@ pub(crate) fn panel_left_margin(
         BarAlign::Center => (output_width - bar.width as i32) / 2,
         BarAlign::Right => output_width - bar.width as i32 - bar.margin_x as i32,
     };
-    let desired = bar_left + trigger_x.unwrap_or(0) as i32 + config.panel.offset_x
-        - config.panel.shadow_size as i32;
+    let desired =
+        bar_left + trigger_x.unwrap_or(0) as i32 + panel.offset_x - panel.shadow_size as i32;
 
     desired
         .min((output_width - panel_width as i32).max(0))
         .max(0)
+}
+
+/// Popup layout and rows currently selected by the panel.
+fn active_panel(state: &State) -> Option<&PanelConfig> {
+    state.config.popup_panel(&state.popup_name)
+}
+
+/// Rows currently selected by the panel. The caller must keep the config alive.
+fn active_rows(state: &State) -> &[String] {
+    match state
+        .config
+        .popup(&state.popup_name)
+        .map(|(_, source)| source)
+    {
+        Some(PopupSource::Exec(_)) => &state.popup_lines,
+        Some(PopupSource::Static(lines)) => lines,
+        _ => &state.bluetooth_devices,
+    }
 }
 
 /// Applies the current trigger position without resizing the panel.
@@ -119,12 +150,17 @@ pub(crate) fn update_panel_margin(state: &mut State) {
     let Some(layer_surface) = state.panel_layer.as_ref() else {
         return;
     };
+    let Some(panel) = active_panel(state) else {
+        return;
+    };
 
+    let trigger = trigger_x(state);
     let (top, right, bottom, left) = panel_margins(
         &state.config,
+        panel,
         state.output_width,
         state.panel_width,
-        state.panel_trigger_x,
+        trigger,
     );
     layer_surface.set_margin(top, right, bottom, left);
 
@@ -133,16 +169,33 @@ pub(crate) fn update_panel_margin(state: &mut State) {
     }
 }
 
+/// X position of the module anchoring the open popup.
+fn trigger_x(state: &State) -> Option<u32> {
+    state
+        .bar_layout
+        .module_left(state.popup_module)
+        .or_else(|| {
+            (state.popup_name == "bluetooth")
+                .then(|| state.bar_layout.bluetooth_trigger())
+                .flatten()
+        })
+}
+
 /// Applies a new panel surface size when the content or config changes.
 pub(crate) fn resize_panel(state: &mut State) {
-    let devices = state.bluetooth_devices.clone();
+    let Some(panel) = active_panel(state).cloned() else {
+        return;
+    };
+    let rows = active_rows(state).to_vec();
     let style = state.config.font.style(None);
-    let trigger = state.bar_layout.bluetooth_trigger();
+    let trigger = trigger_x(state);
 
+    let line_height = style.line_height.ceil() as u32;
     let (width, height) = {
-        let config = &state.config;
         let text = &mut state.text;
-        panel_size(config, &devices, |label| text.measure(label, style, None))
+        panel_size(&panel, &rows, line_height, |label| {
+            text.measure(label, style, None)
+        })
     };
 
     if width == state.panel_width
@@ -162,7 +215,7 @@ pub(crate) fn resize_panel(state: &mut State) {
 
     if let Some(layer_surface) = state.panel_layer.as_ref() {
         let (top, right, bottom, left) =
-            panel_margins(&state.config, state.output_width, width, trigger);
+            panel_margins(&state.config, &panel, state.output_width, width, trigger);
         layer_surface.set_size(width, height);
         layer_surface.set_margin(top, right, bottom, left);
     }
@@ -174,34 +227,104 @@ pub(crate) fn resize_panel(state: &mut State) {
     }
 }
 
-/// Opens or closes the panel and starts the reveal animation.
-pub(crate) fn set_panel_open(state: &mut State, open: bool) {
-    if state.panel_open == open {
+/// Refreshes `exec:` rows while a popup is open.
+pub(crate) fn refresh_popup(state: &mut State, now: Instant, force: bool) {
+    if !state.panel_open {
         return;
     }
 
-    // Without a configured and rendered Bluetooth module there is nothing to
-    // anchor to. Checking both also rejects a stale layout after a reload.
-    if open
-        && (!state.bar_layout.has_bluetooth()
-            || !state
+    let (command, interval) = match state.config.popup(&state.popup_name) {
+        Some((_, PopupSource::Exec(command))) => {
+            let interval = state
+                .config
+                .popups
+                .iter()
+                .find(|popup| popup.name == state.popup_name)
+                .and_then(|popup| popup.interval)
+                .unwrap_or(30);
+            (command.to_string(), interval)
+        }
+        _ => return,
+    };
+
+    if !force && now < state.popup_next {
+        return;
+    }
+    state.popup_next = now + Duration::from_secs(interval);
+
+    let lines = actions::capture_lines(&command).unwrap_or_default();
+    if lines != state.popup_lines {
+        state.popup_lines = lines;
+        state.dirty = true;
+        resize_panel(state);
+    }
+}
+
+/// Opens a named popup, anchored at `module` when the caller knows the trigger.
+pub(crate) fn open_popup(state: &mut State, name: &str, module: Option<usize>) {
+    let Some(_) = state.config.popup(name) else {
+        return;
+    };
+
+    let module = module
+        .filter(|index| {
+            state
+                .config
+                .modules
+                .get(*index)
+                .and_then(ModuleConfig::popup_name)
+                == Some(name)
+                && state.bar_layout.module_left(Some(*index)).is_some()
+        })
+        .or_else(|| {
+            state
                 .config
                 .modules
                 .iter()
-                .any(|module| module.kind == ModuleKind::Bluetooth))
-    {
+                .enumerate()
+                .find_map(|(index, module)| {
+                    (module.popup_name() == Some(name)
+                        && state.bar_layout.module_left(Some(index)).is_some())
+                    .then_some(index)
+                })
+        });
+
+    if module.is_none() {
+        // The built-in Bluetooth popup keeps working even if its module hit
+        // box was not recorded for some reason.
+        if name != "bluetooth" || !state.bar_layout.has_bluetooth() {
+            return;
+        }
+    }
+
+    if state.panel_open && state.popup_name == name && state.popup_module == module {
         return;
     }
 
-    state.panel_open = open;
+    state.popup_name = name.to_string();
+    state.popup_module = module;
+    state.panel_open = true;
+    state.animation_deadline = Some(Instant::now());
+    state.panel_close_deadline = None;
+    state.popup_next = Instant::now();
+    state.dirty = true;
+
+    if let Some((_, PopupSource::Bluetooth)) = state.config.popup(name) {
+        sync_bluetooth(state);
+    }
+    resize_panel(state);
+    refresh_popup(state, Instant::now(), true);
+}
+
+/// Closes the current popup and starts the reveal animation.
+pub(crate) fn close_panel(state: &mut State) {
+    if !state.panel_open {
+        return;
+    }
+    state.panel_open = false;
     state.animation_deadline = Some(Instant::now());
     state.panel_close_deadline = None;
     state.dirty = true;
-
-    if open {
-        sync_bluetooth(state);
-        resize_panel(state);
-    }
 }
 
 #[cfg(test)]
@@ -211,9 +334,16 @@ mod tests {
     #[test]
     fn panel_left_margin_follows_centered_bar() {
         let config = Config::default();
-        assert_eq!(panel_left_margin(&config, 1920, 229, Some(560)), 1020);
-        assert_eq!(panel_left_margin(&config, 1920, 800, Some(560)), 1020);
-        assert_eq!(panel_left_margin(&config, 0, 229, Some(560)), 0);
+        let panel = PanelConfig::default();
+        assert_eq!(
+            panel_left_margin(&config, &panel, 1920, 229, Some(560)),
+            1020
+        );
+        assert_eq!(
+            panel_left_margin(&config, &panel, 1920, 800, Some(560)),
+            1020
+        );
+        assert_eq!(panel_left_margin(&config, &panel, 0, 229, Some(560)), 0);
     }
 
     #[test]
@@ -221,11 +351,14 @@ mod tests {
         let config = Config::default();
         let measure = |text: &str| text.chars().count() as u32 * 12;
 
-        assert_eq!(panel_size(&config, &[], measure), (228, 66));
-        assert_eq!(panel_size(&config, &["X".to_string()], measure), (228, 66));
+        assert_eq!(panel_size(&config.panel, &[], 24, measure), (228, 66));
+        assert_eq!(
+            panel_size(&config.panel, &["X".to_string()], 24, measure),
+            (228, 66)
+        );
 
         let devices: Vec<String> = (0..5).map(|_| "A".repeat(30)).collect();
-        assert_eq!(panel_size(&config, &devices, measure), (384, 144));
+        assert_eq!(panel_size(&config.panel, &devices, 24, measure), (384, 144));
     }
 
     #[test]
@@ -237,6 +370,6 @@ mod tests {
         let measure = |text: &str| text.chars().count() as u32 * 12;
 
         let devices: Vec<String> = (0..5).map(|_| "A".repeat(5)).collect();
-        assert_eq!(panel_size(&config, &devices, measure), (100, 66));
+        assert_eq!(panel_size(&config.panel, &devices, 24, measure), (100, 66));
     }
 }

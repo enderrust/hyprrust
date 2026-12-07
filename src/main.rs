@@ -78,9 +78,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         .map_or(0, DbusMonitor::take_notifications);
     let mut text = TextRenderer::new(&config.font);
     let style = config.font.style(None);
-    let initial_panel = panel_size(&config, &initial_bluetooth.devices, |label| {
-        text.measure(label, style, None)
-    });
+    let initial_panel_config = config.popup_panel("bluetooth").cloned().unwrap_or_default();
+    let initial_panel = panel_size(
+        &initial_panel_config,
+        &initial_bluetooth.devices,
+        style.line_height.ceil() as u32,
+        |label| text.measure(label, style, None),
+    );
     let clock = clock_signature(&config.modules);
     let event_tick = tick_interval(&config.modules);
     let module_count = config.modules.len();
@@ -130,6 +134,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         bar_layout: Default::default(),
         bluetooth_on: initial_bluetooth.powered,
         bluetooth_devices: initial_bluetooth.devices,
+        popup_name: "bluetooth".to_string(),
+        popup_module: None,
+        popup_lines: Vec::new(),
+        popup_next: Instant::now(),
         panel_open: false,
         panel_progress: 0.0,
         animation_deadline: None,
@@ -199,9 +207,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     state.panel_width = panel_width;
     state.panel_height = panel_height;
     panel_layer.set_size(panel_width, panel_height);
-    panel_layer.set_anchor(panel_anchor(&state.config));
+    panel_layer.set_anchor(panel_anchor(&initial_panel_config));
     let (top, right, bottom, left) = panel_margins(
         &state.config,
+        &initial_panel_config,
         state.output_width,
         panel_width,
         state.panel_trigger_x,

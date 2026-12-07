@@ -38,8 +38,9 @@ it should not wake, poll, or hold memory.
   bars, or sparkline graphs, plus `custom` command modules.
 - Pointer actions (`exec:`, `reload_config`, panel toggle, workspace switch) and
   `[[module.state]]` predicate styling.
-- Theme variables via `[vars]`, and a Bluetooth panel with configurable shape,
-  border, shadow, and animation.
+- Theme variables via `[vars]`, and generic per-module popups (`bluetooth`,
+  `exec:` command output, or static rows) with configurable shape, border,
+  shadow, and animation. The Bluetooth device panel is the built-in default.
 - Live config reload; a broken file keeps the last good bar.
 - Event-driven Hyprland and D-Bus updates; no subprocesses for status.
 - Single shared-memory renderer with no GPU stack.
@@ -153,8 +154,9 @@ Modules can also style themselves as pills (`background`, `padding_x`,
 (`on_click`, `on_right_click`, `on_middle_click`, `on_scroll_*`, `on_hover`),
 and override styling with `[[module.state]]` predicates. A module can use a
 generic `source` instead of a `type` and draw it as a `label`, `bar`, or
-`graph`. See [the configuration guide](docs/configuration.md#modules) for the
-full schema.
+`graph`. Named `[[popup]]` tables can be attached to any module and show
+Bluetooth devices, command output, or static rows. See
+[the configuration guide](docs/configuration.md#modules) for the full schema.
 
 ## Layout
 
@@ -295,7 +297,9 @@ client against a private `dbus-daemon`; see `src/dbus.rs`.
 - Bluetooth hover is a convenience behavior: hovering the Bluetooth module opens
   the panel and click and hover share the same open state.
 - Groups share one pill between consecutive modules in the same zone. They are
-  not nested containers, and the Bluetooth panel is the only popup engine.
+  not nested containers.
+- One popup is open at a time. Popup `exec:` rows run synchronously when they
+  refresh, so a slow command can delay that tick.
 - Shell actions and `custom`/`exec:` commands run synchronously in the update
   tick; a slow command can delay that tick.
 - Battery expects a system-scope battery; device-scope batteries such as a
