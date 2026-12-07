@@ -1,6 +1,7 @@
 //! Shared runtime state and signal shutdown flag.
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant, SystemTime},
@@ -67,14 +68,20 @@ pub(crate) struct State {
     pub(crate) workspace_name: String,
     pub(crate) window_title: String,
     pub(crate) window_class: String,
+    pub(crate) active_window_address: Option<String>,
     pub(crate) workspace_occupied: Vec<String>,
     pub(crate) workspace_urgent: Vec<String>,
     pub(crate) workspace_monitor: WorkspaceMonitor,
     /// Cached output of every `custom`/`exec:` module, indexed by module.
     pub(crate) custom_outputs: Vec<String>,
     pub(crate) custom_next: Vec<Instant>,
-    /// Ring histories for graph renderers.
-    pub(crate) histories: Vec<Vec<u8>>,
+    /// Completed command output awaiting application on the event-loop thread.
+    pub(crate) command_results: std::sync::mpsc::Receiver<(usize, u64, String)>,
+    pub(crate) command_sender: std::sync::mpsc::Sender<(usize, u64, String)>,
+    pub(crate) command_running: HashMap<usize, u64>,
+    pub(crate) command_generation: u64,
+    /// Metric histories only for enabled graph sources; each holds at most 60 samples.
+    pub(crate) histories: Vec<std::collections::VecDeque<u8>>,
     /// Module under the pointer, for hover styling and `on_hover`.
     pub(crate) hover_module: Option<usize>,
     /// Signature of all configured clock formats, used to detect changes.

@@ -88,6 +88,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let clock = clock_signature(&config.runtime_modules);
     let event_tick = tick_interval(&config.runtime_modules);
     let module_count = config.runtime_modules.len();
+    let histories = metrics::graph_history_slots(&config.runtime_modules);
+    let (command_sender, command_results) = std::sync::mpsc::channel();
     let mut state = State {
         running: true,
         config,
@@ -118,12 +120,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         workspace_name: workspace.name,
         window_title: workspace.title,
         window_class: workspace.class,
+        active_window_address: workspace.active_address,
         workspace_occupied: workspace.occupied,
         workspace_urgent: workspace.urgent,
         workspace_monitor,
         custom_outputs: vec![String::new(); module_count],
         custom_next: vec![Instant::now(); module_count],
-        histories: vec![Vec::new(); 5],
+        command_results,
+        command_sender,
+        command_running: Default::default(),
+        command_generation: 0,
+        histories,
         hover_module: None,
         clock,
         metrics: initial_metrics,

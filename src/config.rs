@@ -682,7 +682,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self {
+        let mut config = Self {
             vars: HashMap::new(),
             bar: BarConfig::default(),
             font: FontConfig::default(),
@@ -691,7 +691,9 @@ impl Default for Config {
             modules: default_modules(),
             runtime_modules: Vec::new(),
             groups: Vec::new(),
-        }
+        };
+        config.normalize().expect("built-in config is valid");
+        config
     }
 }
 
@@ -1145,6 +1147,19 @@ mod tests {
     }
 
     #[test]
+    fn missing_config_uses_normalized_default_modules() {
+        let path =
+            std::env::temp_dir().join(format!("hyprrust-missing-config-{}", std::process::id()));
+        let config = Config::load_from(&path).unwrap();
+        assert!(
+            config
+                .runtime_modules
+                .iter()
+                .any(|module| module.kind == ModuleKind::Clock)
+        );
+    }
+
+    #[test]
     fn partial_config_only_overrides_named_values() {
         let config: Config = toml::from_str(
             r##"
@@ -1271,10 +1286,11 @@ mod tests {
         )
         .unwrap();
         let original = config.modules.clone();
+        let original_runtime = config.runtime_modules.clone();
 
         assert!(config.normalize().is_err());
         assert_eq!(config.modules, original);
-        assert!(config.runtime_modules.is_empty());
+        assert_eq!(config.runtime_modules, original_runtime);
         assert!(config.groups.is_empty());
     }
 

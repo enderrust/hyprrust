@@ -17,7 +17,7 @@ pub(crate) struct BarData<'a> {
     pub(crate) occupied: &'a [String],
     pub(crate) urgent: &'a [String],
     pub(crate) custom: &'a [String],
-    pub(crate) histories: &'a [Vec<u8>],
+    pub(crate) histories: &'a [std::collections::VecDeque<u8>],
     pub(crate) hovered_module: Option<usize>,
 }
 
@@ -102,7 +102,7 @@ struct Run {
     hovered: bool,
     render: RenderKind,
     fraction: Option<f32>,
-    history: Vec<u8>,
+    history: std::collections::VecDeque<u8>,
     /// Enclosing group ids, outermost first. Empty for a top-level module.
     groups: Vec<u32>,
 }
@@ -789,7 +789,7 @@ fn measure_module(
             hovered: false,
             render: RenderKind::Label,
             fraction: None,
-            history: Vec::new(),
+            history: std::collections::VecDeque::new(),
             groups: module.group_stack.clone(),
         }]);
     }
@@ -1652,7 +1652,7 @@ mod tests {
             hovered: false,
             render: RenderKind::Label,
             fraction: None,
-            history: Vec::new(),
+            history: std::collections::VecDeque::new(),
             groups: Vec::new(),
         }
     }
