@@ -270,7 +270,7 @@ pub(crate) fn open_popup(state: &mut State, name: &str, module: Option<usize>) {
         .filter(|index| {
             state
                 .config
-                .modules
+                .runtime_modules
                 .get(*index)
                 .and_then(ModuleConfig::popup_name)
                 == Some(name)
@@ -279,7 +279,7 @@ pub(crate) fn open_popup(state: &mut State, name: &str, module: Option<usize>) {
         .or_else(|| {
             state
                 .config
-                .modules
+                .runtime_modules
                 .iter()
                 .enumerate()
                 .find_map(|(index, module)| {

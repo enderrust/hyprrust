@@ -58,15 +58,15 @@ fn apply_config(state: &mut State, next: config::Config) {
         state.text.set_font(&state.config.font);
     }
 
-    state.clock = clock_signature(&state.config.modules);
-    state.tick_interval = tick_interval(&state.config.modules);
+    state.clock = clock_signature(&state.config.runtime_modules);
+    state.tick_interval = tick_interval(&state.config.runtime_modules);
     state.metrics_tick = 0;
     state
         .custom_outputs
-        .resize(state.config.modules.len(), String::new());
+        .resize(state.config.runtime_modules.len(), String::new());
     state
         .custom_next
-        .resize(state.config.modules.len(), Instant::now());
+        .resize(state.config.runtime_modules.len(), Instant::now());
 
     if layer_changed {
         // The protocol layer is selected when the surface is created.
@@ -99,7 +99,7 @@ fn apply_config(state: &mut State, next: config::Config) {
         let module_valid = state.popup_module.is_none_or(|index| {
             state
                 .config
-                .modules
+                .runtime_modules
                 .get(index)
                 .and_then(config::ModuleConfig::popup_name)
                 == Some(state.popup_name.as_str())
@@ -109,7 +109,7 @@ fn apply_config(state: &mut State, next: config::Config) {
         } else if state.popup_module.is_none() {
             state.popup_module = state
                 .config
-                .modules
+                .runtime_modules
                 .iter()
                 .position(|module| module.popup_name() == Some(state.popup_name.as_str()));
         }
@@ -117,7 +117,7 @@ fn apply_config(state: &mut State, next: config::Config) {
 
     if !state
         .config
-        .modules
+        .runtime_modules
         .iter()
         .any(|module| module.kind == config::ModuleKind::Bluetooth)
     {
@@ -158,8 +158,8 @@ fn push_history(state: &mut State) {
 fn update_custom(state: &mut State, now: Instant) {
     let mut changed = false;
 
-    for index in 0..state.config.modules.len() {
-        let module = &state.config.modules[index];
+    for index in 0..state.config.runtime_modules.len() {
+        let module = &state.config.runtime_modules[index];
         let command = module.command.as_deref().or_else(|| {
             module
                 .source
@@ -250,11 +250,11 @@ pub fn run(
 
             if state
                 .config
-                .modules
+                .runtime_modules
                 .iter()
                 .any(|module| module.kind == config::ModuleKind::Clock)
             {
-                let updated_clock = clock_signature(&state.config.modules);
+                let updated_clock = clock_signature(&state.config.runtime_modules);
                 if updated_clock != state.clock {
                     state.clock = updated_clock;
                     state.dirty = true;
@@ -266,7 +266,7 @@ pub fn run(
             }
 
             state.metrics_tick = state.metrics_tick.wrapping_add(1);
-            let needs = MetricNeeds::from_modules(&state.config.modules);
+            let needs = MetricNeeds::from_modules(&state.config.runtime_modules);
             let updated_metrics = sample_metrics(
                 &mut state.cpu_prev,
                 needs,

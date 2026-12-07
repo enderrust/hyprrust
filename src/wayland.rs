@@ -144,16 +144,17 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 let index = state.bar_layout.module_at(state.pointer_x, state.pointer_y);
 
                 if let Some(index) = index {
-                    let action = state
-                        .config
-                        .modules
-                        .get(index)
-                        .and_then(|module| match button {
-                            BTN_LEFT => module.on_click.as_deref(),
-                            BTN_RIGHT => module.on_right_click.as_deref(),
-                            BTN_MIDDLE => module.on_middle_click.as_deref(),
-                            _ => None,
-                        });
+                    let action =
+                        state
+                            .config
+                            .runtime_modules
+                            .get(index)
+                            .and_then(|module| match button {
+                                BTN_LEFT => module.on_click.as_deref(),
+                                BTN_RIGHT => module.on_right_click.as_deref(),
+                                BTN_MIDDLE => module.on_middle_click.as_deref(),
+                                _ => None,
+                            });
 
                     if let Some(action) = action.map(str::to_string) {
                         run_action(state, &action, Some(index));
@@ -165,7 +166,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     if button == BTN_LEFT
                         && let Some(popup) = state
                             .config
-                            .modules
+                            .runtime_modules
                             .get(index)
                             .and_then(config::ModuleConfig::popup_name)
                             .map(str::to_string)
@@ -188,7 +189,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 else {
                     return;
                 };
-                let action = state.config.modules.get(index).and_then(|module| {
+                let action = state.config.runtime_modules.get(index).and_then(|module| {
                     if value > 0.0 {
                         module.on_scroll_down.as_deref()
                     } else {
@@ -225,7 +226,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     if let Some(index) = hovered {
                         let action = state
                             .config
-                            .modules
+                            .runtime_modules
                             .get(index)
                             .and_then(|module| module.on_hover.as_deref())
                             .map(str::to_string);
@@ -238,7 +239,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 // Motion over the panel must not apply bar-local hit testing.
                 if state.pointer_on_bar {
                     let hover_popup = hovered.and_then(|index| {
-                        let module = state.config.modules.get(index)?;
+                        let module = state.config.runtime_modules.get(index)?;
                         module
                             .opens_on_hover()
                             .then(|| module.popup_name())
