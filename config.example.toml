@@ -121,6 +121,9 @@ animation_ms = 320
 #   render        label | bar | graph
 #   bar_height    bar/graph height
 #   group         modules with the same group share one pill
+#   type="group"  container that draws one styled pill around nested
+#                 [[module.modules]] blocks; accepts background, border_*,
+#                 radius, padding_x/padding_y, and inner_gap
 #   popup         name of a [[popup]] table opened by click (and hover if
 #                 popup_hover = true); Bluetooth defaults to "bluetooth"
 #   popup_hover   open the popup when the pointer enters the module
