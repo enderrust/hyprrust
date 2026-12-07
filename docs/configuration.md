@@ -88,6 +88,8 @@ block to remove the module.
 | `render` | `label` / `bar` / `graph` | How the value is drawn |
 | `bar_height` | integer | Minimum pill height |
 | `group` | string | Consecutive modules with the same group share one pill |
+| `popup` | string | Named popup opened by clicking this module |
+| `popup_hover` | bool | Open the popup on hover; defaults to true for Bluetooth |
 
 ### Pill styling
 
@@ -192,7 +194,7 @@ An action is one of:
 
 - `exec:<command>` or a raw shell command, run through `sh -c`.
 - `reload_config` re-reads the config file.
-- `toggle_popup:bluetooth` opens or closes the Bluetooth panel.
+- `toggle_popup:<name>` opens or closes the named popup.
 - `workspace:next` / `workspace:prev` dispatch through `hyprctl`.
 
 ```toml
@@ -227,6 +229,43 @@ color = "#a6e3a1"
 
 Predicates compare `value` (`<`, `<=`, `>`, `>=`, `==`, `!=`) or a named
 `state` (`state == "on"`, used by Bluetooth).
+
+### Popups
+
+Any module can open a named popup. A popup reuses every `[panel]` key for
+layout and colors (`title`, `format`, `padding_x`, `max_rows`, `radius`,
+`shadow_*`, `animation_ms`, and so on), plus these keys:
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `name` | string | Name referenced by a module's `popup` or `toggle_popup:<name>` |
+| `source` | string | `bluetooth`, `exec:<command>`, or `static` |
+| `interval` | integer | `exec:` refresh period in seconds; default `30` |
+| `lines` | array | Rows for `source = "static"` |
+
+`format` supports `{name}`, `{line}`, and the 1-based `{index}`. `exec:` output
+is split into one row per non-empty line. One popup is open at a time and it
+follows the module that opened it. The built-in `bluetooth` popup falls back to
+the `[panel]` table, so existing configs are unchanged.
+
+```toml
+[[popup]]
+name = "calendar"
+source = "exec:cal"
+title = "CALENDAR"
+format = "{line}"
+interval = 60
+max_rows = 8
+animation_ms = 120
+
+[[module]]
+zone = "center"
+type = "clock"
+popup = "calendar"
+```
+
+A module opens its popup on left click unless `on_click` is set. Bluetooth also
+opens on hover by default; set `popup_hover = false` to require a click.
 
 ### Groups
 

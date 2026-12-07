@@ -9,7 +9,7 @@ use std::process::Command;
 pub(crate) enum Action {
     Shell(String),
     Reload,
-    Bluetooth,
+    TogglePopup(String),
     WorkspaceNext,
     WorkspacePrevious,
 }
@@ -26,9 +26,13 @@ pub(crate) fn parse(action: &str) -> Option<Action> {
         return Some(Action::Shell(command.trim().to_string()));
     }
 
+    if let Some(name) = action.strip_prefix("toggle_popup:") {
+        let name = name.trim();
+        return (!name.is_empty()).then(|| Action::TogglePopup(name.to_string()));
+    }
+
     match action {
         "reload_config" => Some(Action::Reload),
-        "toggle_popup:bluetooth" => Some(Action::Bluetooth),
         "workspace:next" => Some(Action::WorkspaceNext),
         "workspace:prev" => Some(Action::WorkspacePrevious),
         _ => Some(Action::Shell(action.to_string())),
@@ -67,6 +71,27 @@ pub(crate) fn capture(command: &str) -> Option<String> {
         .map(str::trim)
         .find(|line| !line.is_empty())
         .map(str::to_string)
+}
+
+/// Runs a command and returns all non-empty output lines.
+pub(crate) fn capture_lines(command: &str) -> Option<Vec<String>> {
+    if command.trim().is_empty() {
+        return None;
+    }
+
+    let output = Command::new("sh").arg("-c").arg(command).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+
+    Some(
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
 }
 
 /// Sends a workspace navigation request through `hyprctl`.

@@ -58,7 +58,7 @@ pub(crate) struct State {
     /// Current panel surface size, driven by its text content.
     pub(crate) panel_width: u32,
     pub(crate) panel_height: u32,
-    /// x of the Bluetooth module that anchors the panel.
+    /// x of the module that anchors the open popup.
     pub(crate) panel_trigger_x: Option<u32>,
     // True when visible text changed and a redraw is pending.
     pub(crate) dirty: bool,
@@ -93,6 +93,12 @@ pub(crate) struct State {
     // Bluetooth indicator and expandable device panel.
     pub(crate) bluetooth_on: Option<bool>,
     pub(crate) bluetooth_devices: Vec<String>,
+    /// Name and module index of the popup currently shown by the panel.
+    pub(crate) popup_name: String,
+    pub(crate) popup_module: Option<usize>,
+    /// Rows and next refresh deadline for `exec:` popups.
+    pub(crate) popup_lines: Vec<String>,
+    pub(crate) popup_next: Instant,
     pub(crate) panel_open: bool,
     pub(crate) panel_progress: f32,
     pub(crate) animation_deadline: Option<Instant>,

@@ -16,9 +16,9 @@ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_l
 
 use crate::{
     actions::{self, Action},
-    config::{BarAlign, BarPosition, Config, LayerSetting},
+    config::{self, BarAlign, BarPosition, Config, LayerSetting},
     layout::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT},
-    panel::set_panel_open,
+    panel::{close_panel, open_popup},
     shm::{ShmBuffer, create_shm_buffer},
     state::{BarRole, PanelRole, State},
 };
@@ -156,24 +156,27 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                         });
 
                     if let Some(action) = action.map(str::to_string) {
-                        run_action(state, &action);
+                        run_action(state, &action, Some(index));
                         return;
                     }
-                }
 
-                if button == BTN_LEFT
-                    && state.bar_layout.over_bluetooth(
-                        state.pointer_x,
-                        state.pointer_y,
-                        state.config.bar.height,
-                    )
-                {
-                    let open = !state.panel_open;
-                    if !open {
-                        // Keep hover from reopening what the click just closed.
-                        state.hover_suppressed = true;
+                    // A module with a popup toggles it on left click unless a
+                    // configured action takes precedence.
+                    if button == BTN_LEFT
+                        && let Some(popup) = state
+                            .config
+                            .modules
+                            .get(index)
+                            .and_then(config::ModuleConfig::popup_name)
+                            .map(str::to_string)
+                    {
+                        if state.panel_open && state.popup_name == popup {
+                            state.hover_suppressed = true;
+                            close_panel(state);
+                        } else {
+                            open_popup(state, &popup, Some(index));
+                        }
                     }
-                    set_panel_open(state, open);
                 }
             }
             wl_pointer::Event::Axis { axis, value, .. } => {
@@ -193,7 +196,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     }
                 });
                 if let Some(action) = action.map(str::to_string) {
-                    run_action(state, &action);
+                    run_action(state, &action, Some(index));
                 }
             }
             wl_pointer::Event::Enter { surface, .. } => {
@@ -227,22 +230,34 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                             .and_then(|module| module.on_hover.as_deref())
                             .map(str::to_string);
                         if let Some(action) = action {
-                            run_action(state, &action);
+                            run_action(state, &action, Some(index));
                         }
                     }
                 }
 
                 // Motion over the panel must not apply bar-local hit testing.
                 if state.pointer_on_bar {
-                    if state.bar_layout.over_bluetooth(
-                        surface_x,
-                        surface_y,
-                        state.config.bar.height,
-                    ) {
+                    let hover_popup = hovered.and_then(|index| {
+                        let module = state.config.modules.get(index)?;
+                        module
+                            .opens_on_hover()
+                            .then(|| module.popup_name())
+                            .flatten()
+                            .map(|name| (index, name.to_string()))
+                    });
+
+                    let over_active_trigger =
+                        state.panel_open && hovered.is_some() && hovered == state.popup_module;
+
+                    if let Some((index, name)) = hover_popup {
                         if !state.hover_suppressed {
                             state.panel_close_deadline = None;
-                            set_panel_open(state, true);
+                            open_popup(state, &name, Some(index));
                         }
+                    } else if over_active_trigger {
+                        // A click-opened popup stays while the pointer is on
+                        // its trigger, even when hover opening is disabled.
+                        state.panel_close_deadline = None;
                     } else {
                         state.hover_suppressed = false;
                         if state.panel_open && state.panel_close_deadline.is_none() {
@@ -560,20 +575,21 @@ where
     create_shm_buffer(shm, width, height, qh, user_data)
 }
 
-/// Runs one parsed pointer action.
-fn run_action(state: &mut State, action: &str) {
+/// Runs one parsed pointer action. `source` is the module that triggered it.
+fn run_action(state: &mut State, action: &str, source: Option<usize>) {
     match actions::parse(action) {
         Some(Action::Shell(command)) => actions::spawn_shell(&command),
         Some(Action::Reload) => {
             // Clearing the mtime makes the next tick reload the file.
             state.config_mtime = None;
         }
-        Some(Action::Bluetooth) => {
-            let open = !state.panel_open;
-            if !open {
+        Some(Action::TogglePopup(name)) => {
+            if state.panel_open && state.popup_name == name {
                 state.hover_suppressed = true;
+                close_panel(state);
+            } else {
+                open_popup(state, &name, source);
             }
-            set_panel_open(state, open);
         }
         Some(Action::WorkspaceNext) => actions::dispatch_workspace(true),
         Some(Action::WorkspacePrevious) => actions::dispatch_workspace(false),

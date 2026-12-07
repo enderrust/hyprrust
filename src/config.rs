@@ -354,6 +354,23 @@ pub struct PanelConfig {
     pub animation_ms: u64,
 }
 
+impl PanelConfig {
+    /// Clamps values that would panic or render nothing.
+    fn normalize(&mut self) {
+        self.padding_x = self.padding_x.min(2048);
+        self.padding_y = self.padding_y.min(2048);
+        self.min_width = self.min_width.clamp(1, 8192);
+        self.max_width = self.max_width.clamp(self.min_width, 8192);
+        self.max_rows = self.max_rows.clamp(1, 64);
+        self.max_width = self.max_width.max(self.min_width);
+        self.radius = self.radius.min(1024);
+        self.border_width = self.border_width.min(64);
+        self.shadow_size = self.shadow_size.min(64);
+        self.shadow_offset_y = self.shadow_offset_y.clamp(-64, 64);
+        self.animation_ms = self.animation_ms.clamp(0, 10_000);
+    }
+}
+
 impl Default for PanelConfig {
     fn default() -> Self {
         Self {
@@ -383,6 +400,33 @@ impl Default for PanelConfig {
             animation_ms: 320,
         }
     }
+}
+
+/// A named popup attached to any module.
+///
+/// Layout, colors, and animation reuse [`PanelConfig`]. `source` selects the
+/// rows: `bluetooth`, `exec:<command>`, or `static` with an explicit `lines`
+/// list. An empty source means `bluetooth` for the built-in name and `static`
+/// otherwise.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PopupConfig {
+    pub name: String,
+    #[serde(default)]
+    pub source: String,
+    /// Refresh period for `exec:` popups, in seconds.
+    pub interval: Option<u64>,
+    /// Static rows for `source = "static"`.
+    pub lines: Option<Vec<String>>,
+    #[serde(flatten)]
+    pub panel: PanelConfig,
+}
+
+/// Popup content selection, borrowed from the active configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PopupSource<'a> {
+    Bluetooth,
+    Exec(&'a str),
+    Static(&'a [String]),
 }
 
 /// One bar module. Order in the file is render order inside its zone.
@@ -464,6 +508,10 @@ pub struct ModuleConfig {
     pub bar_height: Option<u32>,
     /// Modules sharing a group name draw behind one shared pill.
     pub group: Option<String>,
+    /// Popup opened by clicking or hovering this module.
+    pub popup: Option<String>,
+    /// Open this module's popup on hover. Defaults to true for Bluetooth.
+    pub popup_hover: Option<bool>,
     /// Threshold/styling overrides evaluated after the base style.
     #[serde(default, rename = "state")]
     pub states: Vec<StateRule>,
@@ -478,6 +526,19 @@ impl ModuleConfig {
 
     pub(crate) fn text_color(&self) -> Color {
         self.color.unwrap_or_else(|| self.kind.default_color())
+    }
+
+    /// Popup attached to this module. Bluetooth keeps its built-in panel.
+    pub(crate) fn popup_name(&self) -> Option<&str> {
+        self.popup
+            .as_deref()
+            .or_else(|| (self.kind == ModuleKind::Bluetooth).then_some("bluetooth"))
+    }
+
+    /// Whether hovering should open the attached popup.
+    pub(crate) fn opens_on_hover(&self) -> bool {
+        self.popup_hover
+            .unwrap_or(self.kind == ModuleKind::Bluetooth)
     }
 
     /// True when the workspace module should render one pill per workspace
@@ -550,6 +611,8 @@ impl ModuleConfig {
             render: None,
             bar_height: None,
             group: None,
+            popup: None,
+            popup_hover: None,
             states: Vec::new(),
         }
     }
@@ -565,6 +628,8 @@ pub struct Config {
     pub bar: BarConfig,
     pub font: FontConfig,
     pub panel: PanelConfig,
+    #[serde(rename = "popup", default)]
+    pub popups: Vec<PopupConfig>,
     #[serde(rename = "module", default = "default_modules")]
     pub modules: Vec<ModuleConfig>,
 }
@@ -576,6 +641,7 @@ impl Default for Config {
             bar: BarConfig::default(),
             font: FontConfig::default(),
             panel: PanelConfig::default(),
+            popups: Vec::new(),
             modules: default_modules(),
         }
     }
@@ -636,6 +702,35 @@ fn default_modules() -> Vec<ModuleConfig> {
 }
 
 impl Config {
+    /// Resolves a popup by name. `bluetooth` falls back to the legacy
+    /// `[panel]` table, so existing configs keep their panel unchanged.
+    pub(crate) fn popup(&self, name: &str) -> Option<(&PanelConfig, PopupSource<'_>)> {
+        if let Some(popup) = self.popups.iter().find(|popup| popup.name == name) {
+            let source = popup.source.trim();
+            let source = if source.is_empty() {
+                if popup.name == "bluetooth" {
+                    PopupSource::Bluetooth
+                } else {
+                    PopupSource::Static(popup.lines.as_deref().unwrap_or(&[]))
+                }
+            } else if source == "bluetooth" {
+                PopupSource::Bluetooth
+            } else if let Some(command) = source.strip_prefix("exec:") {
+                PopupSource::Exec(command.trim())
+            } else {
+                PopupSource::Static(popup.lines.as_deref().unwrap_or(&[]))
+            };
+            return Some((&popup.panel, source));
+        }
+
+        (name == "bluetooth").then_some((&self.panel, PopupSource::Bluetooth))
+    }
+
+    /// Popup layout by name, using the legacy panel for `bluetooth`.
+    pub(crate) fn popup_panel(&self, name: &str) -> Option<&PanelConfig> {
+        self.popup(name).map(|(panel, _)| panel)
+    }
+
     /// Clamps values that would panic or render nothing, and rejects unsafe ones.
     fn normalize(&mut self) -> Result<(), String> {
         self.bar.width = self.bar.width.clamp(1, 8192);
@@ -662,20 +757,44 @@ impl Config {
             return Err(format!("font.path does not exist: {}", path.display()));
         }
 
-        self.panel.padding_x = self.panel.padding_x.min(2048);
-        self.panel.padding_y = self.panel.padding_y.min(2048);
-        self.panel.min_width = self.panel.min_width.clamp(1, 8192);
-        self.panel.max_width = self.panel.max_width.clamp(self.panel.min_width, 8192);
-        self.panel.max_rows = self.panel.max_rows.clamp(1, 64);
-        self.panel.max_width = self.panel.max_width.max(self.panel.min_width);
-        self.panel.radius = self.panel.radius.min(1024);
-        self.panel.border_width = self.panel.border_width.min(64);
-        self.panel.shadow_size = self.panel.shadow_size.min(64);
-        self.panel.shadow_offset_y = self.panel.shadow_offset_y.clamp(-64, 64);
-        self.panel.animation_ms = self.panel.animation_ms.clamp(0, 10_000);
+        self.panel.normalize();
 
         if self.modules.len() > 256 {
             return Err("too many modules (maximum 256)".to_string());
+        }
+
+        if self.popups.len() > 32 {
+            return Err("too many popups (maximum 32)".to_string());
+        }
+
+        let mut popup_names = std::collections::HashSet::new();
+        for popup in &mut self.popups {
+            popup.name = popup.name.trim().to_string();
+            if popup.name.is_empty() {
+                return Err("popup.name must not be empty".to_string());
+            }
+            if !popup_names.insert(popup.name.clone()) {
+                return Err(format!("duplicate popup name: {}", popup.name));
+            }
+            let source = popup.source.trim();
+            if !source.is_empty()
+                && source != "bluetooth"
+                && source != "static"
+                && !source.starts_with("exec:")
+            {
+                return Err(format!(
+                    "popup {} has unknown source {:?}; use bluetooth, exec:<command>, or static",
+                    popup.name, popup.source
+                ));
+            }
+            if source == "static" && popup.lines.is_none() {
+                return Err(format!(
+                    "popup {} uses static source without lines",
+                    popup.name
+                ));
+            }
+            popup.interval = popup.interval.map(|seconds| seconds.clamp(1, 86_400));
+            popup.panel.normalize();
         }
 
         for module in &mut self.modules {
@@ -945,6 +1064,81 @@ mod tests {
         );
         assert!(expanded.contains("background = \"#112233\""));
         assert!(expanded.contains("radius = 12"));
+    }
+
+    #[test]
+    fn popups_parse_with_shared_panel_fields() {
+        let mut config: Config = toml::from_str(
+            r##"
+            [[popup]]
+            name = "calendar"
+            source = "exec:date +%d"
+            title = "CALENDAR"
+            max_rows = 2
+            background = "#222222"
+            animation_ms = 120
+
+            [[module]]
+            type = "clock"
+            zone = "center"
+            popup = "calendar"
+            popup_hover = true
+            "##,
+        )
+        .unwrap();
+        config.normalize().unwrap();
+
+        let popup = config.popup("calendar").unwrap();
+        assert_eq!(popup.0.title, "CALENDAR");
+        assert_eq!(popup.0.max_rows, 2);
+        assert_eq!(popup.0.animation_ms, 120);
+        assert_eq!(popup.0.background, Color::new(0x22, 0x22, 0x22, 255));
+        assert_eq!(popup.1, PopupSource::Exec("date +%d"));
+        assert_eq!(config.modules[0].popup_name(), Some("calendar"));
+        assert!(config.modules[0].opens_on_hover());
+    }
+
+    #[test]
+    fn bluetooth_popup_falls_back_to_panel() {
+        let config = Config::default();
+        let (panel, source) = config.popup("bluetooth").unwrap();
+        assert_eq!(*panel, config.panel);
+        assert_eq!(source, PopupSource::Bluetooth);
+    }
+
+    #[test]
+    fn bad_popup_sources_are_rejected() {
+        let mut config: Config = toml::from_str(
+            r##"
+            [[popup]]
+            name = "bad"
+            source = "wat"
+            "##,
+        )
+        .unwrap();
+        assert!(config.normalize().is_err());
+
+        let mut config: Config = toml::from_str(
+            r##"
+            [[popup]]
+            name = "static"
+            source = "static"
+            "##,
+        )
+        .unwrap();
+        assert!(config.normalize().is_err());
+
+        let mut config: Config = toml::from_str(
+            r##"
+            [[popup]]
+            name = "dup"
+
+            [[popup]]
+            name = "dup"
+            "##,
+        )
+        .unwrap();
+        assert!(config.normalize().is_err());
     }
 
     #[test]

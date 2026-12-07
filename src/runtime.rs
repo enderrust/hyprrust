@@ -12,7 +12,7 @@ use wayland_client::Connection;
 use crate::{
     actions, config,
     metrics::{MetricNeeds, WorkspaceInfo, clock_signature, sample_metrics, tick_interval},
-    panel::{panel_anchor, resize_panel, set_panel_open, update_panel_margin},
+    panel::{close_panel, panel_anchor, refresh_popup, resize_panel, update_panel_margin},
     render::maybe_render,
     state::{State, shutdown_requested},
     wayland::{apply_bar_geometry, pump_session_bus, pump_system_bus},
@@ -52,7 +52,7 @@ fn apply_config(state: &mut State, next: config::Config) {
     let font_changed = old.font != state.config.font;
     let bar_changed = old.bar != state.config.bar;
     let layer_changed = old.bar.layer != state.config.bar.layer;
-    let panel_changed = old.panel != state.config.panel;
+    let panel_changed = old.panel != state.config.panel || old.popups != state.config.popups;
 
     if font_changed {
         state.text.set_font(&state.config.font);
@@ -79,12 +79,39 @@ fn apply_config(state: &mut State, next: config::Config) {
     }
 
     if panel_changed {
+        let panel = state
+            .config
+            .popup_panel(&state.popup_name)
+            .cloned()
+            .unwrap_or_default();
         if let Some(layer_surface) = state.panel_layer.as_ref() {
-            layer_surface.set_anchor(panel_anchor(&state.config));
+            layer_surface.set_anchor(panel_anchor(&panel));
         }
         update_panel_margin(state);
         if state.panel_open {
             resize_panel(state);
+        }
+    }
+
+    // Close a popup that no longer exists or lost its trigger module.
+    if state.panel_open {
+        let popup_exists = state.config.popup(&state.popup_name).is_some();
+        let module_valid = state.popup_module.is_none_or(|index| {
+            state
+                .config
+                .modules
+                .get(index)
+                .and_then(config::ModuleConfig::popup_name)
+                == Some(state.popup_name.as_str())
+        });
+        if !popup_exists || !module_valid {
+            close_panel(state);
+        } else if state.popup_module.is_none() {
+            state.popup_module = state
+                .config
+                .modules
+                .iter()
+                .position(|module| module.popup_name() == Some(state.popup_name.as_str()));
         }
     }
 
@@ -97,8 +124,10 @@ fn apply_config(state: &mut State, next: config::Config) {
         // Drop a stale hit box before the next frame so pointer input cannot
         // reopen a panel whose anchor module no longer exists.
         state.bar_layout.bluetooth_boxes.clear();
-        state.panel_trigger_x = None;
-        set_panel_open(state, false);
+        if state.popup_name == "bluetooth" {
+            state.panel_trigger_x = None;
+            close_panel(state);
+        }
     }
 
     state.dirty = true;
@@ -251,6 +280,7 @@ pub fn run(
             }
             push_history(state);
             update_custom(state, now);
+            refresh_popup(state, now, false);
 
             while next_tick <= now {
                 next_tick += state.tick_interval;
@@ -267,17 +297,22 @@ pub fn run(
             && now >= deadline
         {
             state.panel_close_deadline = None;
-            set_panel_open(state, false);
+            close_panel(state);
         }
 
         if state.animation_deadline.is_none()
             && state.panel_progress != if state.panel_open { 1.0 } else { 0.0 }
         {
             let target = if state.panel_open { 1.0 } else { 0.0 };
-            let step = if state.config.panel.animation_ms == 0 {
+            let animation_ms = state
+                .config
+                .popup_panel(&state.popup_name)
+                .map(|panel| panel.animation_ms)
+                .unwrap_or(0);
+            let step = if animation_ms == 0 {
                 1.0
             } else {
-                (40.0 / state.config.panel.animation_ms as f32).max(0.01)
+                (40.0 / animation_ms as f32).max(0.01)
             };
             state.panel_progress = if state.panel_progress < target {
                 (state.panel_progress + step).min(target)

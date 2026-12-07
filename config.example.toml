@@ -71,6 +71,25 @@ shadow_color = "#00000000"
 shadow_offset_y = 0
 animation_ms = 320
 
+# Any module can open a named popup. Popups use the same layout keys as
+# [panel] above. Sources: "bluetooth", "exec:<command>", or "static" with
+# lines = ["one", "two"]. "bluetooth" without a [[popup]] uses [panel].
+#
+# [[popup]]
+# name = "calendar"
+# source = "exec:cal"
+# title = "CALENDAR"
+# format = "{line}"
+# interval = 60
+# min_width = 220
+# max_rows = 8
+#
+# [[module]]
+# zone = "center"
+# type = "clock"
+# popup = "calendar"
+# popup_hover = false
+
 # Modules render in file order inside their zone. Delete a block to hide it.
 # Common fields:
 #   zone          left | center | right
@@ -102,6 +121,9 @@ animation_ms = 320
 #   render        label | bar | graph
 #   bar_height    bar/graph height
 #   group         modules with the same group share one pill
+#   popup         name of a [[popup]] table opened by click (and hover if
+#                 popup_hover = true); Bluetooth defaults to "bluetooth"
+#   popup_hover   open the popup when the pointer enters the module
 #   on_click / on_right_click / on_middle_click / on_hover  shell commands
 #   on_scroll_up / on_scroll_down  shell commands
 #   command / interval  custom module command and refresh seconds
