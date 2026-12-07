@@ -32,11 +32,6 @@ use crate::{
 /// Subset to Latin, punctuation, and symbols at weight 600 and optical size 20
 /// to keep it under 100 KB. Missing glyphs trigger a one-time system scan.
 const FONT: &[u8] = include_bytes!("../assets/fonts/GoogleSansFlex-SemiBold.ttf");
-/// Clear the glyph cache after this many draws.
-///
-/// shortcut: time-based bound, not an LRU; replace if profiling shows the
-/// cache still grows too much within one window.
-const CACHE_RESET_DRAWS: u64 = 4096;
 /// Upper bound for cached raster images.
 const MAX_GLYPHS: usize = 4096;
 /// Upper bound for fitted labels.
@@ -79,7 +74,6 @@ pub struct TextRenderer {
     glyphs: HashMap<(CacheKey, u32, u16), swash::scale::image::Image>,
     /// Last shaped line, reused by `measure` and `draw` in the same frame.
     layout: Option<(u64, u32, u16, Option<u64>, Layout)>,
-    draws: u64,
     /// Fitted strings keyed by a text hash, maximum width, size, and weight.
     /// The value keeps the source text so a hash collision cannot return the
     /// wrong label.
@@ -99,7 +93,6 @@ impl TextRenderer {
             scale: ScaleContext::new(),
             glyphs: HashMap::new(),
             layout: None,
-            draws: 0,
             fits: HashMap::new(),
         };
         renderer.set_font(font);
@@ -256,15 +249,6 @@ impl TextRenderer {
                 }
                 swash::scale::image::Content::SubpixelMask => {}
             }
-        }
-
-        self.draws += 1;
-        if self.draws % CACHE_RESET_DRAWS == 0 {
-            self.glyphs.clear();
-            self.glyphs.shrink_to_fit();
-            self.fits.clear();
-            self.fits.shrink_to_fit();
-            self.layout = None;
         }
     }
 

@@ -1,6 +1,7 @@
 //! Clock, system metrics, and Hyprland workspace label.
 
 use std::{
+    collections::VecDeque,
     fs::{self, File},
     io::{BufRead, BufReader, Read, Write},
     net::Shutdown,
@@ -20,6 +21,7 @@ pub(crate) struct WorkspaceInfo {
     pub(crate) name: String,
     pub(crate) title: String,
     pub(crate) class: String,
+    pub(crate) active_address: Option<String>,
     /// Workspaces that currently exist (occupied or active).
     pub(crate) occupied: Vec<String>,
     /// Workspaces that signalled urgency.
@@ -151,7 +153,10 @@ impl WorkspaceMonitor {
 
     /// Applies one Hyprland event line and reports whether the label changed.
     fn apply_event(&mut self, line: &str) -> bool {
-        if let Some(name) = line.strip_prefix("workspace>>") {
+        if let Some(rest) = line.strip_prefix("workspacev2>>") {
+            let Some((_, name)) = rest.split_once(',') else {
+                return false;
+            };
             let name = clean_label(name);
             if name.is_empty() {
                 return false;
@@ -169,7 +174,10 @@ impl WorkspaceMonitor {
             return changed;
         }
 
-        if let Some(name) = line.strip_prefix("createworkspace>>") {
+        if let Some(rest) = line.strip_prefix("createworkspacev2>>") {
+            let Some((_, name)) = rest.split_once(',') else {
+                return false;
+            };
             let name = clean_label(name);
             if name.is_empty() || self.info.occupied.iter().any(|entry| entry == &name) {
                 return false;
@@ -178,21 +186,15 @@ impl WorkspaceMonitor {
             return true;
         }
 
-        if let Some(name) = line.strip_prefix("destroyworkspace>>") {
+        if let Some(rest) = line.strip_prefix("destroyworkspacev2>>") {
+            let Some((_, name)) = rest.split_once(',') else {
+                return false;
+            };
             let name = clean_label(name);
             let before = self.info.occupied.len();
             self.info.occupied.retain(|entry| entry != &name);
             self.info.urgent.retain(|entry| entry != &name);
             return self.info.occupied.len() != before;
-        }
-
-        if let Some(name) = line.strip_prefix("urgent>>") {
-            let name = clean_label(name);
-            if name.is_empty() || self.info.urgent.iter().any(|entry| entry == &name) {
-                return false;
-            }
-            self.info.urgent.push(name);
-            return true;
         }
 
         if let Some(rest) = line.strip_prefix("activewindow>>") {
@@ -204,7 +206,8 @@ impl WorkspaceMonitor {
             } else {
                 title
             };
-            if class == self.info.class && title == self.info.title {
+            let address_changed = self.info.active_address.take().is_some();
+            if class == self.info.class && title == self.info.title && !address_changed {
                 return false;
             }
             self.info.class = class;
@@ -212,7 +215,22 @@ impl WorkspaceMonitor {
             return true;
         }
 
-        if let Some(title) = line.strip_prefix("windowtitle>>") {
+        if let Some(address) = line.strip_prefix("activewindowv2>>") {
+            let address = (!address.is_empty()).then(|| address.to_string());
+            if self.info.active_address == address {
+                return false;
+            }
+            self.info.active_address = address;
+            return true;
+        }
+
+        if let Some(rest) = line.strip_prefix("windowtitlev2>>") {
+            let Some((address, title)) = rest.split_once(',') else {
+                return false;
+            };
+            if self.info.active_address.as_deref() != Some(address) {
+                return false;
+            }
             let title = clean_label(title);
             let title = if title.is_empty() && !self.info.class.is_empty() {
                 self.info.class.clone()
@@ -224,6 +242,11 @@ impl WorkspaceMonitor {
             }
             self.info.title = title;
             return true;
+        }
+
+        // `windowtitle>>` contains the window address, not its title.
+        if line.starts_with("windowtitle>>") {
+            return false;
         }
 
         false
@@ -393,10 +416,79 @@ pub(crate) struct MetricNeeds {
     battery: bool,
 }
 
+/// Allocates histories only for metrics used by graph modules.
+pub(crate) fn graph_history_slots(modules: &[ModuleConfig]) -> Vec<VecDeque<u8>> {
+    let mut slots = vec![false; 5];
+    for module in modules {
+        if module.render == Some(crate::config::RenderKind::Graph)
+            && let Some(index) = metric_history_index(module)
+        {
+            slots[index] = true;
+        }
+    }
+    slots
+        .into_iter()
+        .map(|enabled| {
+            if enabled {
+                VecDeque::with_capacity(60)
+            } else {
+                VecDeque::new()
+            }
+        })
+        .collect()
+}
+
+fn metric_history_index(module: &ModuleConfig) -> Option<usize> {
+    match module.source.as_deref() {
+        Some("sys.cpu") => Some(0),
+        Some("sys.ram") => Some(1),
+        Some("sys.temp") => Some(2),
+        Some("sys.storage") => Some(3),
+        Some("sys.battery") => Some(4),
+        Some(_) => None,
+        None => match module.kind {
+            ModuleKind::Cpu => Some(0),
+            ModuleKind::Ram => Some(1),
+            ModuleKind::Temp => Some(2),
+            ModuleKind::Storage => Some(3),
+            ModuleKind::Battery => Some(4),
+            _ => None,
+        },
+    }
+}
+
+#[cfg(test)]
+mod graph_history_tests {
+    use super::*;
+
+    #[test]
+    fn only_graph_metrics_allocate_history() {
+        let mut cpu: ModuleConfig =
+            toml::from_str("zone='left'\ntype='cpu'\nrender='graph'\n").unwrap();
+        cpu.render = Some(crate::config::RenderKind::Graph);
+        let ram: ModuleConfig = toml::from_str("zone='right'\ntype='ram'\n").unwrap();
+        let slots = graph_history_slots(&[cpu, ram]);
+        assert_eq!(slots.len(), 5);
+        assert!(slots[0].capacity() >= 60);
+        assert!(slots[1].is_empty());
+    }
+}
+
 impl MetricNeeds {
     pub(crate) fn from_modules(modules: &[ModuleConfig]) -> Self {
         let mut needs = Self::default();
         for module in modules {
+            if let Some(source) = module.source.as_deref() {
+                match source {
+                    "sys.cpu" => needs.cpu = true,
+                    "sys.ram" => needs.ram = true,
+                    "sys.temp" => needs.temp = true,
+                    "sys.storage" => needs.storage = true,
+                    "sys.battery" => needs.battery = true,
+                    _ => {}
+                }
+                continue;
+            }
             match module.kind {
                 ModuleKind::Cpu => needs.cpu = true,
                 ModuleKind::Ram => needs.ram = true,
@@ -815,11 +907,12 @@ pub(crate) fn workspace_status() -> WorkspaceInfo {
         .and_then(|json| json_string(&json, "name"))
         .unwrap_or_else(|| "?".to_string());
 
-    let (title, class) = hypr_json("j/activewindow")
+    let (title, class, active_address) = hypr_json("j/activewindow")
         .map(|json| {
             (
                 json_string(&json, "title").unwrap_or_default(),
                 json_string(&json, "class").unwrap_or_default(),
+                json_string(&json, "address"),
             )
         })
         .unwrap_or_default();
@@ -843,6 +936,7 @@ pub(crate) fn workspace_status() -> WorkspaceInfo {
         name,
         title,
         class,
+        active_address,
         occupied,
         urgent: Vec::new(),
     }
@@ -938,14 +1032,29 @@ mod tests {
             next_retry: Instant::now(),
         };
 
-        assert!(monitor.apply_event("workspace>>2"));
+        assert!(!monitor.apply_event("workspace>>55ac6a876d40"));
+        assert!(monitor.apply_event("workspacev2>>0x55ac6a876d40,2"));
         assert_eq!(monitor.info.name, "2");
+        assert!(!monitor.apply_event("createworkspace>>55ac6a876d40"));
+        assert!(!monitor.apply_event("urgent>>55ac6a876d40"));
+        assert!(monitor.apply_event("createworkspacev2>>0x55ac6a876d40,3"));
+        assert!(
+            !monitor
+                .info
+                .occupied
+                .contains(&"0x55ac6a876d40".to_string())
+        );
+        assert!(monitor.apply_event("destroyworkspacev2>>0x55ac6a876d40,3"));
         assert!(monitor.apply_event("activewindow>>kitty,Terminal"));
         assert_eq!(monitor.info.class, "kitty");
         assert_eq!(monitor.info.title, "Terminal");
-        assert!(monitor.apply_event("windowtitle>>New title"));
+        assert!(!monitor.apply_event("windowtitle>>55ac6a876d40"));
+        assert_eq!(monitor.info.title, "Terminal");
+        assert!(monitor.apply_event("activewindowv2>>55ac6a876d40"));
+        assert!(monitor.apply_event("windowtitlev2>>55ac6a876d40,New title"));
         assert_eq!(monitor.info.title, "New title");
-        assert!(!monitor.apply_event("windowtitle>>New title"));
+        assert!(!monitor.apply_event("windowtitlev2>>different-address,Wrong title"));
+        assert_eq!(monitor.info.title, "New title");
         assert!(!monitor.apply_event("focusedmon>>DP-1,1"));
         assert!(!monitor.apply_event(""));
     }
@@ -989,5 +1098,13 @@ mod tests {
         assert!(value.as_bytes()[2] == b':' && value.as_bytes()[5] == b':');
         assert_eq!(format_clock("%H:%M").len(), 5);
         assert_eq!(format_clock(""), "");
+    }
+
+    #[test]
+    fn generic_system_sources_request_their_metrics() {
+        let module: ModuleConfig = toml::from_str("zone='left'\nsource='sys.cpu'\n").unwrap();
+        let needs = MetricNeeds::from_modules(&[module]);
+        assert!(needs.cpu);
+        assert!(!needs.ram);
     }
 }

@@ -67,6 +67,10 @@ fn apply_config(state: &mut State, next: config::Config) {
     state
         .custom_next
         .resize(state.config.runtime_modules.len(), Instant::now());
+    state.custom_outputs.fill(String::new());
+    state.custom_next.fill(Instant::now());
+    state.command_generation = state.command_generation.wrapping_add(1);
+    state.histories = crate::metrics::graph_history_slots(&state.config.runtime_modules);
 
     if layer_changed {
         // The protocol layer is selected when the surface is created.
@@ -136,7 +140,6 @@ fn apply_config(state: &mut State, next: config::Config) {
 
 /// Appends the current metrics to the graph histories.
 fn push_history(state: &mut State) {
-    const LIMIT: usize = 60;
     let values = [
         state.metrics.cpu,
         state.metrics.ram,
@@ -146,17 +149,53 @@ fn push_history(state: &mut State) {
     ];
 
     for (history, value) in state.histories.iter_mut().zip(values) {
-        let Some(value) = value else { continue };
-        if history.len() >= LIMIT {
-            history.remove(0);
+        if history.capacity() == 0 {
+            continue;
         }
-        history.push(value.min(100) as u8);
+        let Some(value) = value else { continue };
+        push_history_value(history, value);
+    }
+}
+
+fn push_history_value(history: &mut std::collections::VecDeque<u8>, value: u32) {
+    const LIMIT: usize = 60;
+    if history.len() == LIMIT {
+        history.pop_front();
+    }
+    history.push_back(value.min(100) as u8);
+}
+
+#[cfg(test)]
+mod history_tests {
+    use std::collections::VecDeque;
+
+    #[test]
+    fn bounded_history_discards_oldest_sample() {
+        let mut history: VecDeque<u8> = (0..60).collect();
+        super::push_history_value(&mut history, 99);
+        assert_eq!(history.len(), 60);
+        assert_eq!(history.front(), Some(&1));
+        assert_eq!(history.back(), Some(&99));
     }
 }
 
 /// Runs due `custom` modules and `exec:` sources, caching their first line.
 fn update_custom(state: &mut State, now: Instant) {
     let mut changed = false;
+
+    while let Ok((index, generation, output)) = state.command_results.try_recv() {
+        if state.command_running.get(&index) == Some(&generation) {
+            state.command_running.remove(&index);
+        }
+        if generation == state.command_generation {
+            if let Some(slot) = state.custom_outputs.get_mut(index)
+                && *slot != output
+            {
+                *slot = output;
+                changed = true;
+            }
+        }
+    }
 
     for index in 0..state.config.runtime_modules.len() {
         let module = &state.config.runtime_modules[index];
@@ -172,19 +211,23 @@ fn update_custom(state: &mut State, now: Instant) {
         if now < next {
             continue;
         }
+        if state.command_running.contains_key(&index) {
+            continue;
+        }
 
         let interval = Duration::from_secs(module.interval.unwrap_or(30));
         if let Some(slot) = state.custom_next.get_mut(index) {
             *slot = now + interval;
         }
 
-        let output = actions::capture(command).unwrap_or_default();
-        if let Some(slot) = state.custom_outputs.get_mut(index)
-            && *slot != output
-        {
-            *slot = output;
-            changed = true;
-        }
+        let command = command.to_string();
+        let sender = state.command_sender.clone();
+        let generation = state.command_generation;
+        state.command_running.insert(index, generation);
+        std::thread::spawn(move || {
+            let output = actions::capture(&command).unwrap_or_default();
+            let _ = sender.send((index, generation, output));
+        });
     }
 
     if changed {
@@ -200,12 +243,14 @@ fn apply_workspace(state: &mut State, workspace: WorkspaceInfo) {
         && workspace.occupied == state.workspace_occupied
         && workspace.urgent == state.workspace_urgent
     {
+        state.active_window_address = workspace.active_address;
         return;
     }
 
     state.workspace_name = workspace.name;
     state.window_title = workspace.title;
     state.window_class = workspace.class;
+    state.active_window_address = workspace.active_address;
     state.workspace_occupied = workspace.occupied;
     state.workspace_urgent = workspace.urgent;
     state.dirty = true;

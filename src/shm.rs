@@ -104,10 +104,7 @@ where
     D: Send + Sync + 'static,
     State: Dispatch<wl_buffer::WlBuffer, D>,
 {
-    // Keep dimensions within the range expected by the fixed bar layout and
-    // the 32-bit offset arithmetic in `fill_rect`.
-    let width = width.clamp(1, 4096);
-    let height = height.clamp(1, 4096);
+    // Callers set the Wayland surface to these same dimensions.
 
     let stride = width
         .checked_mul(4)
