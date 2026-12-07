@@ -58,7 +58,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let mut cpu_prev = metrics::cpu_sample();
     let mut metric_paths = metrics::MetricPaths::default();
-    let needs = MetricNeeds::from_modules(&config.modules);
+    let needs = MetricNeeds::from_modules(&config.runtime_modules);
     let initial_metrics = sample_metrics(
         &mut cpu_prev,
         needs,
@@ -85,9 +85,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         style.line_height.ceil() as u32,
         |label| text.measure(label, style, None),
     );
-    let clock = clock_signature(&config.modules);
-    let event_tick = tick_interval(&config.modules);
-    let module_count = config.modules.len();
+    let clock = clock_signature(&config.runtime_modules);
+    let event_tick = tick_interval(&config.runtime_modules);
+    let module_count = config.runtime_modules.len();
     let mut state = State {
         running: true,
         config,

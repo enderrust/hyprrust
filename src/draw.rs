@@ -157,7 +157,7 @@ pub(crate) fn draw_bar(
     let mut center = Vec::new();
     let mut right = Vec::new();
 
-    for (index, module) in config.modules.iter().enumerate() {
+    for (index, module) in config.runtime_modules.iter().enumerate() {
         let Some(mut runs) = measure_module(text, config, module, data, index) else {
             continue;
         };
@@ -309,6 +309,27 @@ fn layout_zone(
     padding: u32,
     groups: &[GroupSpec],
 ) -> Vec<Node> {
+    // Preserve the allocation-free path for the common flat module layout.
+    if runs.iter().all(|run| run.groups.is_empty()) {
+        let total = runs.iter().enumerate().fold(0u32, |sum, (index, run)| {
+            sum.saturating_add(run.width)
+                .saturating_add(if index == 0 { 0 } else { run.gap })
+        });
+        let mut x = match zone {
+            Zone::Left => padding,
+            Zone::Center => bar_width.saturating_sub(total) / 2,
+            Zone::Right => bar_width.saturating_sub(padding.saturating_add(total)),
+        };
+        for (index, run) in runs.iter_mut().enumerate() {
+            if index > 0 {
+                x = x.saturating_add(run.gap);
+            }
+            run.x = x;
+            x = x.saturating_add(run.width);
+        }
+        return Vec::new();
+    }
+
     let mut nodes = build_nodes(runs, groups);
     let total = nodes.iter().enumerate().fold(0u32, |sum, (index, node)| {
         sum.saturating_add(node.width)
@@ -370,6 +391,12 @@ fn draw_nodes(
     layout: &mut BarLayout,
     groups: &[GroupSpec],
 ) {
+    if nodes.is_empty() {
+        for run in runs {
+            draw_run(run, pixels, width, height, text, layout);
+        }
+        return;
+    }
     for node in nodes {
         draw_node(runs, node, pixels, width, height, text, layout, groups);
     }

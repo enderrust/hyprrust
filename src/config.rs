@@ -672,6 +672,9 @@ pub struct Config {
     pub popups: Vec<PopupConfig>,
     #[serde(rename = "module", default = "default_modules")]
     pub modules: Vec<ModuleConfig>,
+    /// Flattened modules used by rendering and the runtime. Built by normalize.
+    #[serde(skip)]
+    pub(crate) runtime_modules: Vec<ModuleConfig>,
     /// Shared pill specs, filled by `normalize` together with `group_stack`.
     #[serde(skip)]
     pub(crate) groups: Vec<GroupSpec>,
@@ -686,6 +689,7 @@ impl Default for Config {
             panel: PanelConfig::default(),
             popups: Vec::new(),
             modules: default_modules(),
+            runtime_modules: Vec::new(),
             groups: Vec::new(),
         }
     }
@@ -746,10 +750,6 @@ fn default_modules() -> Vec<ModuleConfig> {
 }
 
 /// True when this module or any nested module is a group container.
-fn has_group_container(module: &ModuleConfig) -> bool {
-    module.kind == ModuleKind::Group || module.modules.iter().any(has_group_container)
-}
-
 /// Mutable state shared while flattening the recursive module tree.
 struct FlattenState {
     groups: Vec<GroupSpec>,
@@ -829,7 +829,7 @@ fn flatten_module(
         stack.push(id);
 
         let inner_gap = module.inner_gap;
-        for (index, child) in std::mem::take(&mut module.modules).into_iter().enumerate() {
+        for (index, child) in module.modules.iter().cloned().enumerate() {
             let child_gap = if index == 0 { module.gap } else { inner_gap };
             flatten_module(child, Some(zone), &stack, child_gap, depth + 1, state)?;
         }
@@ -878,29 +878,31 @@ impl Config {
         self.popup(name).map(|(panel, _)| panel)
     }
 
-    /// Flattens `type = "group"` containers into render order.
+    /// Builds a flattened runtime view while preserving the source config tree.
     ///
     /// Each module keeps the stack of group ids that enclose it, outermost
     /// first. Named `group` values become stack layers too, so rendering can
     /// build one tree for containers and named groups alike.
     fn flatten_groups(&mut self) -> Result<(), String> {
-        // `normalize` may run twice on a config that was already flattened.
-        // Fresh parses always start with an empty `groups` vector.
-        if !self.groups.is_empty() && !self.modules.iter().any(has_group_container) {
-            return Ok(());
-        }
-
+        // Build into local state; a malformed nested tree must not damage the
+        // last config if this helper is reused after a failed reload.
         let mut state = FlattenState {
             groups: Vec::new(),
             user_groups: HashMap::new(),
             out: Vec::new(),
         };
-        let modules = std::mem::take(&mut self.modules);
-        for module in modules {
+        for module in self.modules.iter().cloned() {
             flatten_module(module, None, &[], None, 0, &mut state)?;
         }
-        self.modules = state.out;
-        self.groups = state.groups;
+        let mut groups = state.groups;
+        for group in &mut groups {
+            group.padding_x = group.padding_x.min(1024);
+            group.padding_y = group.padding_y.min(1024);
+            group.radius = group.radius.map(|radius| radius.min(1024));
+            group.border_width = group.border_width.map(|width| width.min(64));
+        }
+        self.runtime_modules = state.out;
+        self.groups = groups;
         Ok(())
     }
 
@@ -933,7 +935,7 @@ impl Config {
 
         self.panel.normalize();
 
-        if self.modules.len() > 256 {
+        if self.runtime_modules.len() > 256 {
             return Err("too many modules (maximum 256)".to_string());
         }
 
@@ -971,7 +973,7 @@ impl Config {
             popup.panel.normalize();
         }
 
-        for module in &mut self.modules {
+        for module in &mut self.runtime_modules {
             if module.kind == ModuleKind::Clock && module.text_format().contains('\0') {
                 return Err("clock format contains a NUL byte".to_string());
             }
@@ -995,13 +997,6 @@ impl Config {
             module.workspace_count = module.workspace_count.map(|count| count.clamp(1, 256));
             module.bar_height = module.bar_height.map(|height| height.clamp(1, 2048));
             module.interval = module.interval.map(|seconds| seconds.clamp(1, 86_400));
-        }
-
-        for group in &mut self.groups {
-            group.padding_x = group.padding_x.min(1024);
-            group.padding_y = group.padding_y.min(1024);
-            group.radius = group.radius.map(|radius| radius.min(1024));
-            group.border_width = group.border_width.map(|width| width.min(64));
         }
 
         Ok(())
@@ -1182,7 +1177,9 @@ mod tests {
     fn example_file_matches_built_in_defaults() {
         let mut example: Config = toml::from_str(include_str!("../config.example.toml")).unwrap();
         example.normalize().unwrap();
-        assert_eq!(example, Config::default());
+        let mut defaults = Config::default();
+        defaults.normalize().unwrap();
+        assert_eq!(example, defaults);
     }
 
     #[test]
@@ -1240,27 +1237,45 @@ mod tests {
         .unwrap();
         config.normalize().unwrap();
 
-        assert_eq!(config.modules.len(), 2);
-        assert_eq!(config.modules[0].kind, ModuleKind::Cpu);
-        assert_eq!(config.modules[1].kind, ModuleKind::Ram);
-        assert_eq!(config.modules[0].zone(), Zone::Left);
-        assert_eq!(config.modules[1].zone(), Zone::Left);
+        assert_eq!(config.modules.len(), 1);
+        assert_eq!(config.modules[0].kind, ModuleKind::Group);
+        assert_eq!(config.runtime_modules.len(), 2);
+        assert_eq!(config.runtime_modules[0].kind, ModuleKind::Cpu);
+        assert_eq!(config.runtime_modules[1].kind, ModuleKind::Ram);
+        assert_eq!(config.runtime_modules[0].zone(), Zone::Left);
+        assert_eq!(config.runtime_modules[1].zone(), Zone::Left);
         // Outer container, then the nested container.
-        assert_eq!(config.modules[0].group_stack.len(), 1);
-        assert_eq!(config.modules[1].group_stack.len(), 2);
+        assert_eq!(config.runtime_modules[0].group_stack.len(), 1);
+        assert_eq!(config.runtime_modules[1].group_stack.len(), 2);
         assert_eq!(
-            config.modules[1].group_stack[0],
-            config.modules[0].group_stack[0]
+            config.runtime_modules[1].group_stack[0],
+            config.runtime_modules[0].group_stack[0]
         );
         assert_eq!(config.groups.len(), 2);
         assert!(config.groups[0].styled);
         assert_eq!(config.groups[0].padding_x, 8);
-        assert_eq!(config.modules[0].gap, Some(6));
+        assert_eq!(config.runtime_modules[0].gap, Some(6));
+        assert_eq!(config.modules[0].modules.len(), 2);
+        assert_eq!(config.runtime_modules[1].popup_name(), None);
 
         // Running normalization again keeps the flattened tree stable.
         let before = config.clone();
         config.normalize().unwrap();
         assert_eq!(config, before);
+    }
+
+    #[test]
+    fn failed_group_flatten_keeps_original_module_tree() {
+        let mut config: Config = toml::from_str(
+            "[[module]]\ntype='group'\nzone='left'\n\n[[module.modules]]\ntype='group'\n",
+        )
+        .unwrap();
+        let original = config.modules.clone();
+
+        assert!(config.normalize().is_err());
+        assert_eq!(config.modules, original);
+        assert!(config.runtime_modules.is_empty());
+        assert!(config.groups.is_empty());
     }
 
     #[test]
