@@ -102,6 +102,8 @@ pub enum ModuleKind {
     Separator,
     /// Runs a shell command and displays its first output line.
     Custom,
+    /// A container that draws one shared pill around nested modules.
+    Group,
 }
 
 impl ModuleKind {
@@ -120,12 +122,15 @@ impl ModuleKind {
             Self::Text => "",
             Self::Separator => "",
             Self::Custom => "{output}",
+            Self::Group => "",
         }
     }
 
     pub(crate) fn default_color(self) -> Color {
         match self {
-            Self::Workspace | Self::Window | Self::Text => Color::new(190, 198, 208, 255),
+            Self::Workspace | Self::Window | Self::Text | Self::Group => {
+                Color::new(190, 198, 208, 255)
+            }
             Self::Clock => Color::new(225, 229, 235, 255),
             Self::Cpu | Self::Ram | Self::Temp | Self::Storage | Self::Battery => {
                 Color::new(150, 160, 172, 255)
@@ -433,7 +438,17 @@ pub(crate) enum PopupSource<'a> {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ModuleConfig {
-    pub zone: Zone,
+    /// Required for top-level modules; nested modules inherit their container.
+    pub zone: Option<Zone>,
+    /// Nested modules of a `type = "group"` container.
+    #[serde(default)]
+    pub modules: Vec<ModuleConfig>,
+    /// Spacing between nested modules inside a group container.
+    pub inner_gap: Option<u32>,
+    /// Container ids enclosing this module, outermost first. Filled by
+    /// `normalize`; never read from the config file.
+    #[serde(skip)]
+    pub(crate) group_stack: Vec<u32>,
     /// Optional when `source` supplies the data. Defaults to a text module.
     #[serde(rename = "type", default)]
     pub kind: ModuleKind,
@@ -518,6 +533,11 @@ pub struct ModuleConfig {
 }
 
 impl ModuleConfig {
+    /// Zone after normalization. Nested modules inherit their container's.
+    pub(crate) fn zone(&self) -> Zone {
+        self.zone.unwrap_or_default()
+    }
+
     pub(crate) fn text_format(&self) -> &str {
         self.format
             .as_deref()
@@ -561,7 +581,10 @@ impl ModuleConfig {
 
     fn new(zone: Zone, kind: ModuleKind) -> Self {
         Self {
-            zone,
+            zone: Some(zone),
+            modules: Vec::new(),
+            inner_gap: None,
+            group_stack: Vec::new(),
             kind,
             format: (!kind.is_separator()).then(|| kind.default_format().to_string()),
             text: None,
@@ -618,6 +641,23 @@ impl ModuleConfig {
     }
 }
 
+/// One shared pill around a run of modules.
+///
+/// Containers (`type = "group"`) carry explicit styling; a plain `group`
+/// name on modules reuses its first member's pill style.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct GroupSpec {
+    pub(crate) background: Option<Color>,
+    pub(crate) hover_background: Option<Color>,
+    pub(crate) border_width: Option<u32>,
+    pub(crate) border_color: Option<Color>,
+    pub(crate) radius: Option<u32>,
+    pub(crate) padding_x: u32,
+    pub(crate) padding_y: u32,
+    /// True for `type = "group"` containers, false for named groups.
+    pub(crate) styled: bool,
+}
+
 /// Full configuration file.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -632,6 +672,9 @@ pub struct Config {
     pub popups: Vec<PopupConfig>,
     #[serde(rename = "module", default = "default_modules")]
     pub modules: Vec<ModuleConfig>,
+    /// Shared pill specs, filled by `normalize` together with `group_stack`.
+    #[serde(skip)]
+    pub(crate) groups: Vec<GroupSpec>,
 }
 
 impl Default for Config {
@@ -643,6 +686,7 @@ impl Default for Config {
             panel: PanelConfig::default(),
             popups: Vec::new(),
             modules: default_modules(),
+            groups: Vec::new(),
         }
     }
 }
@@ -701,6 +745,109 @@ fn default_modules() -> Vec<ModuleConfig> {
     modules
 }
 
+/// True when this module or any nested module is a group container.
+fn has_group_container(module: &ModuleConfig) -> bool {
+    module.kind == ModuleKind::Group || module.modules.iter().any(has_group_container)
+}
+
+/// Mutable state shared while flattening the recursive module tree.
+struct FlattenState {
+    groups: Vec<GroupSpec>,
+    user_groups: HashMap<String, u32>,
+    out: Vec<ModuleConfig>,
+}
+
+/// Maximum container nesting accepted, to keep recursion bounded.
+const MAX_GROUP_DEPTH: usize = 16;
+
+/// Appends one module (and its nested modules) in render order.
+fn flatten_module(
+    mut module: ModuleConfig,
+    inherited_zone: Option<Zone>,
+    stack: &[u32],
+    leading_gap: Option<u32>,
+    depth: usize,
+    state: &mut FlattenState,
+) -> Result<(), String> {
+    if depth > MAX_GROUP_DEPTH {
+        return Err(format!(
+            "modules nested too deeply (maximum {MAX_GROUP_DEPTH})"
+        ));
+    }
+
+    if let (Some(inherited), Some(specified)) = (inherited_zone, module.zone)
+        && inherited != specified
+    {
+        return Err("nested modules must stay in their container's zone".to_string());
+    }
+    module.zone =
+        Some(module.zone.or(inherited_zone).ok_or_else(|| {
+            "module is missing zone (required for top-level modules)".to_string()
+        })?);
+    let zone = module.zone.unwrap_or_default();
+
+    if module.gap.is_none() {
+        module.gap = leading_gap;
+    }
+
+    // A named group encloses this module and everything it contains.
+    let mut stack = stack.to_vec();
+    if let Some(name) = module
+        .group
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        let id = match state.user_groups.get(name) {
+            Some(id) => *id,
+            None => {
+                let id = state.groups.len() as u32;
+                state.groups.push(GroupSpec::default());
+                state.user_groups.insert(name.to_string(), id);
+                id
+            }
+        };
+        stack.push(id);
+    }
+
+    if module.kind == ModuleKind::Group {
+        if module.modules.is_empty() {
+            return Err("group module has no nested modules".to_string());
+        }
+
+        let id = state.groups.len() as u32;
+        state.groups.push(GroupSpec {
+            background: module.background,
+            hover_background: module.hover_background,
+            border_width: module.border_width,
+            border_color: module.border_color,
+            radius: module.radius,
+            padding_x: module.padding_x.unwrap_or(0),
+            padding_y: module.padding_y.unwrap_or(0),
+            styled: true,
+        });
+        stack.push(id);
+
+        let inner_gap = module.inner_gap;
+        for (index, child) in std::mem::take(&mut module.modules).into_iter().enumerate() {
+            let child_gap = if index == 0 { module.gap } else { inner_gap };
+            flatten_module(child, Some(zone), &stack, child_gap, depth + 1, state)?;
+        }
+        return Ok(());
+    }
+
+    if !module.modules.is_empty() {
+        return Err(format!(
+            "module type {:?} cannot contain nested modules",
+            module.kind
+        ));
+    }
+
+    module.group_stack = stack;
+    state.out.push(module);
+    Ok(())
+}
+
 impl Config {
     /// Resolves a popup by name. `bluetooth` falls back to the legacy
     /// `[panel]` table, so existing configs keep their panel unchanged.
@@ -731,8 +878,35 @@ impl Config {
         self.popup(name).map(|(panel, _)| panel)
     }
 
+    /// Flattens `type = "group"` containers into render order.
+    ///
+    /// Each module keeps the stack of group ids that enclose it, outermost
+    /// first. Named `group` values become stack layers too, so rendering can
+    /// build one tree for containers and named groups alike.
+    fn flatten_groups(&mut self) -> Result<(), String> {
+        // `normalize` may run twice on a config that was already flattened.
+        // Fresh parses always start with an empty `groups` vector.
+        if !self.groups.is_empty() && !self.modules.iter().any(has_group_container) {
+            return Ok(());
+        }
+
+        let mut state = FlattenState {
+            groups: Vec::new(),
+            user_groups: HashMap::new(),
+            out: Vec::new(),
+        };
+        let modules = std::mem::take(&mut self.modules);
+        for module in modules {
+            flatten_module(module, None, &[], None, 0, &mut state)?;
+        }
+        self.modules = state.out;
+        self.groups = state.groups;
+        Ok(())
+    }
+
     /// Clamps values that would panic or render nothing, and rejects unsafe ones.
     fn normalize(&mut self) -> Result<(), String> {
+        self.flatten_groups()?;
         self.bar.width = self.bar.width.clamp(1, 8192);
         self.bar.height = self.bar.height.clamp(1, 2048);
         self.bar.radius = self.bar.radius.min(self.bar.height / 2);
@@ -821,6 +995,13 @@ impl Config {
             module.workspace_count = module.workspace_count.map(|count| count.clamp(1, 256));
             module.bar_height = module.bar_height.map(|height| height.clamp(1, 2048));
             module.interval = module.interval.map(|seconds| seconds.clamp(1, 86_400));
+        }
+
+        for group in &mut self.groups {
+            group.padding_x = group.padding_x.min(1024);
+            group.padding_y = group.padding_y.min(1024);
+            group.radius = group.radius.map(|radius| radius.min(1024));
+            group.border_width = group.border_width.map(|width| width.min(64));
         }
 
         Ok(())
@@ -1026,7 +1207,66 @@ mod tests {
     fn unknown_fields_and_types_are_rejected() {
         assert!(toml::from_str::<Config>("[bar]\nwat = 1\n").is_err());
         assert!(toml::from_str::<Config>("[[module]]\nzone='left'\ntype='nope'\n").is_err());
-        assert!(toml::from_str::<Config>("[[module]]\ntype='clock'\n").is_err());
+
+        // Missing zone parses (nested modules inherit it) but is rejected
+        // once normalized, where top-level modules must name a zone.
+        let mut config: Config = toml::from_str("[[module]]\ntype='clock'\n").unwrap();
+        assert!(config.normalize().is_err());
+    }
+
+    #[test]
+    fn group_containers_flatten_and_inherit_zones() {
+        let mut config: Config = toml::from_str(
+            r##"
+            [[module]]
+            type = "group"
+            zone = "left"
+            background = "#112233"
+            padding_x = 8
+            gap = 6
+
+            [[module.modules]]
+            type = "cpu"
+            format = "C{value}"
+
+            [[module.modules]]
+            type = "group"
+            padding_x = 4
+
+            [[module.modules.modules]]
+            type = "ram"
+            "##,
+        )
+        .unwrap();
+        config.normalize().unwrap();
+
+        assert_eq!(config.modules.len(), 2);
+        assert_eq!(config.modules[0].kind, ModuleKind::Cpu);
+        assert_eq!(config.modules[1].kind, ModuleKind::Ram);
+        assert_eq!(config.modules[0].zone(), Zone::Left);
+        assert_eq!(config.modules[1].zone(), Zone::Left);
+        // Outer container, then the nested container.
+        assert_eq!(config.modules[0].group_stack.len(), 1);
+        assert_eq!(config.modules[1].group_stack.len(), 2);
+        assert_eq!(
+            config.modules[1].group_stack[0],
+            config.modules[0].group_stack[0]
+        );
+        assert_eq!(config.groups.len(), 2);
+        assert!(config.groups[0].styled);
+        assert_eq!(config.groups[0].padding_x, 8);
+        assert_eq!(config.modules[0].gap, Some(6));
+
+        // Running normalization again keeps the flattened tree stable.
+        let before = config.clone();
+        config.normalize().unwrap();
+        assert_eq!(config, before);
+    }
+
+    #[test]
+    fn empty_groups_are_rejected() {
+        let mut config: Config = toml::from_str("[[module]]\ntype='group'\nzone='left'\n").unwrap();
+        assert!(config.normalize().is_err());
     }
 
     #[test]

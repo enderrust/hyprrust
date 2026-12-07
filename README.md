@@ -31,7 +31,7 @@ it should not wake, poll, or hold memory.
 - TOML geometry, typography, colors, module order, separators, and per-module
   overrides.
 - Per-module pills with icons, padding, radius, borders, hover colors, and
-  shared groups.
+  shared or nested group containers.
 - Workspace pills with active/occupied/empty/urgent states, custom labels, and
   persistent workspace ranges.
 - Generic `source` data (`sys.*`, `wm.*`, `exec:`, `static:`) drawn as labels,
@@ -296,8 +296,8 @@ client against a private `dbus-daemon`; see `src/dbus.rs`.
   tracked, so the count is a session total, not an unread count.
 - Bluetooth hover is a convenience behavior: hovering the Bluetooth module opens
   the panel and click and hover share the same open state.
-- Groups share one pill between consecutive modules in the same zone. They are
-  not nested containers.
+- Groups share one pill between consecutive modules in the same zone, or wrap
+  nested modules in a `type = "group"` container (up to 16 levels).
 - One popup is open at a time. Popup `exec:` rows run synchronously when they
   refresh, so a slow command can delay that tick.
 - Shell actions and `custom`/`exec:` commands run synchronously in the update

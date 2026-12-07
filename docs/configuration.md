@@ -72,7 +72,7 @@ block to remove the module.
 
 | Key | Type | Meaning |
 | --- | --- | --- |
-| `zone` | `left` / `center` / `right` | Required zone |
+| `zone` | `left` / `center` / `right` | Required at top level; nested modules inherit it |
 | `type` | module type | Optional when `source` is set |
 | `format` | string | Text template; keys depend on the type |
 | `color` | color | Text or separator color |
@@ -88,6 +88,8 @@ block to remove the module.
 | `render` | `label` / `bar` / `graph` | How the value is drawn |
 | `bar_height` | integer | Minimum pill height |
 | `group` | string | Consecutive modules with the same group share one pill |
+| `inner_gap` | integer | Spacing between nested modules in a group container |
+| `modules` | array of tables | Nested modules of a `group` container |
 | `popup` | string | Named popup opened by clicking this module |
 | `popup_hover` | bool | Open the popup on hover; defaults to true for Bluetooth |
 
@@ -284,6 +286,34 @@ type = "window"
 group = "left"
 ```
 
+For explicit styling, use a `group` container. It draws one pill around its
+nested modules, which can themselves be group containers:
+
+```toml
+[[module]]
+zone = "left"
+type = "group"
+background = "#232831"
+radius = 10
+padding_x = 8
+padding_y = 2
+inner_gap = 6
+
+[[module.modules]]
+type = "cpu"
+format = "C{value}"
+
+[[module.modules]]
+type = "ram"
+format = "R{value}"
+```
+
+Nested modules inherit the container's zone and do not draw their own pills.
+The container accepts `background`, `hover_background`, `border_width`,
+`border_color`, `radius`, `padding_x`, `padding_y`, and `inner_gap`. When a
+style is omitted it falls back to the first nested module's pill. Nesting is
+limited to 16 levels.
+
 ### Module types
 
 ### Module types
@@ -382,7 +412,7 @@ into glyph coverage.
 
 - Horizontal bars only, on the top or bottom edge.
 - One output.
-- Groups share a pill between consecutive modules; they are not nested
-  containers, and the Bluetooth panel is the only popup engine.
+- Groups share a pill between consecutive modules or their own nested
+  container; the Bluetooth panel is the only popup engine.
 - Unknown keys and module types are rejected, so a typo cannot silently change
   the bar.

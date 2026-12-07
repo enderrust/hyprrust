@@ -1,7 +1,7 @@
 //! Direct ARGB8888 drawing for the configurable bar and panel.
 
 use crate::{
-    config::{Color, Config, ModuleConfig, ModuleKind, RenderKind, TextStyle, Zone},
+    config::{Color, Config, GroupSpec, ModuleConfig, ModuleKind, RenderKind, TextStyle, Zone},
     metrics::SystemMetrics,
     text::TextRenderer,
 };
@@ -103,7 +103,8 @@ struct Run {
     render: RenderKind,
     fraction: Option<f32>,
     history: Vec<u8>,
-    group: Option<String>,
+    /// Enclosing group ids, outermost first. Empty for a top-level module.
+    groups: Vec<u32>,
 }
 
 /// Paints the bar and returns the positions of interactive modules.
@@ -161,7 +162,7 @@ pub(crate) fn draw_bar(
             continue;
         };
 
-        let zone = match module.zone {
+        let zone = match module.zone() {
             Zone::Left => &mut left,
             Zone::Center => &mut center,
             Zone::Right => &mut right,
@@ -169,159 +170,368 @@ pub(crate) fn draw_bar(
         zone.append(&mut runs);
     }
 
-    place_zone(&mut left, Zone::Left, width, config.bar.padding);
-    place_zone(&mut center, Zone::Center, width, config.bar.padding);
-    place_zone(&mut right, Zone::Right, width, config.bar.padding);
+    let padding = config.bar.padding;
+    let groups = &config.groups;
+    let left_nodes = layout_zone(&mut left, Zone::Left, width, padding, groups);
+    let center_nodes = layout_zone(&mut center, Zone::Center, width, padding, groups);
+    let right_nodes = layout_zone(&mut right, Zone::Right, width, padding, groups);
 
     let mut layout = BarLayout::default();
-    draw_runs(&left, pixels, width, height, text, &mut layout);
-    draw_runs(&center, pixels, width, height, text, &mut layout);
-    draw_runs(&right, pixels, width, height, text, &mut layout);
+    draw_nodes(
+        &left,
+        &left_nodes,
+        pixels,
+        width,
+        height,
+        text,
+        &mut layout,
+        groups,
+    );
+    draw_nodes(
+        &center,
+        &center_nodes,
+        pixels,
+        width,
+        height,
+        text,
+        &mut layout,
+        groups,
+    );
+    draw_nodes(
+        &right,
+        &right_nodes,
+        pixels,
+        width,
+        height,
+        text,
+        &mut layout,
+        groups,
+    );
 
     layout
 }
 
-/// Draws one zone: shared group pills first, then each run's pill and text.
-fn draw_runs(
+/// One placed layout node: a module leaf or a shared group pill.
+struct Node {
+    kind: NodeKind,
+    x: u32,
+    /// Full width including a container's horizontal padding.
+    width: u32,
+    /// Full height including a container's vertical padding.
+    height: u32,
+    /// Space before this node, inherited from its first leaf.
+    gap: u32,
+}
+
+enum NodeKind {
+    Leaf(usize),
+    Group { id: u32, children: Vec<Node> },
+}
+
+/// Builds the group tree for one zone's runs.
+fn build_nodes(runs: &[Run], groups: &[GroupSpec]) -> Vec<Node> {
+    build_level(runs, groups, 0, runs.len(), 0)
+}
+
+/// Recursively groups consecutive runs that share the same group at `depth`.
+fn build_level(
     runs: &[Run],
+    groups: &[GroupSpec],
+    start: usize,
+    end: usize,
+    depth: usize,
+) -> Vec<Node> {
+    let mut nodes = Vec::new();
+    let mut index = start;
+
+    while index < end {
+        if let Some(&group) = runs[index].groups.get(depth) {
+            let group_start = index;
+            while index < end && runs[index].groups.get(depth) == Some(&group) {
+                index += 1;
+            }
+            let children = build_level(runs, groups, group_start, index, depth + 1);
+            nodes.push(make_group(group, children, groups));
+        } else {
+            nodes.push(Node {
+                kind: NodeKind::Leaf(index),
+                x: 0,
+                width: runs[index].width,
+                height: runs[index].height,
+                gap: runs[index].gap,
+            });
+            index += 1;
+        }
+    }
+
+    nodes
+}
+
+/// Measures a group node from its children and its group spec.
+fn make_group(id: u32, children: Vec<Node>, groups: &[GroupSpec]) -> Node {
+    let spec = groups.get(id as usize);
+    let padding_x = spec
+        .filter(|spec| spec.styled)
+        .map(|spec| spec.padding_x)
+        .unwrap_or(0);
+    let padding_y = spec
+        .filter(|spec| spec.styled)
+        .map(|spec| spec.padding_y)
+        .unwrap_or(0);
+
+    let mut width = 2 * padding_x;
+    let mut height = 0;
+    for (index, child) in children.iter().enumerate() {
+        if index > 0 {
+            width = width.saturating_add(child.gap);
+        }
+        width = width.saturating_add(child.width);
+        height = height.max(child.height);
+    }
+    height = height.saturating_add(2 * padding_y);
+
+    let gap = children.first().map(|child| child.gap).unwrap_or(0);
+
+    Node {
+        kind: NodeKind::Group { id, children },
+        x: 0,
+        width,
+        height,
+        gap,
+    }
+}
+
+/// Assigns x positions inside one zone and returns the placed tree.
+fn layout_zone(
+    runs: &mut [Run],
+    zone: Zone,
+    bar_width: u32,
+    padding: u32,
+    groups: &[GroupSpec],
+) -> Vec<Node> {
+    let mut nodes = build_nodes(runs, groups);
+    let total = nodes.iter().enumerate().fold(0u32, |sum, (index, node)| {
+        sum.saturating_add(node.width)
+            .saturating_add(if index == 0 { 0 } else { node.gap })
+    });
+
+    let mut x = match zone {
+        Zone::Left => padding,
+        Zone::Center => bar_width.saturating_sub(total) / 2,
+        Zone::Right => bar_width.saturating_sub(padding.saturating_add(total)),
+    };
+
+    for (index, node) in nodes.iter_mut().enumerate() {
+        if index > 0 {
+            x = x.saturating_add(node.gap);
+        }
+        place_node(runs, node, x, groups);
+        x = x.saturating_add(node.width);
+    }
+
+    nodes
+}
+
+/// Places one node and, for a group, its children.
+fn place_node(runs: &mut [Run], node: &mut Node, x: u32, groups: &[GroupSpec]) {
+    node.x = x;
+
+    let NodeKind::Group { id, children } = &mut node.kind else {
+        if let NodeKind::Leaf(index) = &node.kind {
+            runs[*index].x = x;
+        }
+        return;
+    };
+
+    let padding_x = groups
+        .get(*id as usize)
+        .filter(|spec| spec.styled)
+        .map(|spec| spec.padding_x)
+        .unwrap_or(0);
+    let mut child_x = x.saturating_add(padding_x);
+    for (index, child) in children.iter_mut().enumerate() {
+        if index > 0 {
+            child_x = child_x.saturating_add(child.gap);
+        }
+        place_node(runs, child, child_x, groups);
+        child_x = child_x.saturating_add(child.width);
+    }
+}
+
+/// Draws one zone: group pills first, then each leaf's pill and text.
+#[allow(clippy::too_many_arguments)]
+fn draw_nodes(
+    runs: &[Run],
+    nodes: &[Node],
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    text: &mut TextRenderer,
+    layout: &mut BarLayout,
+    groups: &[GroupSpec],
+) {
+    for node in nodes {
+        draw_node(runs, node, pixels, width, height, text, layout, groups);
+    }
+}
+
+/// Draws a group pill and its children, or one module leaf.
+#[allow(clippy::too_many_arguments)]
+fn draw_node(
+    runs: &[Run],
+    node: &Node,
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    text: &mut TextRenderer,
+    layout: &mut BarLayout,
+    groups: &[GroupSpec],
+) {
+    match &node.kind {
+        NodeKind::Group { id, children } => {
+            let first = &runs[first_leaf(children)];
+            let spec = groups.get(*id as usize);
+            let hovered = node_hovered(node, runs);
+
+            let background = spec
+                .and_then(|spec| spec.background)
+                .unwrap_or(first.background);
+            let background = if hovered {
+                spec.and_then(|spec| spec.hover_background)
+                    .unwrap_or(background)
+            } else {
+                background
+            };
+            let border_width = spec
+                .and_then(|spec| spec.border_width)
+                .unwrap_or(first.border_width);
+            let border_color = spec
+                .and_then(|spec| spec.border_color)
+                .unwrap_or(first.border_color);
+            let radius = spec.and_then(|spec| spec.radius).unwrap_or(first.radius);
+            let y = height.saturating_sub(node.height) / 2;
+
+            draw_pill_rect(
+                pixels,
+                width,
+                height,
+                node.x,
+                y,
+                node.width,
+                node.height,
+                background,
+                border_color,
+                border_width,
+                radius,
+            );
+
+            for child in children {
+                draw_node(runs, child, pixels, width, height, text, layout, groups);
+            }
+        }
+        NodeKind::Leaf(index) => draw_run(&runs[*index], pixels, width, height, text, layout),
+    }
+}
+
+/// First leaf of a node. Groups are never empty.
+fn first_leaf(children: &[Node]) -> usize {
+    match &children[0].kind {
+        NodeKind::Leaf(index) => *index,
+        NodeKind::Group { children, .. } => first_leaf(children),
+    }
+}
+
+/// True when any leaf inside this node is hovered.
+fn node_hovered(node: &Node, runs: &[Run]) -> bool {
+    match &node.kind {
+        NodeKind::Leaf(index) => runs[*index].hovered,
+        NodeKind::Group { children, .. } => children.iter().any(|child| node_hovered(child, runs)),
+    }
+}
+
+/// Draws one module leaf: optional own pill, text, bar, or graph.
+fn draw_run(
+    run: &Run,
     pixels: &mut [u8],
     width: u32,
     height: u32,
     text: &mut TextRenderer,
     layout: &mut BarLayout,
 ) {
-    // A group pill spans consecutive runs that name the same group.
-    let mut index = 0;
-    while index < runs.len() {
-        let Some(group) = runs[index].group.as_deref() else {
-            index += 1;
-            continue;
-        };
-        let start = index;
-        index += 1;
-        while index < runs.len() && runs[index].group.as_deref() == Some(group) {
-            index += 1;
-        }
-        let members = &runs[start..index];
-        if members.len() < 2 {
-            // A group of one keeps its own pill instead of losing it.
-            let run = &members[0];
-            let background = if run.hovered {
-                run.hover_background.unwrap_or(run.background)
-            } else {
-                run.background
-            };
-            draw_pill(
-                pixels,
-                width,
-                height,
-                run.x,
-                run,
-                run.width,
-                background,
-                run.border_color,
-                run.border_width,
-                run.radius,
-            );
-            continue;
-        }
-        let first = &members[0];
-        let left = members.iter().map(|run| run.x).min().unwrap_or(first.x);
-        let right = members
-            .iter()
-            .map(|run| run.x.saturating_add(run.width))
-            .max()
-            .unwrap_or(left.saturating_add(first.width));
-        draw_pill(
-            pixels,
-            width,
-            height,
-            left,
-            first,
-            right.saturating_sub(left),
-            first.background,
-            first.border_color,
-            first.border_width,
-            first.radius,
+    let pill_y = height.saturating_sub(run.height) / 2;
+
+    if run.kind == ModuleKind::Separator {
+        fill_rect(
+            pixels, width, height, run.x, pill_y, run.width, run.height, run.color,
         );
-    }
-
-    for run in runs {
-        let pill_y = height.saturating_sub(run.height) / 2;
-
-        if run.kind == ModuleKind::Separator {
-            fill_rect(
-                pixels, width, height, run.x, pill_y, run.width, run.height, run.color,
-            );
-            layout.module_boxes.push((
-                run.module,
-                run.x,
-                pill_y,
-                run.x + run.width,
-                pill_y + run.height,
-            ));
-            continue;
-        }
-
-        if run.group.is_none() {
-            let background = if run.hovered {
-                run.hover_background.unwrap_or(run.background)
-            } else {
-                run.background
-            };
-            draw_pill(
-                pixels,
-                width,
-                height,
-                run.x,
-                run,
-                run.width,
-                background,
-                run.border_color,
-                run.border_width,
-                run.radius,
-            );
-        }
-
-        let line_height = run.style.line_height.ceil() as u32;
-        let text_y = height.saturating_sub(line_height) / 2;
-        let color = if run.hovered {
-            run.hover_color.unwrap_or(run.color)
-        } else {
-            run.color
-        };
-        let mut text_x = run.x.saturating_add(run.padding_x);
-
-        if let Some(icon) = run.icon.as_deref().filter(|icon| !icon.is_empty()) {
-            text.draw(
-                pixels,
-                width,
-                height,
-                text_x,
-                text_y,
-                icon,
-                run.style,
-                run.icon_color,
-                run.family.as_deref(),
-            );
-            text_x = text_x.saturating_add(run.icon_width);
-        }
-
-        draw_value(run, pixels, width, height, text, text_x, text_y, color);
-
         layout.module_boxes.push((
             run.module,
             run.x,
             pill_y,
-            run.x.saturating_add(run.width),
-            pill_y.saturating_add(run.height),
+            run.x + run.width,
+            pill_y + run.height,
         ));
+        return;
+    }
 
-        if run.kind == ModuleKind::Bluetooth {
-            layout
-                .bluetooth_boxes
-                .push((run.x, run.x.saturating_add(run.width)));
-        }
+    if run.groups.is_empty() {
+        let background = if run.hovered {
+            run.hover_background.unwrap_or(run.background)
+        } else {
+            run.background
+        };
+        draw_pill(
+            pixels,
+            width,
+            height,
+            run.x,
+            run,
+            run.width,
+            background,
+            run.border_color,
+            run.border_width,
+            run.radius,
+        );
+    }
+
+    let line_height = run.style.line_height.ceil() as u32;
+    let text_y = height.saturating_sub(line_height) / 2;
+    let color = if run.hovered {
+        run.hover_color.unwrap_or(run.color)
+    } else {
+        run.color
+    };
+    let mut text_x = run.x.saturating_add(run.padding_x);
+
+    if let Some(icon) = run.icon.as_deref().filter(|icon| !icon.is_empty()) {
+        text.draw(
+            pixels,
+            width,
+            height,
+            text_x,
+            text_y,
+            icon,
+            run.style,
+            run.icon_color,
+            run.family.as_deref(),
+        );
+        text_x = text_x.saturating_add(run.icon_width);
+    }
+
+    draw_value(run, pixels, width, height, text, text_x, text_y, color);
+
+    layout.module_boxes.push((
+        run.module,
+        run.x,
+        pill_y,
+        run.x.saturating_add(run.width),
+        pill_y.saturating_add(run.height),
+    ));
+
+    if run.kind == ModuleKind::Bluetooth {
+        layout
+            .bluetooth_boxes
+            .push((run.x, run.x.saturating_add(run.width)));
     }
 }
 
@@ -344,6 +554,36 @@ fn draw_pill(
         .max(run.style.line_height.ceil() as u32 + 2 * run.padding_y);
     let y = height.saturating_sub(pill_height) / 2;
 
+    draw_pill_rect(
+        pixels,
+        width,
+        height,
+        x,
+        y,
+        pill_width,
+        pill_height,
+        background,
+        border_color,
+        border_width,
+        radius,
+    );
+}
+
+/// Fills one already-positioned rounded rectangle with border.
+#[allow(clippy::too_many_arguments)]
+fn draw_pill_rect(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    x: u32,
+    y: u32,
+    pill_width: u32,
+    pill_height: u32,
+    background: Color,
+    border_color: Color,
+    border_width: u32,
+    radius: u32,
+) {
     if border_width > 0 && border_color.a > 0 {
         fill_round_rect(
             pixels,
@@ -523,7 +763,7 @@ fn measure_module(
             render: RenderKind::Label,
             fraction: None,
             history: Vec::new(),
-            group: None,
+            groups: module.group_stack.clone(),
         }]);
     }
 
@@ -635,7 +875,7 @@ fn build_run(
         render,
         fraction,
         history,
-        group: module.group.clone(),
+        groups: module.group_stack.clone(),
     };
     apply_state_rules(module, &mut run, value, named);
     run
@@ -927,7 +1167,7 @@ fn module_content(module: &ModuleConfig, data: &BarData<'_>, index: usize) -> Op
             module.text.as_deref().unwrap_or(format),
             false,
         )),
-        ModuleKind::Separator => None,
+        ModuleKind::Separator | ModuleKind::Group => None,
         ModuleKind::Custom => {
             let output = data.custom.get(index).cloned().unwrap_or_default();
             if output.is_empty() && module.hide_if_missing {
@@ -1018,28 +1258,6 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
 
     result.push_str(rest);
     result
-}
-
-/// Assigns x positions inside one zone.
-fn place_zone(runs: &mut [Run], zone: Zone, bar_width: u32, padding: u32) {
-    let total = runs.iter().enumerate().fold(0u32, |sum, (index, run)| {
-        sum.saturating_add(run.width)
-            .saturating_add(if index == 0 { 0 } else { run.gap })
-    });
-
-    let mut x = match zone {
-        Zone::Left => padding,
-        Zone::Center => bar_width.saturating_sub(total) / 2,
-        Zone::Right => bar_width.saturating_sub(padding.saturating_add(total)),
-    };
-
-    for (index, run) in runs.iter_mut().enumerate() {
-        if index > 0 {
-            x = x.saturating_add(run.gap);
-        }
-        run.x = x;
-        x = x.saturating_add(run.width);
-    }
 }
 
 /// Paints the bar background and optional border.
@@ -1408,25 +1626,59 @@ mod tests {
             render: RenderKind::Label,
             fraction: None,
             history: Vec::new(),
-            group: None,
+            groups: Vec::new(),
         }
     }
 
     #[test]
     fn zones_place_runs_at_expected_edges() {
         let mut left = [run(10, 0), run(10, 4)];
-        place_zone(&mut left, Zone::Left, 100, 12);
+        layout_zone(&mut left, Zone::Left, 100, 12, &[]);
         assert_eq!(left[0].x, 12);
         assert_eq!(left[1].x, 26);
 
         let mut center = [run(20, 0)];
-        place_zone(&mut center, Zone::Center, 100, 12);
+        layout_zone(&mut center, Zone::Center, 100, 12, &[]);
         assert_eq!(center[0].x, 40);
 
         let mut right = [run(10, 0), run(10, 4)];
-        place_zone(&mut right, Zone::Right, 100, 12);
+        layout_zone(&mut right, Zone::Right, 100, 12, &[]);
         assert_eq!(right[0].x, 64);
         assert_eq!(right[1].x, 78);
+    }
+
+    #[test]
+    fn nested_groups_add_padding_and_inner_gaps() {
+        let mut outer = run(10, 0);
+        outer.groups = vec![0];
+        let mut first = run(10, 3);
+        first.groups = vec![0, 1];
+        let mut second = run(10, 6);
+        second.groups = vec![0, 1];
+
+        let groups = [
+            GroupSpec {
+                styled: true,
+                padding_x: 5,
+                padding_y: 3,
+                ..GroupSpec::default()
+            },
+            GroupSpec {
+                styled: true,
+                padding_x: 2,
+                ..GroupSpec::default()
+            },
+        ];
+        let mut runs = [outer, first, second];
+        let nodes = layout_zone(&mut runs, Zone::Left, 200, 12, &groups);
+
+        // Outer group: 5px padding, then leaf, 3px gap, inner group.
+        assert_eq!(runs[0].x, 17);
+        assert_eq!(runs[1].x, 32);
+        assert_eq!(runs[2].x, 48);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].x, 12);
+        assert_eq!(nodes[0].width, 53);
     }
 
     #[test]
