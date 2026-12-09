@@ -3,8 +3,8 @@
 //! `swash` shapes one run per font; `fontdb` finds the configured family and
 //! fallback faces. System fonts are scanned only when a glyph outside the
 //! bundled subset appears, so CJK and emoji still render without paying for
-//! font discovery at startup. Rasterized glyphs are cached and cleared
-//! periodically to bound memory growth from changing window titles.
+//! font discovery at startup. Rasterized glyphs and fitted labels are cached with entry caps (half the
+//! cache is evicted at the cap) to bound memory from changing window titles.
 //!
 //! shortcut: no bidi reordering or complex-script itemization; add a shaping
 //! library such as cosmic-text if Arabic/Indic shaping is needed.

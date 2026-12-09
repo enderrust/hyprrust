@@ -1,7 +1,9 @@
 //! Pointer action parsing and shell command execution.
 //!
-//! Actions run detached from the event loop. A short-lived waiter thread
-//! reaps the child so repeated clicks do not accumulate zombies.
+//! Actions run detached from the event loop. One long-lived reaper thread
+//! reaps every detached child so repeated clicks do not accumulate zombies.
+//! Captured commands (`custom`/`exec:`) run with a deadline and output cap
+//! so a hanging or flooding command cannot strand a worker or grow memory.
 
 use std::{
     process::{Child, Command},
