@@ -316,8 +316,6 @@ limited to 16 levels.
 
 ### Module types
 
-### Module types
-
 | Type | Template keys | Notes |
 | --- | --- | --- |
 | `workspace` | `{name}`, `{title}`, `{class}` | Active workspace and focused window |
@@ -413,6 +411,6 @@ into glyph coverage.
 - Horizontal bars only, on the top or bottom edge.
 - One output.
 - Groups share a pill between consecutive modules or their own nested
-  container; the Bluetooth panel is the only popup engine.
+  container. One named popup is open at a time.
 - Unknown keys and module types are rejected, so a typo cannot silently change
   the bar.
