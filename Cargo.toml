@@ -17,7 +17,7 @@ swash = { version = "0.2", default-features = false, features = ["std", "scale",
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 # The config is only ever parsed, never serialized.
-toml = { version = "0.9", default-features = false, features = ["std", "serde", "parse"] }
+toml = { version = "0.8", default-features = false, features = ["parse"] }
 wayland-client = "0.31"
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
