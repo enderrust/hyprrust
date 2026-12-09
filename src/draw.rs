@@ -1,5 +1,8 @@
 //! Direct ARGB8888 drawing for the configurable bar and panel.
 
+use crate::content::{
+    apply_state_rules, fill, metric_index, metric_value, module_content, resolve_icon,
+};
 use crate::{
     config::{Color, Config, GroupSpec, ModuleConfig, ModuleKind, RenderKind, TextStyle, Zone},
     metrics::SystemMetrics,
@@ -75,39 +78,39 @@ impl BarLayout {
 
 /// One measured module before placement.
 #[derive(Clone)]
-struct Run {
-    text: String,
-    color: Color,
-    style: TextStyle,
-    kind: ModuleKind,
-    gap: u32,
+pub(crate) struct Run {
+    pub(crate) text: String,
+    pub(crate) color: Color,
+    pub(crate) style: TextStyle,
+    pub(crate) kind: ModuleKind,
+    pub(crate) gap: u32,
     /// Full pill width, including padding and expansion.
-    width: u32,
+    pub(crate) width: u32,
     /// Measured text width, recorded at build time so drawing does not
     /// re-shape the same string just to measure it again.
-    content_width: u32,
+    pub(crate) content_width: u32,
     /// Full pill height.
-    height: u32,
-    x: u32,
-    family: Option<String>,
-    module: usize,
-    background: Color,
-    hover_background: Option<Color>,
-    hover_color: Option<Color>,
-    border_width: u32,
-    border_color: Color,
-    radius: u32,
-    padding_x: u32,
-    padding_y: u32,
-    icon: Option<String>,
-    icon_color: Color,
-    icon_width: u32,
-    hovered: bool,
-    render: RenderKind,
-    fraction: Option<f32>,
-    history: std::collections::VecDeque<u8>,
+    pub(crate) height: u32,
+    pub(crate) x: u32,
+    pub(crate) family: Option<String>,
+    pub(crate) module: usize,
+    pub(crate) background: Color,
+    pub(crate) hover_background: Option<Color>,
+    pub(crate) hover_color: Option<Color>,
+    pub(crate) border_width: u32,
+    pub(crate) border_color: Color,
+    pub(crate) radius: u32,
+    pub(crate) padding_x: u32,
+    pub(crate) padding_y: u32,
+    pub(crate) icon: Option<String>,
+    pub(crate) icon_color: Color,
+    pub(crate) icon_width: u32,
+    pub(crate) hovered: bool,
+    pub(crate) render: RenderKind,
+    pub(crate) fraction: Option<f32>,
+    pub(crate) history: std::collections::VecDeque<u8>,
     /// Enclosing group ids, outermost first. Empty for a top-level module.
-    groups: Vec<u32>,
+    pub(crate) groups: Vec<u32>,
 }
 
 /// Paints the bar and returns the positions of interactive modules.
@@ -1005,269 +1008,6 @@ fn workspace_runs(
     Some(runs)
 }
 
-/// Resolves an icon prefix, including fixed level ramps and `{value}`.
-fn resolve_icon(module: &ModuleConfig, data: &BarData<'_>) -> Option<String> {
-    if let Some(levels) = module
-        .icon_levels
-        .as_ref()
-        .filter(|levels| !levels.is_empty())
-    {
-        let level = metric_value(module, data)
-            .map(|value| (value / 10) as usize)
-            .unwrap_or(0)
-            .min(levels.len() - 1);
-        return Some(levels[level].clone());
-    }
-
-    let icon = module.icon.as_deref()?;
-    let value = metric_value(module, data)
-        .map(|value| value.to_string())
-        .unwrap_or_default();
-    Some(fill(icon, &[("value", &value)]))
-}
-
-/// Numeric value of a module, from its built-in kind or `source`.
-fn metric_value(module: &ModuleConfig, data: &BarData<'_>) -> Option<u32> {
-    use crate::metrics::MetricKind;
-    match MetricKind::of(module)? {
-        MetricKind::Cpu => data.metrics.cpu,
-        MetricKind::Ram => data.metrics.ram,
-        MetricKind::Temp => data.metrics.temp,
-        MetricKind::Storage => data.metrics.storage,
-        MetricKind::Battery => data.metrics.battery,
-    }
-}
-
-/// Index into `BarData::histories` for graph modules.
-fn metric_index(module: &ModuleConfig) -> Option<usize> {
-    crate::metrics::MetricKind::of(module).map(crate::metrics::MetricKind::history_index)
-}
-
-/// Applies `[[module.state]]` rules in order; the last match wins.
-fn apply_state_rules(
-    module: &ModuleConfig,
-    run: &mut Run,
-    value: Option<u32>,
-    named: Option<&str>,
-) {
-    for rule in &module.states {
-        if !predicate_matches(&rule.when, value, named) {
-            continue;
-        }
-        if let Some(color) = rule.color {
-            run.color = color;
-        }
-        if let Some(background) = rule.background {
-            run.background = background;
-        }
-        if let Some(border) = rule.border_color {
-            run.border_color = border;
-        }
-    }
-}
-
-/// Evaluates the small predicate language used by state rules.
-fn predicate_matches(when: &str, value: Option<u32>, named: Option<&str>) -> bool {
-    let when = when.trim();
-
-    if let Some((left, right)) = when.split_once("==") {
-        let left = left.trim();
-        let right = right.trim().trim_matches('"');
-        if left == "state" {
-            return named == Some(right);
-        }
-        if let Some(value) = value {
-            return value.to_string() == right;
-        }
-        return false;
-    }
-
-    if let Some((left, right)) = when.split_once("!=") {
-        let left = left.trim();
-        let right = right.trim().trim_matches('"');
-        if left == "state" {
-            return named != Some(right);
-        }
-        if let Some(value) = value {
-            return value.to_string() != right;
-        }
-        return false;
-    }
-
-    for operator in [">=", "<=", ">", "<"] {
-        let Some((left, right)) = when.split_once(operator) else {
-            continue;
-        };
-        if left.trim() != "value" {
-            return false;
-        }
-        let Ok(threshold) = right.trim().parse::<u32>() else {
-            return false;
-        };
-        let Some(value) = value else {
-            return false;
-        };
-        return match operator {
-            ">=" => value >= threshold,
-            "<=" => value <= threshold,
-            ">" => value > threshold,
-            "<" => value < threshold,
-            _ => false,
-        };
-    }
-
-    false
-}
-
-/// Renders a module's text, or `None` when it should be hidden.
-fn module_content(module: &ModuleConfig, data: &BarData<'_>, index: usize) -> Option<String> {
-    if let Some(source) = module.source.as_deref() {
-        return source_content(module, source, data, index);
-    }
-
-    let format = module.text_format();
-
-    match module.kind {
-        ModuleKind::Workspace => {
-            let title = transform(module, data.window_title);
-            let class = transform(module, data.window_class);
-            Some(
-                fill(
-                    format,
-                    &[
-                        ("name", data.workspace),
-                        ("title", &title),
-                        ("class", &class),
-                    ],
-                )
-                .trim_end()
-                .to_string(),
-            )
-        }
-        ModuleKind::Window => {
-            let title = transform(module, data.window_title);
-            let class = transform(module, data.window_class);
-            Some(
-                fill(format, &[("title", &title), ("class", &class)])
-                    .trim_end()
-                    .to_string(),
-            )
-        }
-        ModuleKind::Clock => Some(crate::metrics::format_clock(format)),
-        ModuleKind::Cpu => metric(format, data.metrics.cpu, module.hide_if_missing),
-        ModuleKind::Ram => metric(format, data.metrics.ram, module.hide_if_missing),
-        ModuleKind::Temp => metric(format, data.metrics.temp, module.hide_if_missing),
-        ModuleKind::Storage => metric(format, data.metrics.storage, module.hide_if_missing),
-        ModuleKind::Battery => metric(format, data.metrics.battery, module.hide_if_missing),
-        ModuleKind::Bluetooth => {
-            let state = match data.bluetooth_on {
-                Some(true) => "ON",
-                Some(false) => "OFF",
-                None => "--",
-            };
-            Some(fill(format, &[("state", state)]))
-        }
-        ModuleKind::Notifications => {
-            Some(fill(format, &[("count", &data.notifications.to_string())]))
-        }
-        ModuleKind::Text => Some(transform_with(
-            module,
-            module.text.as_deref().unwrap_or(format),
-            false,
-        )),
-        ModuleKind::Separator | ModuleKind::Group => None,
-        ModuleKind::Custom => {
-            let output = data.custom.get(index).cloned().unwrap_or_default();
-            if output.is_empty() && module.hide_if_missing {
-                return None;
-            }
-            Some(fill(format, &[("output", &output)]).trim_end().to_string())
-        }
-    }
-}
-
-/// Resolves a generic `source = "..."` module.
-fn source_content(
-    module: &ModuleConfig,
-    source: &str,
-    data: &BarData<'_>,
-    index: usize,
-) -> Option<String> {
-    let format = module.text_format();
-    let value = match source {
-        "sys.cpu" => data.metrics.cpu,
-        "sys.ram" => data.metrics.ram,
-        "sys.temp" => data.metrics.temp,
-        "sys.storage" => data.metrics.storage,
-        "sys.battery" => data.metrics.battery,
-        "wm.workspace" => return Some(fill(format, &[("name", data.workspace)])),
-        "wm.title" => return Some(fill(format, &[("title", data.window_title)])),
-        "wm.class" => return Some(fill(format, &[("class", data.window_class)])),
-        _ => {
-            if let Some(text) = source.strip_prefix("static:") {
-                return Some(text.to_string());
-            }
-            if source.starts_with("exec:") {
-                let output = data.custom.get(index).cloned().unwrap_or_default();
-                if output.is_empty() && module.hide_if_missing {
-                    return None;
-                }
-                return Some(fill(format, &[("output", &output)]).trim_end().to_string());
-            }
-            return None;
-        }
-    };
-
-    metric(format, value, module.hide_if_missing)
-}
-
-/// Applies the module's case and length overrides to literal text.
-fn transform(module: &ModuleConfig, text: &str) -> String {
-    transform_with(module, text, true)
-}
-
-fn transform_with(module: &ModuleConfig, text: &str, uppercase: bool) -> String {
-    let text = if module.uppercase.unwrap_or(uppercase) {
-        text.to_uppercase()
-    } else {
-        text.to_string()
-    };
-    text.chars().take(module.max_chars.unwrap_or(64)).collect()
-}
-
-/// Formats one metric module.
-fn metric(format: &str, value: Option<u32>, hide_if_missing: bool) -> Option<String> {
-    match value {
-        Some(value) => Some(fill(format, &[("value", &value.to_string())])),
-        None if hide_if_missing => None,
-        None => Some(fill(format, &[("value", "--")])),
-    }
-}
-
-/// Replaces every `{key}` placeholder in `template`.
-fn fill(template: &str, values: &[(&str, &str)]) -> String {
-    let mut result = String::with_capacity(template.len());
-    let mut rest = template;
-
-    while let Some(open) = rest.find('{') {
-        result.push_str(&rest[..open]);
-        let after = &rest[open + 1..];
-        if let Some(close) = after.find('}') {
-            let key = &after[..close];
-            if let Some((_, value)) = values.iter().find(|(name, _)| *name == key) {
-                result.push_str(value);
-                rest = &after[close + 1..];
-                continue;
-            }
-        }
-        result.push('{');
-        rest = after;
-    }
-
-    result.push_str(rest);
-    result
-}
-
 /// Paints the bar background and optional border.
 fn draw_background(pixels: &mut [u8], width: u32, height: u32, config: &Config) {
     let bar = &config.bar;
@@ -1694,25 +1434,6 @@ mod tests {
     }
 
     #[test]
-    fn state_predicates_compare_values_and_named_states() {
-        assert!(predicate_matches("value < 15", Some(10), None));
-        assert!(!predicate_matches("value < 15", Some(15), None));
-        assert!(predicate_matches("value >= 90", Some(90), None));
-        assert!(!predicate_matches("value > 90", None, None));
-        assert!(predicate_matches("state == \"on\"", None, Some("on")));
-        assert!(predicate_matches("state != \"off\"", None, Some("on")));
-        assert!(!predicate_matches("nonsense", Some(1), None));
-    }
-
-    #[test]
-    fn fill_replaces_every_known_key() {
-        assert_eq!(
-            fill("WS {name} {title}", &[("name", "3"), ("title", "EDITOR")]),
-            "WS 3 EDITOR"
-        );
-    }
-
-    #[test]
     fn bluetooth_hit_box_checks_y_and_edges() {
         let layout = BarLayout {
             bluetooth_boxes: vec![(560, 620)],
@@ -1747,25 +1468,5 @@ mod tests {
         blend_pixel(&mut pixels, 2, 1, -1, 0, Color::new(255, 0, 0, 255));
         blend_pixel(&mut pixels, 2, 1, 2, 0, Color::new(255, 0, 0, 255));
         assert_eq!(pixels[4..8], [10, 20, 30, 255]);
-    }
-}
-
-#[cfg(test)]
-mod transform_tests {
-    use super::*;
-
-    fn module() -> ModuleConfig {
-        toml::from_str("zone=\"left\"\ntype=\"text\"").unwrap()
-    }
-
-    #[test]
-    fn transform_honours_case_and_length() {
-        let mut m = module();
-        assert_eq!(transform_with(&m, "Hi", false), "Hi");
-        assert_eq!(transform(&m, "Hi"), "HI");
-        m.uppercase = Some(false);
-        assert_eq!(transform(&m, "Hi"), "Hi");
-        m.max_chars = Some(2);
-        assert_eq!(transform(&m, "abcdef"), "ab");
     }
 }

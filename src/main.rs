@@ -15,6 +15,7 @@
 
 mod actions;
 mod config;
+mod content;
 mod dbus;
 #[cfg(test)]
 mod dbus_fixtures;
