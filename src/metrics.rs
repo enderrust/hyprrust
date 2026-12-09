@@ -828,10 +828,7 @@ fn hypr_json(query: &str) -> Option<String> {
 
     let mut response = String::new();
     // Cap the read: a stalled or bogus peer must not grow memory without bound.
-    stream
-        .take(64 * 1024)
-        .read_to_string(&mut response)
-        .ok()?;
+    stream.take(64 * 1024).read_to_string(&mut response).ok()?;
     Some(response)
 }
 
