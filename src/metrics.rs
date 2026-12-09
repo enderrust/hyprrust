@@ -407,6 +407,11 @@ fn parse_meminfo(contents: &str) -> Option<(u64, u64)> {
             "MemAvailable" => available = Some(value),
             _ => {}
         }
+
+        // Both values live near the top of the file; stop scanning the rest.
+        if total.is_some() && available.is_some() {
+            break;
+        }
     }
 
     Some((total?, available?))

@@ -83,6 +83,9 @@ struct Run {
     gap: u32,
     /// Full pill width, including padding and expansion.
     width: u32,
+    /// Measured text width, recorded at build time so drawing does not
+    /// re-shape the same string just to measure it again.
+    content_width: u32,
     /// Full pill height.
     height: u32,
     x: u32,
@@ -669,7 +672,7 @@ fn draw_value(
         .width
         .saturating_sub(2 * run.padding_x)
         .saturating_sub(run.icon_width)
-        .max(text.measure(&run.text, run.style, run.family.as_deref()));
+        .max(run.content_width);
 
     match run.render {
         RenderKind::Bar => {
@@ -769,6 +772,7 @@ fn measure_module(
             kind: module.kind,
             gap,
             width: module.width.unwrap_or(1),
+            content_width: 0,
             height: module
                 .height
                 .unwrap_or(config.bar.height.saturating_sub(2 * config.bar.padding)),
@@ -883,6 +887,7 @@ fn build_run(
         kind: module.kind,
         gap,
         width,
+        content_width,
         height,
         x: 0,
         family: module.family.clone(),
@@ -1613,6 +1618,7 @@ mod tests {
             kind: ModuleKind::Text,
             gap,
             width,
+            content_width: 0,
             height: 12,
             x: 0,
             family: None,
