@@ -12,7 +12,7 @@ categories = ["gui"]
 
 [dependencies]
 # fontdb scans standard font directories without fontconfig; swash shapes and rasterizes.
-fontdb = { version = "0.23", default-features = false, features = ["std", "fs", "memmap"] }
+fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "memmap"] }
 swash = { version = "0.2", default-features = false, features = ["std", "scale", "render"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
