@@ -38,6 +38,8 @@ pub(crate) struct WorkspaceMonitor {
     stream: Option<UnixStream>,
     buffer: Vec<u8>,
     next_retry: Instant,
+    /// A rename carries the new name only, so ask Hyprland for the full map.
+    resync: bool,
 }
 
 impl WorkspaceMonitor {
@@ -47,6 +49,7 @@ impl WorkspaceMonitor {
             stream: None,
             buffer: Vec::new(),
             next_retry: Instant::now(),
+            resync: false,
         };
         if monitor.connect().is_none() && monitor.stream.is_none() {
             monitor.info = workspace_status();
@@ -92,6 +95,16 @@ impl WorkspaceMonitor {
             let line = String::from_utf8_lossy(&self.buffer[..end]).into_owned();
             self.buffer.drain(..=end);
             changed |= self.apply_event(&line);
+        }
+
+        // A rename only tells us the new name. Rebuild the workspace list from
+        // Hyprland so the old name disappears instead of lingering as stale.
+        if std::mem::take(&mut self.resync) {
+            let next = workspace_status();
+            if next != self.info {
+                self.info = next;
+                changed = true;
+            }
         }
 
         if self.buffer.len() > 64 * 1024 {
@@ -195,6 +208,12 @@ impl WorkspaceMonitor {
             self.info.occupied.retain(|entry| entry != &name);
             self.info.urgent.retain(|entry| entry != &name);
             return self.info.occupied.len() != before;
+        }
+
+        if line.starts_with("renameworkspacev2>>") || line.starts_with("renameworkspace>>") {
+            // The old name is not in the event; resync on the next pump.
+            self.resync = true;
+            return false;
         }
 
         if let Some(rest) = line.strip_prefix("activewindow>>") {
@@ -655,8 +674,13 @@ fn read_thermal(zones: &[(PathBuf, bool)]) -> Option<u32> {
     let mut hottest = None;
 
     for (path, is_preferred) in zones {
-        let raw = fs::read_to_string(path.join("temp")).ok()?;
-        let millidegrees = raw.trim().parse::<i64>().ok()?;
+        // One unreadable sensor must not hide every other zone's temperature.
+        let Ok(raw) = fs::read_to_string(path.join("temp")) else {
+            continue;
+        };
+        let Ok(millidegrees) = raw.trim().parse::<i64>() else {
+            continue;
+        };
         let degrees = (millidegrees / 1000).max(0) as u32;
 
         hottest = Some(hottest.map_or(degrees, |best: u32| best.max(degrees)));
@@ -1030,6 +1054,7 @@ mod tests {
             stream: None,
             buffer: Vec::new(),
             next_retry: Instant::now(),
+            resync: false,
         };
 
         assert!(!monitor.apply_event("workspace>>55ac6a876d40"));
@@ -1060,6 +1085,37 @@ mod tests {
     }
 
     #[test]
+    fn rename_event_requests_resync() {
+        let mut monitor = WorkspaceMonitor {
+            info: WorkspaceInfo::default(),
+            stream: None,
+            buffer: Vec::new(),
+            next_retry: Instant::now(),
+            resync: false,
+        };
+
+        assert!(!monitor.apply_event("renameworkspacev2>>1,newname"));
+        assert!(monitor.resync);
+        assert!(!monitor.apply_event("renameworkspace>>1,newname"));
+        assert!(monitor.resync);
+    }
+
+    #[test]
+    fn unreadable_thermal_zone_does_not_hide_others() {
+        let dir = std::env::temp_dir().join(format!("hyprrust-thermal-{}", std::process::id()));
+        let good = dir.join("good");
+        let broken = dir.join("broken");
+        fs::create_dir_all(&good).unwrap();
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(good.join("temp"), "45000\n").unwrap();
+
+        let zones = vec![(broken, false), (good, true)];
+        assert_eq!(read_thermal(&zones), Some(45));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn workspace_pump_reads_split_events() {
         let (mut writer, reader) = UnixStream::pair().unwrap();
         reader.set_nonblocking(true).unwrap();
@@ -1068,6 +1124,7 @@ mod tests {
             stream: Some(reader),
             buffer: Vec::new(),
             next_retry: Instant::now(),
+            resync: false,
         };
 
         writer
