@@ -70,6 +70,9 @@ fn apply_config(state: &mut State, next: config::Config) {
     state.custom_outputs.fill(String::new());
     state.custom_next.fill(Instant::now());
     state.command_generation = state.command_generation.wrapping_add(1);
+    // Results from the old generation are ignored, so their running markers
+    // must not block the freshly scheduled commands for the same indexes.
+    state.command_running.clear();
     state.histories = crate::metrics::graph_history_slots(&state.config.runtime_modules);
 
     if layer_changed {

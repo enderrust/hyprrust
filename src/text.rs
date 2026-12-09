@@ -261,6 +261,7 @@ impl TextRenderer {
         self.fallbacks = self.load_fallbacks().into();
         self.glyphs.clear();
         self.fits.clear();
+        self.named.clear();
         self.layout = None;
     }
 
