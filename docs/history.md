@@ -22,13 +22,16 @@ protocol approach before layer-shell work began.
 The bar prototype became the production crate. It uses a
 `zwlr_layer_surface_v1` overlay, direct ARGB8888 shared-memory rendering,
 `cosmic-text` shaping, event-driven Hyprland, BlueZ, and notification input,
-and no background render loop.
+and no background render loop. (The production crate later switched shaping
+to `swash`; see P4.)
 
 ## P4: text stack
 
 Compared bitmap, `fontdue`, and `cosmic-text` approaches. `cosmic-text` won
 because it provides shaping, system fallback, CJK, and emoji support without a
-separate shaping stack. The bundled font was later reduced to a small Latin
+separate shaping stack. Production later moved to `swash` shaping with
+`fontdb` discovery, which fit the direct-rasterizer design better. The
+bundled font was later reduced to a small Latin
 subset, with system fonts loaded only on demand.
 
 ## P5: shared services

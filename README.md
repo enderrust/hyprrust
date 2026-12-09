@@ -44,7 +44,7 @@ it should not wake, poll, or hold memory.
 - Live config reload; a broken file keeps the last good bar.
 - Event-driven Hyprland and D-Bus updates; no subprocesses for status.
 - Single shared-memory renderer with no GPU stack.
-- About `5.1MB` RSS, one idle thread, and no render loop while idle.
+- About `3.5MB` RSS, one idle thread, and no render loop while idle.
 
 ## Source layout
 
@@ -56,13 +56,15 @@ it should not wake, poll, or hold memory.
 - `wayland.rs`: registry, seat, pointer, layer, buffer dispatch.
 - `panel.rs`: Bluetooth panel size, placement, open/close transitions.
 - `render.rs`: frame commit gates and module data.
-- `draw.rs`: configurable bar and panel pixel drawing.
+- `draw.rs`: bar/panel layout and pixel drawing.
+- `content.rs`: module text formatting, metric values, icons, state rules.
 - `text.rs`: swash shaping, styles, and raster cache.
 - `dbus.rs`: nonblocking session-bus monitor and system-bus BlueZ client.
 - `wire.rs`: minimal D-Bus message encoder and bounds-checked parser.
-- `metrics.rs`: clock, system metrics, Hyprland state.
+- `metrics.rs`: clock and system metrics from `/proc` and `/sys`.
+- `hypr.rs`: Hyprland IPC workspace/window state.
 - `shm.rs`: shared-memory buffers.
-- `layout.rs`: protocol constants only.
+- `layout.rs` constants (`BTN_LEFT` etc.) live in `state.rs`.
 
 ## Requirements
 
@@ -262,7 +264,7 @@ Outside Hyprland the left label falls back to `WS ?`.
 - The loop sleeps in `poll` until a Wayland event, a D-Bus message, or the next
   tick. Notifications and relevant BlueZ property changes wake it directly.
 - Local benchmark on the tested machine: a 1.9MB stripped release binary,
-  about 5.1MB idle RSS, and one idle thread. A CJK or emoji title scans system
+  about 3.5MB idle RSS, and one idle thread. A CJK or emoji title scans system
   fonts once and raises RSS further for the rest of the process. CPU ticks per
   minute were not re-measured after these changes.
 
@@ -298,10 +300,9 @@ client against a private `dbus-daemon`; see `src/dbus.rs`.
   the panel and click and hover share the same open state.
 - Groups share one pill between consecutive modules in the same zone, or wrap
   nested modules in a `type = "group"` container (up to 16 levels).
-- One popup is open at a time. Popup `exec:` rows run synchronously when they
-  refresh, so a slow command can delay that tick.
-- Shell actions and `custom`/`exec:` commands run synchronously in the update
-  tick; a slow command can delay that tick.
+- One popup is open at a time. Popup `exec:` rows and `custom` commands run
+  on worker threads with a 5 second deadline and a 64KiB output cap, so a
+  slow or hanging command cannot freeze the bar.
 - Battery expects a system-scope battery; device-scope batteries such as a
   wireless mouse are ignored.
 - Window titles are capped at 64 characters, then truncated to a module's
@@ -309,10 +310,10 @@ client against a private `dbus-daemon`; see `src/dbus.rs`.
 - The bundled font is a 91KB Latin subset at weight 600. A glyph outside it
   scans system fonts once, which covers CJK and emoji but adds roughly 4.5MB
   RSS for the rest of the process. The raster and fitted-label caches are
-  capped by entry count and cleared periodically, not LRU-bounded.
-- `fontdb` parses fonts through `ttf-parser`, while `swash` uses
-  `skrifa`/`read-fonts`. Both readers stay in the binary because each library
-  exposes a different part of the font pipeline.
+  capped by entry count; when full they evict half their entries, not LRU-bounded.
+- `fontdb` discovers and indexes system fonts; `swash` shapes and rasterizes
+  them. Both stay in the binary because each library exposes a different
+  part of the font pipeline.
 - One thread runs at idle: the main event loop.
   D-Bus is handled by a purpose-built client in `wire.rs`/`dbus.rs`. It supports
   only SASL EXTERNAL over Unix sockets and the handful of calls the bar needs;

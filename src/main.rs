@@ -1,16 +1,17 @@
 //! Hyprrust: a small, configurable Wayland status bar for Hyprland.
 //!
 //! `main` installs signal handlers, loads configuration, connects to Wayland,
-//! creates the layer surfaces, and hands the state to the runtime loop. Feature
-//! code lives in `config`, `dbus`, `metrics`, `draw`, `render`, `panel`,
-//! `wayland`, `shm`, and `text`.
+//! creates the layer surfaces, and hands the state to the runtime loop. Feature code
+//! lives in `actions`, `config`, `content`, `dbus`/`wire`, `draw`, `hypr`,
+//! `metrics`, `panel`, `render`, `runtime`, `state`, `wayland`, `shm`, and `text`.
 //!
 //! Data sources: Hyprland IPC, `libc::localtime_r`, `/proc/stat`,
 //! `/proc/meminfo`, `/sys/class/thermal`, `statvfs`, `/sys/class/power_supply`,
 //! BlueZ, and notification `Notify` calls. Every source is optional.
 //!
-//! There are no worker threads, timer file descriptors, or GPU libraries, and
-//! no continuous rendering. `draw_bar` fills pixels directly; `text` shapes
+//! Worker threads exist only around external commands (and one child reaper);
+//! there is no render thread, timer file descriptor, GPU library, or
+//! continuous rendering. `draw_bar` fills pixels directly; `text` shapes
 //! and rasterizes through swash and fontdb with the bundled font.
 
 mod actions;
