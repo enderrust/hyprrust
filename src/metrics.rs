@@ -1071,14 +1071,16 @@ mod tests {
         };
 
         writer
-            .write_all(b"workspace>>2\nactivewindow>>kitty,Term")
+            .write_all(b"workspacev2>>0x55ac,2\nactivewindow>>kitty,Term")
             .unwrap();
         writer.write_all(b"inal\n").unwrap();
         let info = monitor.pump().unwrap();
         assert_eq!(info.name, "2");
         assert_eq!(info.title, "Terminal");
 
-        writer.write_all(b"windowtitle>>New\n").unwrap();
+        writer
+            .write_all(b"activewindowv2>>0x55ac\nwindowtitlev2>>0x55ac,New\n")
+            .unwrap();
         assert_eq!(monitor.pump().unwrap().title, "New");
     }
 
