@@ -48,7 +48,14 @@ pub(crate) fn spawn_shell(command: &str) {
         return;
     }
 
-    match Command::new("sh").arg("-c").arg(command).spawn() {
+    match Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
         Ok(child) => match reaper().send(child) {
             Ok(()) => {}
             Err(mpsc::SendError(mut child)) => {
@@ -69,9 +76,17 @@ fn reaper() -> &'static mpsc::Sender<Child> {
     REAPER.get_or_init(|| {
         let (sender, receiver) = mpsc::channel::<Child>();
         std::thread::spawn(move || {
-            // Poll so one long-lived child cannot strand later ones as zombies.
+            // Block when idle; poll only while children are outstanding, so
+            // one long-lived child cannot strand later ones as zombies.
             let mut pending: Vec<Child> = Vec::new();
             loop {
+                if pending.is_empty() {
+                    match receiver.recv() {
+                        Ok(child) => pending.push(child),
+                        Err(_) => break,
+                    }
+                    continue;
+                }
                 match receiver.try_recv() {
                     Ok(child) => pending.push(child),
                     Err(mpsc::TryRecvError::Empty) => {}
@@ -95,8 +110,31 @@ fn capture_capped(command: &str) -> Option<Vec<u8>> {
     capture_capped_with(command, CAPTURE_TIMEOUT)
 }
 
+/// Kills the child's whole process group, not just the shell, so detached
+/// grandchildren cannot outlive the deadline holding the output pipe.
+fn kill_group(child: &Child) {
+    let pid = child.id() as libc::pid_t;
+    if pid > 1 {
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+    }
+}
+
 fn capture_capped_with(command: &str, timeout: std::time::Duration) -> Option<Vec<u8>> {
-    use std::{io::Read, process::Stdio};
+    capture_capped_with_mode(command, timeout, false)
+}
+
+fn capture_capped_first_line(command: &str) -> Option<Vec<u8>> {
+    capture_capped_with_mode(command, CAPTURE_TIMEOUT, true)
+}
+
+fn capture_capped_with_mode(
+    command: &str,
+    timeout: std::time::Duration,
+    first_line_only: bool,
+) -> Option<Vec<u8>> {
+    use std::{io::Read, os::unix::process::CommandExt, process::Stdio};
 
     let mut child = Command::new("sh")
         .arg("-c")
@@ -104,6 +142,8 @@ fn capture_capped_with(command: &str, timeout: std::time::Duration) -> Option<Ve
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        // Own process group, so the deadline can kill grandchildren too.
+        .process_group(0)
         .spawn()
         .ok()?;
     let mut pipe = child.stdout.take()?;
@@ -111,13 +151,38 @@ fn capture_capped_with(command: &str, timeout: std::time::Duration) -> Option<Ve
     std::thread::spawn(move || {
         let mut buf = vec![0u8; 8192];
         let mut out = Vec::new();
+        // First-line mode keeps draining (so the child never blocks on a full
+        // pipe) but retains nothing past the first non-empty line.
+        let mut done = false;
         loop {
             match pipe.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    if out.len() < CAPTURE_MAX_BYTES {
-                        let take = n.min(CAPTURE_MAX_BYTES - out.len());
-                        out.extend_from_slice(&buf[..take]);
+                    let mut start = 0;
+                    while start < n && !done && out.len() < CAPTURE_MAX_BYTES {
+                        if first_line_only
+                            && let Some(rel) = buf[start..n].iter().position(|b| *b == b'\n')
+                        {
+                            let end = start + rel + 1;
+                            // Content of the line ending here: retained bytes
+                            // after its last newline plus this chunk segment.
+                            let retained_tail = match out.iter().rposition(|b| *b == b'\n') {
+                                Some(p) => &out[p + 1..],
+                                None => &out[..],
+                            };
+                            let line_nonblank = retained_tail
+                                .iter()
+                                .chain(&buf[start..end - 1])
+                                .any(|b| !b.is_ascii_whitespace());
+                            let take = (end - start).min(CAPTURE_MAX_BYTES - out.len());
+                            out.extend_from_slice(&buf[start..start + take]);
+                            start = end;
+                            done = line_nonblank;
+                            continue;
+                        }
+                        let take = (n - start).min(CAPTURE_MAX_BYTES - out.len());
+                        out.extend_from_slice(&buf[start..start + take]);
+                        start += take;
                     }
                 }
             }
@@ -132,11 +197,21 @@ fn capture_capped_with(command: &str, timeout: std::time::Duration) -> Option<Ve
                 if !status.success() {
                     return None;
                 }
-                return rx.recv().ok();
+                // The shell exited, but a grandchild may still hold the pipe
+                // open. Bound the wait by whatever deadline remains and kill
+                // the group if the pipe never reaches EOF.
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                return match rx.recv_timeout(remaining) {
+                    Ok(out) => Some(out),
+                    Err(_) => {
+                        kill_group(&child);
+                        None
+                    }
+                };
             }
             Ok(None) => {
                 if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
+                    kill_group(&child);
                     let _ = child.wait();
                     return None;
                 }
@@ -149,7 +224,16 @@ fn capture_capped_with(command: &str, timeout: std::time::Duration) -> Option<Ve
 
 /// Runs a command and returns its first non-empty output line.
 pub(crate) fn capture(command: &str) -> Option<String> {
-    capture_lines(command)?.into_iter().next()
+    if command.trim().is_empty() {
+        return None;
+    }
+
+    let bytes = capture_capped_first_line(command)?;
+    String::from_utf8_lossy(&bytes)
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_string)
 }
 
 /// Runs a command and returns all non-empty output lines.
@@ -193,7 +277,19 @@ mod tests {
     }
 
     #[test]
+    fn grandchild_holding_stdout_times_out_and_is_killed() {
+        let start = std::time::Instant::now();
+        let out = capture_capped_with("(sleep 10) & echo hi", Duration::from_millis(300));
+        assert!(out.is_none());
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
     fn capture_returns_first_line() {
         assert_eq!(capture("printf 'a\\nb\\n'").as_deref(), Some("a"));
+        assert_eq!(
+            capture("printf '\\n\\nfoo\\nbar\\n'").as_deref(),
+            Some("foo")
+        );
     }
 }
