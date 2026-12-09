@@ -9,7 +9,7 @@ use std::{
         fd::{AsRawFd, RawFd},
         unix::net::UnixStream,
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -95,13 +95,10 @@ impl WorkspaceMonitor {
         }
 
         let mut changed = false;
-        loop {
-            let Some(offset) = self.buffer[self.start..]
-                .iter()
-                .position(|byte| *byte == b'\n')
-            else {
-                break;
-            };
+        while let Some(offset) = self.buffer[self.start..]
+            .iter()
+            .position(|byte| *byte == b'\n')
+        {
             let end = self.start + offset;
             let line = String::from_utf8_lossy(&self.buffer[self.start..end]).into_owned();
             self.start = end + 1;
@@ -595,28 +592,28 @@ pub(crate) fn sample_metrics(
         cpu: if needs.cpu { cpu } else { None },
         ram: if !needs.ram {
             None
-        } else if tick % RAM_METRIC_TICKS == 0 || tick == 1 {
+        } else if tick.is_multiple_of(RAM_METRIC_TICKS) || tick == 1 {
             memory_percent_now().map(u32::from)
         } else {
             previous.ram
         },
         temp: if !needs.temp {
             None
-        } else if tick % SLOW_METRIC_TICKS == 0 || tick == 1 {
+        } else if tick.is_multiple_of(SLOW_METRIC_TICKS) || tick == 1 {
             temperature_celsius(&mut paths.thermal)
         } else {
             previous.temp
         },
         storage: if !needs.storage {
             None
-        } else if tick % SLOW_METRIC_TICKS == 0 || tick == 1 {
+        } else if tick.is_multiple_of(SLOW_METRIC_TICKS) || tick == 1 {
             storage_percent().map(u32::from)
         } else {
             previous.storage
         },
         battery: if !needs.battery {
             None
-        } else if tick % SLOW_METRIC_TICKS == 0 || tick == 1 {
+        } else if tick.is_multiple_of(SLOW_METRIC_TICKS) || tick == 1 {
             battery_percent(&mut paths.battery).map(u32::from)
         } else {
             previous.battery
@@ -772,7 +769,7 @@ fn battery_percent(cache: &mut Option<PathBuf>) -> Option<u8> {
     capacity
 }
 
-fn read_battery(path: &PathBuf) -> Option<u8> {
+fn read_battery(path: &Path) -> Option<u8> {
     let capacity = fs::read_to_string(path.join("capacity")).ok()?;
     capacity
         .trim()

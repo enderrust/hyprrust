@@ -60,6 +60,10 @@ impl Face {
     }
 }
 
+/// Cache key for a fitted string: text hash, maximum width, size, weight, and
+/// optional family hash.
+type FitKey = (u64, u32, u32, u16, Option<u64>);
+
 /// Owns the font database and the raster cache for all bar surfaces.
 pub struct TextRenderer {
     db: fontdb::Database,
@@ -77,7 +81,7 @@ pub struct TextRenderer {
     /// Fitted strings keyed by a text hash, maximum width, size, and weight.
     /// The value keeps the source text so a hash collision cannot return the
     /// wrong label.
-    fits: HashMap<(u64, u32, u32, u16, Option<u64>), (String, String)>,
+    fits: HashMap<FitKey, (String, String)>,
 }
 
 impl TextRenderer {
@@ -186,6 +190,7 @@ impl TextRenderer {
     ///
     /// The callback writes one blended pixel at a time, matching the direct
     /// ARGB8888 renderer. Out-of-bounds pixels are clipped.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         pixels: &mut [u8],

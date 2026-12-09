@@ -3,7 +3,10 @@
 //! Actions run detached from the event loop. A short-lived waiter thread
 //! reaps the child so repeated clicks do not accumulate zombies.
 
-use std::process::Command;
+use std::{
+    process::{Child, Command},
+    sync::{OnceLock, mpsc},
+};
 
 /// One configured interaction.
 pub(crate) enum Action {
@@ -46,13 +49,32 @@ pub(crate) fn spawn_shell(command: &str) {
     }
 
     match Command::new("sh").arg("-c").arg(command).spawn() {
-        Ok(mut child) => {
-            std::thread::spawn(move || {
+        Ok(child) => match reaper().send(child) {
+            Ok(()) => {}
+            Err(mpsc::SendError(mut child)) => {
+                // The reaper never exits while the process runs; this is only
+                // a fallback so a lost child is not left as a zombie.
                 let _ = child.wait();
-            });
-        }
+            }
+        },
         Err(error) => eprintln!("Hyprrust action failed: {error}"),
     }
+}
+
+/// One long-lived thread reaps every detached action process, so rapid clicks
+/// do not spawn a waiter thread each.
+fn reaper() -> &'static mpsc::Sender<Child> {
+    static REAPER: OnceLock<mpsc::Sender<Child>> = OnceLock::new();
+
+    REAPER.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel::<Child>();
+        std::thread::spawn(move || {
+            while let Ok(mut child) = receiver.recv() {
+                let _ = child.wait();
+            }
+        });
+        sender
+    })
 }
 
 /// Runs a command and returns its first non-empty output line.

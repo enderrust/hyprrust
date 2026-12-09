@@ -168,20 +168,6 @@ fn push_history_value(history: &mut std::collections::VecDeque<u8>, value: u32) 
     history.push_back(value.min(100) as u8);
 }
 
-#[cfg(test)]
-mod history_tests {
-    use std::collections::VecDeque;
-
-    #[test]
-    fn bounded_history_discards_oldest_sample() {
-        let mut history: VecDeque<u8> = (0..60).collect();
-        super::push_history_value(&mut history, 99);
-        assert_eq!(history.len(), 60);
-        assert_eq!(history.front(), Some(&1));
-        assert_eq!(history.back(), Some(&99));
-    }
-}
-
 /// Runs due `custom` modules and `exec:` sources, caching their first line.
 fn update_custom(state: &mut State, now: Instant) {
     let mut changed = false;
@@ -190,13 +176,12 @@ fn update_custom(state: &mut State, now: Instant) {
         if state.command_running.get(&index) == Some(&generation) {
             state.command_running.remove(&index);
         }
-        if generation == state.command_generation {
-            if let Some(slot) = state.custom_outputs.get_mut(index)
-                && *slot != output
-            {
-                *slot = output;
-                changed = true;
-            }
+        if generation == state.command_generation
+            && let Some(slot) = state.custom_outputs.get_mut(index)
+            && *slot != output
+        {
+            *slot = output;
+            changed = true;
         }
     }
 
@@ -470,4 +455,18 @@ pub fn run(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod history_tests {
+    use std::collections::VecDeque;
+
+    #[test]
+    fn bounded_history_discards_oldest_sample() {
+        let mut history: VecDeque<u8> = (0..60).collect();
+        super::push_history_value(&mut history, 99);
+        assert_eq!(history.len(), 60);
+        assert_eq!(history.front(), Some(&1));
+        assert_eq!(history.back(), Some(&99));
+    }
 }

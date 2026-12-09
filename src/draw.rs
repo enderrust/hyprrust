@@ -495,8 +495,8 @@ fn draw_run(
             run.module,
             run.x,
             pill_y,
-            run.x + run.width,
-            pill_y + run.height,
+            run.x.saturating_add(run.width),
+            pill_y.saturating_add(run.height),
         ));
         return;
     }
@@ -963,7 +963,7 @@ fn workspace_runs(
             .and_then(|labels| labels.get(&name))
             .cloned()
             .unwrap_or_else(|| name.clone());
-        let content = fill(&format, &[("name", &label), ("title", "")])
+        let content = fill(format, &[("name", &label), ("title", "")])
             .trim_end()
             .to_string();
 
@@ -1336,6 +1336,7 @@ fn draw_background(pixels: &mut [u8], width: u32, height: u32, config: &Config) 
 ///
 /// The panel is a separate surface so the bar itself stays short. The
 /// `progress` value (0.0..1.0) controls the animated reveal height.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_panel(
     pixels: &mut [u8],
     width: u32,
@@ -1482,6 +1483,7 @@ pub(crate) fn draw_panel(
 }
 
 /// Fills a rounded rectangle with a color, clipping to the buffer.
+#[allow(clippy::too_many_arguments)]
 fn fill_round_rect(
     pixels: &mut [u8],
     buffer_width: u32,
@@ -1546,6 +1548,7 @@ fn fill_round_rect(
 }
 
 /// Fills a rectangle with a color, clipping to the buffer.
+#[allow(clippy::too_many_arguments)]
 fn fill_rect(
     pixels: &mut [u8],
     buffer_width: u32,
@@ -1566,7 +1569,7 @@ fn fill_rect(
 
         if color.a == 255 {
             let pixel = [color.b, color.g, color.r, 255];
-            for destination in pixels[start..end].chunks_exact_mut(4) {
+            for destination in pixels[start..end].as_chunks_mut::<4>().0 {
                 destination.copy_from_slice(&pixel);
             }
         } else {

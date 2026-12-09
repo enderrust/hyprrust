@@ -374,6 +374,8 @@ impl PanelConfig {
         self.border_width = self.border_width.min(64);
         self.shadow_size = self.shadow_size.min(64);
         self.shadow_offset_y = self.shadow_offset_y.clamp(-64, 64);
+        self.offset_x = self.offset_x.clamp(-16_384, 16_384);
+        self.offset_y = self.offset_y.clamp(-16_384, 16_384);
         self.animation_ms = self.animation_ms.clamp(0, 10_000);
     }
 }
