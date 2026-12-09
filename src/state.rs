@@ -119,6 +119,11 @@ pub(crate) struct State {
     /// Rows and next refresh deadline for `exec:` popups.
     pub(crate) popup_lines: Vec<String>,
     pub(crate) popup_next: Instant,
+    /// Completed `exec:` popup output awaiting application.
+    pub(crate) popup_results: std::sync::mpsc::Receiver<Vec<String>>,
+    pub(crate) popup_sender: std::sync::mpsc::Sender<Vec<String>>,
+    /// True while a popup command is running on its worker thread.
+    pub(crate) popup_running: bool,
     pub(crate) panel_open: bool,
     pub(crate) panel_progress: f32,
     pub(crate) animation_deadline: Option<Instant>,
