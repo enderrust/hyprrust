@@ -35,6 +35,30 @@ pub(crate) const BTN_RIGHT: u32 = 0x111;
 pub(crate) const BTN_MIDDLE: u32 = 0x112;
 /// Layer-shell namespace. Compositors use this to identify the surface.
 pub(crate) const APP_ID: &str = "hyprrust";
+/// Hyprland workspace/window label state, fed by `hypr::WorkspaceMonitor`.
+pub(crate) struct WorkspaceState {
+    pub(crate) name: String,
+    pub(crate) title: String,
+    pub(crate) class: String,
+    pub(crate) active_address: Option<String>,
+    pub(crate) occupied: Vec<String>,
+    pub(crate) urgent: Vec<String>,
+    pub(crate) monitor: WorkspaceMonitor,
+}
+
+/// External `custom`/`exec:` command execution: cached output, due times,
+/// and worker results awaiting application on the event-loop thread.
+pub(crate) struct CommandState {
+    /// Cached output of every `custom`/`exec:` module, indexed by module.
+    pub(crate) outputs: Vec<String>,
+    pub(crate) next: Vec<Instant>,
+    /// Completed command output awaiting application on the event-loop thread.
+    pub(crate) results: std::sync::mpsc::Receiver<(usize, u64, String)>,
+    pub(crate) sender: std::sync::mpsc::Sender<(usize, u64, String)>,
+    pub(crate) running: HashMap<usize, u64>,
+    pub(crate) generation: u64,
+}
+
 /// All runtime state owned by the single-threaded event loop.
 pub(crate) struct State {
     /// False when the compositor closes the surface or setup fails.
@@ -78,22 +102,10 @@ pub(crate) struct State {
     /// A change could not be drawn because the panel buffer was still busy.
     pub(crate) panel_dirty: bool,
     pub(crate) argb8888_supported: bool,
-    // Text sampled on the periodic tick.
-    pub(crate) workspace_name: String,
-    pub(crate) window_title: String,
-    pub(crate) window_class: String,
-    pub(crate) active_window_address: Option<String>,
-    pub(crate) workspace_occupied: Vec<String>,
-    pub(crate) workspace_urgent: Vec<String>,
-    pub(crate) workspace_monitor: WorkspaceMonitor,
-    /// Cached output of every `custom`/`exec:` module, indexed by module.
-    pub(crate) custom_outputs: Vec<String>,
-    pub(crate) custom_next: Vec<Instant>,
-    /// Completed command output awaiting application on the event-loop thread.
-    pub(crate) command_results: std::sync::mpsc::Receiver<(usize, u64, String)>,
-    pub(crate) command_sender: std::sync::mpsc::Sender<(usize, u64, String)>,
-    pub(crate) command_running: HashMap<usize, u64>,
-    pub(crate) command_generation: u64,
+    // Text sampled on the periodic tick, grouped by source subsystem.
+    pub(crate) workspace: WorkspaceState,
+    /// `custom`/`exec:` module command execution state.
+    pub(crate) commands: CommandState,
     /// Metric histories only for enabled graph sources; each holds at most 60 samples.
     pub(crate) histories: Vec<std::collections::VecDeque<u8>>,
     /// Module under the pointer, for hover styling and `on_hover`.

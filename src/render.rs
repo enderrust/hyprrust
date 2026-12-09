@@ -46,15 +46,15 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         && let Some(buffer) = state.buffer.as_mut()
     {
         let data = BarData {
-            workspace: &state.workspace_name,
-            window_title: &state.window_title,
-            window_class: &state.window_class,
+            workspace: &state.workspace.name,
+            window_title: &state.workspace.title,
+            window_class: &state.workspace.class,
             metrics: state.metrics,
             bluetooth_on: state.bluetooth_on,
             notifications: state.notifications,
-            occupied: &state.workspace_occupied,
-            urgent: &state.workspace_urgent,
-            custom: &state.custom_outputs,
+            occupied: &state.workspace.occupied,
+            urgent: &state.workspace.urgent,
+            custom: &state.commands.outputs,
             histories: &state.histories,
             hovered_module: state.hover_module,
         };

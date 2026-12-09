@@ -63,17 +63,19 @@ fn apply_config(state: &mut State, next: config::Config) {
     state.tick_interval = tick_interval(&state.config.runtime_modules);
     state.metrics_tick = 0;
     state
-        .custom_outputs
+        .commands
+        .outputs
         .resize(state.config.runtime_modules.len(), String::new());
     state
-        .custom_next
+        .commands
+        .next
         .resize(state.config.runtime_modules.len(), Instant::now());
-    state.custom_outputs.fill(String::new());
-    state.custom_next.fill(Instant::now());
-    state.command_generation = state.command_generation.wrapping_add(1);
+    state.commands.outputs.fill(String::new());
+    state.commands.next.fill(Instant::now());
+    state.commands.generation = state.commands.generation.wrapping_add(1);
     // Results from the old generation are ignored, so their running markers
     // must not block the freshly scheduled commands for the same indexes.
-    state.command_running.clear();
+    state.commands.running.clear();
     state.histories = crate::metrics::graph_history_slots(&state.config.runtime_modules);
 
     if layer_changed {
@@ -173,12 +175,12 @@ fn push_history_value(history: &mut std::collections::VecDeque<u8>, value: u32) 
 fn update_custom(state: &mut State, now: Instant) {
     let mut changed = false;
 
-    while let Ok((index, generation, output)) = state.command_results.try_recv() {
-        if state.command_running.get(&index) == Some(&generation) {
-            state.command_running.remove(&index);
+    while let Ok((index, generation, output)) = state.commands.results.try_recv() {
+        if state.commands.running.get(&index) == Some(&generation) {
+            state.commands.running.remove(&index);
         }
-        if generation == state.command_generation
-            && let Some(slot) = state.custom_outputs.get_mut(index)
+        if generation == state.commands.generation
+            && let Some(slot) = state.commands.outputs.get_mut(index)
             && *slot != output
         {
             *slot = output;
@@ -196,23 +198,23 @@ fn update_custom(state: &mut State, now: Instant) {
         });
         let Some(command) = command else { continue };
 
-        let next = state.custom_next.get(index).copied().unwrap_or(now);
+        let next = state.commands.next.get(index).copied().unwrap_or(now);
         if now < next {
             continue;
         }
-        if state.command_running.contains_key(&index) {
+        if state.commands.running.contains_key(&index) {
             continue;
         }
 
         let interval = Duration::from_secs(module.interval.unwrap_or(30));
-        if let Some(slot) = state.custom_next.get_mut(index) {
+        if let Some(slot) = state.commands.next.get_mut(index) {
             *slot = now + interval;
         }
 
         let command = command.to_string();
-        let sender = state.command_sender.clone();
-        let generation = state.command_generation;
-        state.command_running.insert(index, generation);
+        let sender = state.commands.sender.clone();
+        let generation = state.commands.generation;
+        state.commands.running.insert(index, generation);
         std::thread::spawn(move || {
             let output = actions::capture(&command).unwrap_or_default();
             let _ = sender.send((index, generation, output));
@@ -226,22 +228,22 @@ fn update_custom(state: &mut State, now: Instant) {
 
 /// Copies a changed Hyprland label into the bar state.
 fn apply_workspace(state: &mut State, workspace: WorkspaceInfo) {
-    if workspace.name == state.workspace_name
-        && workspace.title == state.window_title
-        && workspace.class == state.window_class
-        && workspace.occupied == state.workspace_occupied
-        && workspace.urgent == state.workspace_urgent
+    if workspace.name == state.workspace.name
+        && workspace.title == state.workspace.title
+        && workspace.class == state.workspace.class
+        && workspace.occupied == state.workspace.occupied
+        && workspace.urgent == state.workspace.urgent
     {
-        state.active_window_address = workspace.active_address;
+        state.workspace.active_address = workspace.active_address;
         return;
     }
 
-    state.workspace_name = workspace.name;
-    state.window_title = workspace.title;
-    state.window_class = workspace.class;
-    state.active_window_address = workspace.active_address;
-    state.workspace_occupied = workspace.occupied;
-    state.workspace_urgent = workspace.urgent;
+    state.workspace.name = workspace.name;
+    state.workspace.title = workspace.title;
+    state.workspace.class = workspace.class;
+    state.workspace.active_address = workspace.active_address;
+    state.workspace.occupied = workspace.occupied;
+    state.workspace.urgent = workspace.urgent;
     state.dirty = true;
 }
 
@@ -295,7 +297,7 @@ pub fn run(
                 }
             }
 
-            if let Some(workspace) = state.workspace_monitor.tick() {
+            if let Some(workspace) = state.workspace.monitor.tick() {
                 apply_workspace(state, workspace);
             }
 
@@ -412,7 +414,7 @@ pub fn run(
                 revents: 0,
             },
             libc::pollfd {
-                fd: state.workspace_monitor.fd().unwrap_or(-1),
+                fd: state.workspace.monitor.fd().unwrap_or(-1),
                 events: libc::POLLIN,
                 revents: 0,
             },
@@ -454,7 +456,7 @@ pub fn run(
             }
 
             if fds[3].revents != 0
-                && let Some(workspace) = state.workspace_monitor.pump()
+                && let Some(workspace) = state.workspace.monitor.pump()
             {
                 apply_workspace(state, workspace);
             }
