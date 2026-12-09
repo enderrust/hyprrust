@@ -1,0 +1,694 @@
+//! Hyprland IPC: workspace/window state via the event socket and
+//! targeted JSON queries, kept apart from the sysfs/proc metrics in
+//! `metrics.rs`.
+
+use std::{
+    io::{Read, Write},
+    net::Shutdown,
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::net::UnixStream,
+    },
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+/// Workspace name and focused window.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WorkspaceInfo {
+    pub(crate) name: String,
+    pub(crate) title: String,
+    pub(crate) class: String,
+    pub(crate) active_address: Option<String>,
+    /// Workspaces that currently exist (occupied or active).
+    pub(crate) occupied: Vec<String>,
+    /// Workspaces that signalled urgency.
+    pub(crate) urgent: Vec<String>,
+}
+
+/// Follows the Hyprland event socket from the main loop.
+///
+/// The socket is non-blocking and polled with the Wayland and D-Bus fds, so no
+/// worker thread is needed. When the socket is unavailable, the periodic tick
+/// falls back to the previous polled query.
+pub(crate) struct WorkspaceMonitor {
+    info: WorkspaceInfo,
+    stream: Option<UnixStream>,
+    buffer: Vec<u8>,
+    /// Start of unread lines inside `buffer`; consumed bytes are compacted in
+    /// batches instead of drained per event.
+    start: usize,
+    next_retry: Instant,
+    /// A rename carries the new name only, so ask Hyprland for the full map.
+    resync: bool,
+}
+
+impl WorkspaceMonitor {
+    pub(crate) fn start() -> Self {
+        let mut monitor = Self {
+            info: WorkspaceInfo::default(),
+            stream: None,
+            buffer: Vec::new(),
+            start: 0,
+            next_retry: Instant::now(),
+            resync: false,
+        };
+        if monitor.connect().is_none() && monitor.stream.is_none() {
+            monitor.info = workspace_status();
+        }
+        monitor
+    }
+
+    pub(crate) fn snapshot(&self) -> WorkspaceInfo {
+        self.info.clone()
+    }
+
+    pub(crate) fn fd(&self) -> Option<RawFd> {
+        self.stream.as_ref().map(AsRawFd::as_raw_fd)
+    }
+
+    /// Reads pending events. Returns a new snapshot only when it changed.
+    pub(crate) fn pump(&mut self) -> Option<WorkspaceInfo> {
+        let mut dead = false;
+        if let Some(stream) = self.stream.as_mut() {
+            let mut chunk = [0u8; 4096];
+            for _ in 0..64 {
+                match stream.read(&mut chunk) {
+                    Ok(0) => {
+                        dead = true;
+                        break;
+                    }
+                    Ok(count) => self.buffer.extend_from_slice(&chunk[..count]),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        dead = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if dead {
+            self.disconnect();
+        }
+
+        let mut changed = false;
+        while let Some(offset) = self.buffer[self.start..]
+            .iter()
+            .position(|byte| *byte == b'\n')
+        {
+            let end = self.start + offset;
+            let line = String::from_utf8_lossy(&self.buffer[self.start..end]).into_owned();
+            self.start = end + 1;
+            changed |= self.apply_event(&line);
+        }
+        if self.start == self.buffer.len() {
+            self.buffer.clear();
+            self.start = 0;
+        } else if self.start >= 64 * 1024 {
+            self.buffer.drain(..self.start);
+            self.start = 0;
+        }
+
+        // A rename only tells us the new name. Rebuild the workspace list from
+        // Hyprland so the old name disappears instead of lingering as stale.
+        if std::mem::take(&mut self.resync) {
+            let next = workspace_status();
+            if next != self.info {
+                self.info = next;
+                changed = true;
+            }
+        }
+
+        if self.buffer.len() - self.start > 64 * 1024 {
+            // A single line this long is not a Hyprland event.
+            self.disconnect();
+        }
+
+        changed.then(|| self.info.clone())
+    }
+
+    /// Reconnects or polls when there is no event socket.
+    pub(crate) fn tick(&mut self) -> Option<WorkspaceInfo> {
+        if self.stream.is_some() {
+            return None;
+        }
+        if Instant::now() < self.next_retry {
+            return None;
+        }
+        if let Some(info) = self.connect() {
+            return Some(info);
+        }
+        self.next_retry = Instant::now() + Duration::from_millis(500);
+        let next = workspace_status();
+        if next == self.info {
+            None
+        } else {
+            self.info = next;
+            Some(self.info.clone())
+        }
+    }
+
+    fn connect(&mut self) -> Option<WorkspaceInfo> {
+        let Some(path) = hypr_socket(".socket2.sock") else {
+            self.next_retry = Instant::now() + Duration::from_millis(500);
+            return None;
+        };
+        let Ok(stream) = UnixStream::connect(path) else {
+            self.next_retry = Instant::now() + Duration::from_millis(500);
+            return None;
+        };
+        if stream.set_nonblocking(true).is_err() {
+            self.next_retry = Instant::now() + Duration::from_millis(500);
+            return None;
+        }
+        self.stream = Some(stream);
+        self.buffer.clear();
+        self.start = 0;
+        // Events between the previous socket and this one are lost, so resync.
+        let next = workspace_status();
+        let changed = next != self.info;
+        self.info = next;
+        changed.then(|| self.info.clone())
+    }
+
+    fn disconnect(&mut self) {
+        self.stream = None;
+        self.buffer.clear();
+        self.start = 0;
+        self.next_retry = Instant::now() + Duration::from_millis(500);
+    }
+
+    /// Applies one Hyprland event line and reports whether the label changed.
+    fn apply_event(&mut self, line: &str) -> bool {
+        if let Some(rest) = line.strip_prefix("workspacev2>>") {
+            let Some((_, name)) = rest.split_once(',') else {
+                return false;
+            };
+            let name = clean_label(name);
+            if name.is_empty() {
+                return false;
+            }
+            let mut changed = false;
+            if name != self.info.name {
+                self.info.name = name.clone();
+                changed = true;
+            }
+            if !self.info.occupied.iter().any(|entry| entry == &name) {
+                self.info.occupied.push(name.clone());
+                changed = true;
+            }
+            self.info.urgent.retain(|entry| entry != &name);
+            return changed;
+        }
+
+        if let Some(rest) = line.strip_prefix("createworkspacev2>>") {
+            let Some((_, name)) = rest.split_once(',') else {
+                return false;
+            };
+            let name = clean_label(name);
+            if name.is_empty() || self.info.occupied.iter().any(|entry| entry == &name) {
+                return false;
+            }
+            self.info.occupied.push(name);
+            return true;
+        }
+
+        if let Some(rest) = line.strip_prefix("destroyworkspacev2>>") {
+            let Some((_, name)) = rest.split_once(',') else {
+                return false;
+            };
+            let name = clean_label(name);
+            let before = self.info.occupied.len();
+            self.info.occupied.retain(|entry| entry != &name);
+            self.info.urgent.retain(|entry| entry != &name);
+            return self.info.occupied.len() != before;
+        }
+
+        if line.starts_with("renameworkspacev2>>") || line.starts_with("renameworkspace>>") {
+            // The old name is not in the event; resync on the next pump.
+            self.resync = true;
+            return false;
+        }
+
+        if let Some(rest) = line.strip_prefix("activewindow>>") {
+            let (class, title) = rest.split_once(',').unwrap_or((rest, ""));
+            let class = clean_label(class);
+            let title = clean_label(title);
+            let title = if title.is_empty() {
+                class.clone()
+            } else {
+                title
+            };
+            let address_changed = self.info.active_address.take().is_some();
+            if class == self.info.class && title == self.info.title && !address_changed {
+                return false;
+            }
+            self.info.class = class;
+            self.info.title = title;
+            return true;
+        }
+
+        if let Some(address) = line.strip_prefix("activewindowv2>>") {
+            let address = (!address.is_empty()).then(|| address.to_string());
+            if self.info.active_address == address {
+                return false;
+            }
+            self.info.active_address = address;
+            return true;
+        }
+
+        if let Some(address) = line.strip_prefix("urgent>>") {
+            // The event carries a window address, not a workspace name, so
+            // resolve it through one clients query (rare, and read-capped).
+            let Some(json) = hypr_json("j/clients") else {
+                return false;
+            };
+            let names = clients_workspaces(&json, address.trim());
+            let mut changed = false;
+            for name in names {
+                if !self.info.urgent.contains(&name) {
+                    self.info.urgent.push(name);
+                    changed = true;
+                }
+            }
+            return changed;
+        }
+
+        if let Some(rest) = line.strip_prefix("windowtitlev2>>") {
+            let Some((address, title)) = rest.split_once(',') else {
+                return false;
+            };
+            if self.info.active_address.as_deref() != Some(address) {
+                return false;
+            }
+            let title = clean_label(title);
+            let title = if title.is_empty() && !self.info.class.is_empty() {
+                self.info.class.clone()
+            } else {
+                title
+            };
+            if title == self.info.title {
+                return false;
+            }
+            self.info.title = title;
+            return true;
+        }
+
+        // `windowtitle>>` contains the window address, not its title.
+        if line.starts_with("windowtitle>>") {
+            return false;
+        }
+
+        false
+    }
+}
+
+/// Opens one of Hyprland's runtime sockets. Returns `None` outside Hyprland.
+fn hypr_socket(name: &str) -> Option<PathBuf> {
+    let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
+    let runtime = std::env::var("XDG_RUNTIME_DIR").ok()?;
+    Some(
+        PathBuf::from(runtime)
+            .join("hypr")
+            .join(signature)
+            .join(name),
+    )
+}
+
+/// Reads one JSON command from the Hyprland IPC socket.
+///
+/// Hyprland exposes `.socket.sock` at
+/// `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/`. A fresh connection is
+/// used per query because the socket has no response delimiter. This avoids
+/// spawning `hyprctl` every second. Returns `None` outside Hyprland.
+fn hypr_json(query: &str) -> Option<String> {
+    let mut stream = UnixStream::connect(hypr_socket(".socket.sock")?).ok()?;
+    // Keep a stalled compositor from freezing the bar's event loop.
+    stream
+        .set_read_timeout(Some(Duration::from_millis(250)))
+        .ok()?;
+    stream.write_all(query.as_bytes()).ok()?;
+    stream.shutdown(Shutdown::Write).ok()?;
+
+    let mut response = String::new();
+    // Cap the read: a stalled or bogus peer must not grow memory without bound.
+    stream.take(64 * 1024).read_to_string(&mut response).ok()?;
+    Some(response)
+}
+
+/// Extracts one string value from a Hyprland JSON response.
+///
+/// This is a targeted lookup, not a general JSON parser: it finds
+/// `"key": "` and reads until the next unescaped quote. That is enough for
+/// `name`, `title`, and `class`, and avoids a JSON dependency.
+fn json_string(json: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\": \"");
+    let start = json.find(&needle)? + needle.len();
+    let bytes = json.as_bytes();
+    let mut index = start;
+
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => index += 2,
+            b'"' => return json.get(start..index).map(unescape_json),
+            _ => index += 1,
+        }
+    }
+
+    None
+}
+
+/// Extracts every string value for one key from a Hyprland JSON array.
+fn json_strings(json: &str, key: &str) -> Vec<String> {
+    let needle = format!("\"{key}\": \"");
+    let mut values = Vec::new();
+    let mut rest = json;
+
+    while let Some(open) = rest.find(&needle) {
+        let start = open + needle.len();
+        let after = &rest[start..];
+        let bytes = after.as_bytes();
+        let mut index = 0;
+        let mut end = None;
+        while index < bytes.len() {
+            match bytes[index] {
+                b'\\' => index += 2,
+                b'"' => {
+                    end = Some(index);
+                    break;
+                }
+                _ => index += 1,
+            }
+        }
+        let Some(end) = end else { break };
+        values.push(unescape_json(&after[..end]));
+        rest = &after[end..];
+    }
+
+    values
+}
+
+/// Returns every workspace name Hyprland currently knows about.
+fn workspace_names() -> Vec<String> {
+    hypr_json("j/workspaces")
+        .map(|json| json_strings(&json, "name"))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|name| clean_label(&name))
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+/// Unescapes the JSON string escapes that can appear in a window title.
+fn unescape_json(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+
+    while let Some(character) = chars.next() {
+        if character != '\\' {
+            out.push(character);
+            continue;
+        }
+
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('b') => out.push('\u{8}'),
+            Some('f') => out.push('\u{c}'),
+            Some('u') => {
+                let Some(code) = read_hex4(&mut chars) else {
+                    out.push('\u{fffd}');
+                    continue;
+                };
+
+                let mut combined = code;
+                if (0xD800..=0xDBFF).contains(&code) {
+                    let mut lookahead = chars.clone();
+                    if lookahead.next() == Some('\\')
+                        && lookahead.next() == Some('u')
+                        && let Some(low) = read_hex4(&mut lookahead)
+                        && (0xDC00..=0xDFFF).contains(&low)
+                    {
+                        chars = lookahead;
+                        combined = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                    }
+                }
+
+                out.push(char::from_u32(combined).unwrap_or('\u{fffd}'));
+            }
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+
+    out
+}
+
+fn read_hex4(chars: &mut std::str::Chars<'_>) -> Option<u32> {
+    let mut code = 0;
+    for _ in 0..4 {
+        code = code * 16 + chars.next()?.to_digit(16)?;
+    }
+    Some(code)
+}
+
+/// Reads the workspace name and focused-window title/class.
+///
+/// Outside Hyprland the workspace is `?` and the window fields stay empty. A
+/// missing title falls back to the class so a single label still reads well.
+pub(crate) fn workspace_status() -> WorkspaceInfo {
+    let name = hypr_json("j/activeworkspace")
+        .and_then(|json| json_string(&json, "name"))
+        .unwrap_or_else(|| "?".to_string());
+
+    let (title, class, active_address) = hypr_json("j/activewindow")
+        .map(|json| {
+            (
+                json_string(&json, "title").unwrap_or_default(),
+                json_string(&json, "class").unwrap_or_default(),
+                json_string(&json, "address"),
+            )
+        })
+        .unwrap_or_default();
+
+    let class = clean_label(&class);
+    let title = {
+        let title = clean_label(&title);
+        if title.is_empty() {
+            class.clone()
+        } else {
+            title
+        }
+    };
+
+    let mut occupied = workspace_names();
+    if !occupied.iter().any(|entry| entry == &name) {
+        occupied.push(name.clone());
+    }
+
+    WorkspaceInfo {
+        name,
+        title,
+        class,
+        active_address,
+        occupied,
+        urgent: hypr_json("j/clients")
+            .map(|json| urgent_workspaces(&json))
+            .unwrap_or_default(),
+    }
+}
+
+/// Workspace name owning the client at `address` in `j/clients` JSON, or
+/// every workspace with an urgent client when `address` is empty.
+///
+/// Targeted scrape like `json_string`: objects are segmented by their
+/// `"address":` key, which appears once per client.
+fn clients_workspaces(clients_json: &str, address: &str) -> Vec<String> {
+    // Client boundaries: `"address":` values starting with 0x. The nested
+    // workspace object has its own `"address":` (a workspace id), so a plain
+    // split would cut every client in two.
+    let mut starts = Vec::new();
+    let mut from = 0;
+    while let Some(at) = clients_json[from..].find("\"address\":") {
+        let at = from + at;
+        let after = clients_json[at + "\"address\":".len()..].trim_start();
+        if after.starts_with("\"0x") {
+            starts.push(at);
+        }
+        from = at + "\"address\":".len();
+    }
+    let mut urgent = Vec::new();
+    for (index, start) in starts.iter().enumerate() {
+        let end = starts.get(index + 1).copied().unwrap_or(clients_json.len());
+        let segment = &clients_json[*start..end];
+        let seg_address = segment
+            .strip_prefix("\"address\":")
+            .map(str::trim_start)
+            .and_then(|rest| rest.strip_prefix('"'))
+            .and_then(|rest| rest.split_once('"'))
+            .map(|(value, _)| value)
+            .unwrap_or_default();
+        if !address.is_empty() && seg_address != address {
+            continue;
+        }
+        if address.is_empty() && !segment.contains("\"urgent\": true") {
+            continue;
+        }
+        let Some(workspace) = segment.split("\"workspace\":").nth(1) else {
+            continue;
+        };
+        let Some(name_at) = workspace.find("\"name\":") else {
+            continue;
+        };
+        let rest = workspace[name_at + "\"name\":".len()..].trim_start();
+        let Some(rest) = rest.strip_prefix('"') else {
+            continue;
+        };
+        let Some(end) = rest.find('"') else { continue };
+        let name = clean_label(&rest[..end]);
+        if !name.is_empty() && !urgent.contains(&name) {
+            urgent.push(name);
+        }
+    }
+    urgent
+}
+
+fn urgent_workspaces(clients_json: &str) -> Vec<String> {
+    clients_workspaces(clients_json, "")
+}
+
+/// Removes control characters. Case and length are applied per module.
+pub(crate) fn clean_label(text: &str) -> String {
+    text.chars()
+        .filter(|character| !character.is_control())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn urgent_workspaces_scrapes_clients() {
+        let json = "[\n    {\n        \"address\": \"0x1\",\n        \"workspace\": {\n            \"address\": \"1\",\n            \"name\": \"1\"\n        },\n        \"urgent\": false\n    },\n    {\n        \"address\": \"0x2\",\n        \"workspace\": {\n            \"address\": \"3\",\n            \"name\": \"3\"\n        },\n        \"urgent\": true\n    }\n]";
+        assert_eq!(urgent_workspaces(json), vec!["3".to_string()]);
+        assert_eq!(clients_workspaces(json, "0x1"), vec!["1".to_string()]);
+        assert!(urgent_workspaces("[]").is_empty());
+    }
+
+    #[test]
+    fn json_string_handles_keys_and_escaped_quotes() {
+        let sample = r#"{
+            "name": "3",
+            "title": "A \"quoted\" title",
+            "class": "steam_app_322170"
+        }"#;
+
+        assert_eq!(json_string(sample, "name"), Some("3".to_string()));
+        assert_eq!(
+            json_string(sample, "title"),
+            Some("A \"quoted\" title".to_string())
+        );
+        assert_eq!(json_string(sample, "missing"), None);
+    }
+
+    #[test]
+    fn json_string_unescapes_control_chars_and_unicode() {
+        let sample = r#"{"title": "line\nA \u00e9 \ud83d\ude00"}"#;
+        assert_eq!(
+            json_string(sample, "title").as_deref(),
+            Some("line\nA é 😀")
+        );
+    }
+
+    #[test]
+    fn clean_label_strips_control_characters_and_keeps_unicode() {
+        assert_eq!(clean_label("Geometry Dash"), "Geometry Dash");
+        assert_eq!(clean_label("A😀B"), "A😀B");
+        assert_eq!(clean_label("Grüße"), "Grüße");
+        assert_eq!(clean_label("line\nbreak"), "linebreak");
+    }
+
+    #[test]
+    fn workspace_events_update_label() {
+        let mut monitor = WorkspaceMonitor {
+            info: WorkspaceInfo::default(),
+            stream: None,
+            buffer: Vec::new(),
+            start: 0,
+            next_retry: Instant::now(),
+            resync: false,
+        };
+
+        assert!(!monitor.apply_event("workspace>>55ac6a876d40"));
+        assert!(monitor.apply_event("workspacev2>>0x55ac6a876d40,2"));
+        assert_eq!(monitor.info.name, "2");
+        assert!(!monitor.apply_event("createworkspace>>55ac6a876d40"));
+        assert!(!monitor.apply_event("urgent>>55ac6a876d40"));
+        assert!(monitor.apply_event("createworkspacev2>>0x55ac6a876d40,3"));
+        assert!(
+            !monitor
+                .info
+                .occupied
+                .contains(&"0x55ac6a876d40".to_string())
+        );
+        assert!(monitor.apply_event("destroyworkspacev2>>0x55ac6a876d40,3"));
+        assert!(monitor.apply_event("activewindow>>kitty,Terminal"));
+        assert_eq!(monitor.info.class, "kitty");
+        assert_eq!(monitor.info.title, "Terminal");
+        assert!(!monitor.apply_event("windowtitle>>55ac6a876d40"));
+        assert_eq!(monitor.info.title, "Terminal");
+        assert!(monitor.apply_event("activewindowv2>>55ac6a876d40"));
+        assert!(monitor.apply_event("windowtitlev2>>55ac6a876d40,New title"));
+        assert_eq!(monitor.info.title, "New title");
+        assert!(!monitor.apply_event("windowtitlev2>>different-address,Wrong title"));
+        assert_eq!(monitor.info.title, "New title");
+        assert!(!monitor.apply_event("focusedmon>>DP-1,1"));
+        assert!(!monitor.apply_event(""));
+    }
+
+    #[test]
+    fn rename_event_requests_resync() {
+        let mut monitor = WorkspaceMonitor {
+            info: WorkspaceInfo::default(),
+            stream: None,
+            buffer: Vec::new(),
+            start: 0,
+            next_retry: Instant::now(),
+            resync: false,
+        };
+
+        assert!(!monitor.apply_event("renameworkspacev2>>1,newname"));
+        assert!(monitor.resync);
+        assert!(!monitor.apply_event("renameworkspace>>1,newname"));
+        assert!(monitor.resync);
+    }
+
+    #[test]
+    fn workspace_pump_reads_split_events() {
+        let (mut writer, reader) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        let mut monitor = WorkspaceMonitor {
+            info: WorkspaceInfo::default(),
+            stream: Some(reader),
+            buffer: Vec::new(),
+            start: 0,
+            next_retry: Instant::now(),
+            resync: false,
+        };
+
+        writer
+            .write_all(b"workspacev2>>0x55ac,2\nactivewindow>>kitty,Term")
+            .unwrap();
+        writer.write_all(b"inal\n").unwrap();
+        let info = monitor.pump().unwrap();
+        assert_eq!(info.name, "2");
+        assert_eq!(info.title, "Terminal");
+
+        writer
+            .write_all(b"activewindowv2>>0x55ac\nwindowtitlev2>>0x55ac,New\n")
+            .unwrap();
+        assert_eq!(monitor.pump().unwrap().title, "New");
+    }
+}
