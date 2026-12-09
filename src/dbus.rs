@@ -575,6 +575,18 @@ fn is_relevant_bluez_change(message: &Message) -> bool {
     inspect(message).unwrap_or(true)
 }
 
+/// Device names come from remote Bluetooth peripherals, so bound their
+/// length (and drop control characters) before they reach measuring,
+/// fitting, and drawing code.
+fn cap_device_label(value: &str) -> String {
+    const MAX_CHARS: usize = 128;
+    value
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(MAX_CHARS)
+        .collect()
+}
+
 /// Extracts adapter power and connected device names from a
 /// `GetManagedObjects` reply (`a{oa{sa{sv}}}`).
 fn parse_managed_objects(message: &Message) -> Option<BluetoothState> {
@@ -617,8 +629,8 @@ fn parse_managed_objects(message: &Message) -> Option<BluetoothState> {
                 match (key, body.variant()?) {
                     ("Powered", Basic::Bool(value)) => is_powered = value,
                     ("Connected", Basic::Bool(value)) => is_connected = value,
-                    ("Alias", Basic::Text(value)) => alias = Some(value.to_owned()),
-                    ("Name", Basic::Text(value)) => name = Some(value.to_owned()),
+                    ("Alias", Basic::Text(value)) => alias = Some(cap_device_label(value)),
+                    ("Name", Basic::Text(value)) => name = Some(cap_device_label(value)),
                     _ => {}
                 }
             }

@@ -73,6 +73,9 @@ pub struct TextRenderer {
     family: String,
     /// Faces resolved by family name, for per-module overrides.
     named: HashMap<String, Option<Face>>,
+    /// Per-face char coverage, so shaping a char does not rebuild the font's
+    /// charmap from its tables on every frame.
+    coverage: HashMap<(CacheKey, char), bool>,
     shape: ShapeContext,
     scale: ScaleContext,
     glyphs: HashMap<(CacheKey, u32, u16), swash::scale::image::Image>,
@@ -93,6 +96,7 @@ impl TextRenderer {
             fallbacks: Arc::<[Face]>::from(Vec::new()),
             family: String::new(),
             named: HashMap::new(),
+            coverage: HashMap::new(),
             shape: ShapeContext::new(),
             scale: ScaleContext::new(),
             glyphs: HashMap::new(),
@@ -125,6 +129,7 @@ impl TextRenderer {
         self.glyphs.clear();
         self.fits.clear();
         self.named.clear();
+        self.coverage.clear();
         self.layout = None;
     }
 
@@ -161,22 +166,26 @@ impl TextRenderer {
 
         let fitted = if self.measure(text, style, family) <= max_width {
             text.to_string()
+        } else if self.measure("…", style, family) > max_width {
+            String::new()
         } else {
-            let mut chars: Vec<char> = text.chars().collect();
-            let mut result = String::new();
-
-            while !chars.is_empty() {
-                chars.pop();
-                let mut candidate: String = chars.iter().collect();
+            // Binary-search the longest fitting prefix instead of measuring
+            // every suffix: O(n log n) shaping instead of O(n²).
+            let chars: Vec<char> = text.chars().collect();
+            let (mut lo, mut hi) = (0usize, chars.len());
+            while lo < hi {
+                let mid = lo + (hi - lo).div_ceil(2);
+                let mut candidate: String = chars[..mid].iter().collect();
                 candidate.push('…');
-
                 if self.measure(&candidate, style, family) <= max_width {
-                    result = candidate;
-                    break;
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
                 }
             }
-
-            result
+            let mut candidate: String = chars[..lo].iter().collect();
+            candidate.push('…');
+            candidate
         };
 
         // Evict half, not all: clearing everything forces a re-rasterization
@@ -275,6 +284,7 @@ impl TextRenderer {
         self.glyphs.clear();
         self.fits.clear();
         self.named.clear();
+        self.coverage.clear();
         self.layout = None;
     }
 
@@ -385,10 +395,11 @@ impl TextRenderer {
 
         while index < chars.len() {
             let ch = chars[index];
-            let font: Option<Face> = if primary.as_ref().is_some_and(|face| face_has(face, ch)) {
+            let font: Option<Face> = if primary.as_ref().is_some_and(|face| self.covers(face, ch)) {
                 primary.clone()
-            } else if let Some(face) = fallbacks.iter().find(|face| face_has(face, ch)) {
-                Some(face.clone())
+            } else if let Some(face) = fallbacks.iter().find(|face| self.covers(face, ch)).cloned()
+            {
+                Some(face)
             } else {
                 primary.clone()
             };
@@ -500,9 +511,22 @@ struct PlacedGlyph {
     y: i32,
 }
 
-fn face_has(face: &Face, ch: char) -> bool {
-    let font = face.as_swash();
-    Charmap::from_font(&font).map(ch as u32) != 0
+impl TextRenderer {
+    /// True when `face` has a glyph for `ch`, cached per face so repeated
+    /// shaping does not rebuild the font's charmap for every character.
+    fn covers(&mut self, face: &Face, ch: char) -> bool {
+        let key = (face.key, ch);
+        if let Some(cached) = self.coverage.get(&key) {
+            return *cached;
+        }
+        let font = face.as_swash();
+        let present = Charmap::from_font(&font).map(ch as u32) != 0;
+        if self.coverage.len() >= 65_536 {
+            self.coverage.clear();
+        }
+        self.coverage.insert(key, present);
+        present
+    }
 }
 
 fn first_script(chars: &[char]) -> Script {
