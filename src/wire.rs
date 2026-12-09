@@ -18,6 +18,10 @@ pub(crate) const SIGNAL: u8 = 4;
 /// nothing Hyprrust talks to comes close to this.
 const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 
+/// Deepest value nesting accepted while parsing. Real messages stay in single
+/// digits; the cap keeps hostile variant chains from exhausting the stack.
+const MAX_NESTING: usize = 64;
+
 /// The stream stopped being valid D-Bus framing.
 #[derive(Debug)]
 pub(crate) struct Malformed;
@@ -258,6 +262,9 @@ pub(crate) struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
     big_endian: bool,
+    /// Current nesting depth, capped so hostile variant chains cannot exhaust
+    /// the stack.
+    depth: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -266,6 +273,7 @@ impl<'a> Reader<'a> {
             data,
             pos: 0,
             big_endian,
+            depth: 0,
         }
     }
 
@@ -324,6 +332,16 @@ impl<'a> Reader<'a> {
 
     /// Skips one value of the given complete type.
     pub(crate) fn skip(&mut self, signature: &[u8]) -> Option<()> {
+        if self.depth >= MAX_NESTING {
+            return None;
+        }
+        self.depth += 1;
+        let result = self.skip_value(signature);
+        self.depth -= 1;
+        result
+    }
+
+    fn skip_value(&mut self, signature: &[u8]) -> Option<()> {
         match *signature.first()? {
             b'y' => {
                 self.take(1)?;
@@ -516,6 +534,17 @@ mod tests {
         let mut reader = Reader::new(&data, false);
         reader.skip(b"a{sv}").unwrap();
         assert_eq!(reader.u32(), Some(7));
+    }
+
+    #[test]
+    fn skip_rejects_excessive_variant_nesting() {
+        let mut data = Vec::new();
+        for _ in 0..MAX_NESTING + 8 {
+            data.extend_from_slice(&[1, b'v', 0]);
+        }
+
+        let mut reader = Reader::new(&data, false);
+        assert!(reader.skip(b"v").is_none());
     }
 
     #[test]
