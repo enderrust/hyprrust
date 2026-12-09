@@ -179,8 +179,16 @@ impl TextRenderer {
             result
         };
 
+        // Evict half, not all: clearing everything forces a re-rasterization
+        // storm on the next frame.
         if self.fits.len() >= MAX_FITS {
-            self.fits.clear();
+            self.fits.retain({
+                let mut kept = 0;
+                move |_, _| {
+                    kept += 1;
+                    kept % 2 == 0
+                }
+            });
         }
         self.fits.insert(key, (text.to_string(), fitted.clone()));
         fitted
@@ -458,7 +466,13 @@ impl TextRenderer {
         .render(&mut scaler, glyph_id)
         .unwrap_or_default();
         if self.glyphs.len() >= MAX_GLYPHS {
-            self.glyphs.clear();
+            self.glyphs.retain({
+                let mut kept = 0;
+                move |_, _| {
+                    kept += 1;
+                    kept % 2 == 0
+                }
+            });
         }
         self.glyphs.insert(entry, image);
     }

@@ -36,6 +36,10 @@ const INITIAL_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 const SEND_TIMEOUT: Duration = Duration::from_millis(250);
 /// Reads per wakeup, so a flood on one bus cannot starve the main loop.
 const MAX_READS_PER_WAKE: usize = 64;
+/// Messages drained per wakeup; excess stays buffered for the next wake.
+const MAX_MESSAGES_PER_WAKE: usize = 256;
+/// Non-reply messages held while waiting for a reply; excess is dropped.
+const MAX_QUEUED_MESSAGES: usize = 256;
 
 const BLUEZ_PROPERTIES_RULE: &str = "type='signal',sender='org.bluez',\
      interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',\
@@ -335,12 +339,17 @@ impl Bus {
     /// Waits for the reply to `serial`. Other messages are kept for `receive`.
     fn wait_reply(&mut self, serial: u32, deadline: Instant) -> io::Result<Message> {
         loop {
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "reply deadline"));
+            }
             while let Some(message) = self.pop_message()? {
                 let is_reply = matches!(message.kind, wire::METHOD_RETURN | wire::ERROR);
                 if is_reply && message.reply_serial == Some(serial) {
                     return Ok(message);
                 }
-                self.queued.push(message);
+                if self.queued.len() < MAX_QUEUED_MESSAGES {
+                    self.queued.push(message);
+                }
             }
             self.wait_and_fill(deadline)?;
         }
@@ -363,7 +372,7 @@ impl Bus {
             }
         }
 
-        loop {
+        while messages.len() < MAX_MESSAGES_PER_WAKE {
             match self.pop_message() {
                 Ok(Some(message)) => messages.push(message),
                 Ok(None) => break,

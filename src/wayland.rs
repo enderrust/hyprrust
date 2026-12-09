@@ -17,10 +17,9 @@ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_l
 use crate::{
     actions::{self, Action},
     config::{self, BarAlign, BarPosition, Config, LayerSetting},
-    layout::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT},
     panel::{close_panel, open_popup},
     shm::{ShmBuffer, create_shm_buffer},
-    state::{BarRole, PanelRole, State},
+    state::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BarRole, PanelRole, State},
 };
 
 /// Binds the globals Hyprrust needs as the registry advertises them.
