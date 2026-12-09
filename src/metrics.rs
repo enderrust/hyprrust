@@ -37,6 +37,9 @@ pub(crate) struct WorkspaceMonitor {
     info: WorkspaceInfo,
     stream: Option<UnixStream>,
     buffer: Vec<u8>,
+    /// Start of unread lines inside `buffer`; consumed bytes are compacted in
+    /// batches instead of drained per event.
+    start: usize,
     next_retry: Instant,
     /// A rename carries the new name only, so ask Hyprland for the full map.
     resync: bool,
@@ -48,6 +51,7 @@ impl WorkspaceMonitor {
             info: WorkspaceInfo::default(),
             stream: None,
             buffer: Vec::new(),
+            start: 0,
             next_retry: Instant::now(),
             resync: false,
         };
@@ -91,10 +95,24 @@ impl WorkspaceMonitor {
         }
 
         let mut changed = false;
-        while let Some(end) = self.buffer.iter().position(|byte| *byte == b'\n') {
-            let line = String::from_utf8_lossy(&self.buffer[..end]).into_owned();
-            self.buffer.drain(..=end);
+        loop {
+            let Some(offset) = self.buffer[self.start..]
+                .iter()
+                .position(|byte| *byte == b'\n')
+            else {
+                break;
+            };
+            let end = self.start + offset;
+            let line = String::from_utf8_lossy(&self.buffer[self.start..end]).into_owned();
+            self.start = end + 1;
             changed |= self.apply_event(&line);
+        }
+        if self.start == self.buffer.len() {
+            self.buffer.clear();
+            self.start = 0;
+        } else if self.start >= 64 * 1024 {
+            self.buffer.drain(..self.start);
+            self.start = 0;
         }
 
         // A rename only tells us the new name. Rebuild the workspace list from
@@ -107,7 +125,7 @@ impl WorkspaceMonitor {
             }
         }
 
-        if self.buffer.len() > 64 * 1024 {
+        if self.buffer.len() - self.start > 64 * 1024 {
             // A single line this long is not a Hyprland event.
             self.disconnect();
         }
@@ -151,6 +169,7 @@ impl WorkspaceMonitor {
         }
         self.stream = Some(stream);
         self.buffer.clear();
+        self.start = 0;
         // Events between the previous socket and this one are lost, so resync.
         let next = workspace_status();
         let changed = next != self.info;
@@ -161,6 +180,7 @@ impl WorkspaceMonitor {
     fn disconnect(&mut self) {
         self.stream = None;
         self.buffer.clear();
+        self.start = 0;
         self.next_retry = Instant::now() + Duration::from_millis(500);
     }
 
@@ -1053,6 +1073,7 @@ mod tests {
             info: WorkspaceInfo::default(),
             stream: None,
             buffer: Vec::new(),
+            start: 0,
             next_retry: Instant::now(),
             resync: false,
         };
@@ -1090,6 +1111,7 @@ mod tests {
             info: WorkspaceInfo::default(),
             stream: None,
             buffer: Vec::new(),
+            start: 0,
             next_retry: Instant::now(),
             resync: false,
         };
@@ -1123,6 +1145,7 @@ mod tests {
             info: WorkspaceInfo::default(),
             stream: Some(reader),
             buffer: Vec::new(),
+            start: 0,
             next_retry: Instant::now(),
             resync: false,
         };

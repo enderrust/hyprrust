@@ -160,6 +160,9 @@ impl DbusMonitor {
 struct Bus {
     stream: UnixStream,
     inbuf: Vec<u8>,
+    /// Start of unread bytes inside `inbuf`; consumed bytes are compacted in
+    /// batches instead of drained per message.
+    start: usize,
     /// Messages read while waiting for a reply, delivered by the next `receive`.
     queued: Vec<Message>,
     serial: u32,
@@ -174,6 +177,7 @@ impl Bus {
         let mut bus = Self {
             stream,
             inbuf: Vec::new(),
+            start: 0,
             queued: Vec::new(),
             serial: 0,
         };
@@ -249,6 +253,13 @@ impl Bus {
 
     /// Reads once. `Ok(None)` means nothing is available, `Ok(Some(0))` EOF.
     fn fill_once(&mut self) -> io::Result<Option<usize>> {
+        // Compact consumed bytes in batches so a burst of small messages does
+        // not turn the read loop into quadratic memmoves.
+        if self.start >= 64 * 1024 {
+            self.inbuf.drain(..self.start);
+            self.start = 0;
+        }
+
         let mut chunk = [0u8; 8192];
         loop {
             match self.stream.read(&mut chunk) {
@@ -266,12 +277,12 @@ impl Bus {
     /// Reads one line of the text authentication phase.
     fn read_line(&mut self, deadline: Instant) -> io::Result<String> {
         loop {
-            if let Some(end) = self.inbuf.windows(2).position(|pair| pair == b"\r\n") {
-                let line = String::from_utf8_lossy(&self.inbuf[..end]).into_owned();
-                self.inbuf.drain(..end + 2);
+            if let Some(end) = self.buffered().windows(2).position(|pair| pair == b"\r\n") {
+                let line = String::from_utf8_lossy(&self.buffered()[..end]).into_owned();
+                self.consume(end + 2);
                 return Ok(line);
             }
-            if self.inbuf.len() > 4096 {
+            if self.buffered().len() > 4096 {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             self.wait_and_fill(deadline)?;
@@ -292,8 +303,8 @@ impl Bus {
     /// Pops one decoded message from the input buffer, if a whole one is there.
     fn pop_message(&mut self) -> io::Result<Option<Message>> {
         loop {
-            let len = match wire::message_len(&self.inbuf) {
-                Ok(Some(len)) if len <= self.inbuf.len() => len,
+            let len = match wire::message_len(self.buffered()) {
+                Ok(Some(len)) if len <= self.buffered().len() => len,
                 Ok(_) => return Ok(None),
                 Err(wire::Malformed) => {
                     return Err(io::Error::new(
@@ -303,12 +314,22 @@ impl Bus {
                 }
             };
 
-            let message = wire::parse_message(&self.inbuf[..len]);
-            self.inbuf.drain(..len);
+            let message = wire::parse_message(&self.buffered()[..len]);
+            self.consume(len);
             if message.is_some() {
                 return Ok(message);
             }
         }
+    }
+
+    /// Unread part of the input buffer.
+    fn buffered(&self) -> &[u8] {
+        &self.inbuf[self.start..]
+    }
+
+    fn consume(&mut self, count: usize) {
+        debug_assert!(self.start + count <= self.inbuf.len());
+        self.start += count;
     }
 
     /// Waits for the reply to `serial`. Other messages are kept for `receive`.
@@ -353,6 +374,13 @@ impl Bus {
             }
         }
 
+        if self.start == self.inbuf.len() {
+            self.inbuf.clear();
+            self.start = 0;
+        } else if self.start >= 64 * 1024 {
+            self.inbuf.drain(..self.start);
+            self.start = 0;
+        }
         if self.inbuf.is_empty() && self.inbuf.capacity() > 64 * 1024 {
             self.inbuf = Vec::new();
         }
@@ -790,6 +818,7 @@ mod tests {
         let bus = Bus {
             stream: ours,
             inbuf: Vec::new(),
+            start: 0,
             queued: Vec::new(),
             serial: 0,
         };
