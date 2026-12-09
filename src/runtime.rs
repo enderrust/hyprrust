@@ -313,12 +313,15 @@ pub fn run(
             }
             push_history(state);
             update_custom(state, now);
-            refresh_popup(state, now, false);
 
             while next_tick <= now {
                 next_tick += state.tick_interval;
             }
         }
+
+        // Drain/spawn popup workers every iteration; the interval gate inside
+        // keeps this from launching more often than the popup's own period.
+        refresh_popup(state, now, false);
 
         if let Some(deadline) = state.animation_deadline
             && now >= deadline
@@ -371,12 +374,17 @@ pub fn run(
             continue;
         };
 
-        let timeout = state
+        let mut wake = state
             .animation_deadline
             .into_iter()
             .chain(state.panel_close_deadline)
-            .fold(next_tick, Instant::min)
-            .saturating_duration_since(Instant::now());
+            .fold(next_tick, Instant::min);
+        if state.popup_running {
+            // Wake soon to apply the worker's result instead of waiting for
+            // the next 1–5 s tick.
+            wake = wake.min(Instant::now() + Duration::from_millis(100));
+        }
+        let timeout = wake.saturating_duration_since(Instant::now());
         let timeout_ms = timeout.as_millis().min(i32::MAX as u128) as i32;
 
         let wayland_fd = conn.as_fd().as_raw_fd();

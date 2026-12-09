@@ -228,9 +228,29 @@ pub(crate) fn resize_panel(state: &mut State) {
 }
 
 /// Refreshes `exec:` rows while a popup is open.
+///
+/// The command runs on a worker thread (like `custom` modules); results are
+/// applied here on the event-loop thread, so a slow command can no longer
+/// freeze the bar or the click that opened the popup.
 pub(crate) fn refresh_popup(state: &mut State, now: Instant, force: bool) {
+    // Apply any completed worker result first. Results that arrive while the
+    // popup is closed are dropped rather than shown under a different popup.
+    let mut latest = None;
+    while let Ok(lines) = state.popup_results.try_recv() {
+        state.popup_running = false;
+        latest = Some(lines);
+    }
+
     if !state.panel_open {
         return;
+    }
+
+    if let Some(lines) = latest
+        && lines != state.popup_lines
+    {
+        state.popup_lines = lines;
+        state.dirty = true;
+        resize_panel(state);
     }
 
     let (command, interval) = match state.config.popup(&state.popup_name) {
@@ -247,17 +267,20 @@ pub(crate) fn refresh_popup(state: &mut State, now: Instant, force: bool) {
         _ => return,
     };
 
+    if state.popup_running {
+        return;
+    }
     if !force && now < state.popup_next {
         return;
     }
     state.popup_next = now + Duration::from_secs(interval);
 
-    let lines = actions::capture_lines(&command).unwrap_or_default();
-    if lines != state.popup_lines {
-        state.popup_lines = lines;
-        state.dirty = true;
-        resize_panel(state);
-    }
+    state.popup_running = true;
+    let sender = state.popup_sender.clone();
+    std::thread::spawn(move || {
+        let lines = actions::capture_lines(&command).unwrap_or_default();
+        let _ = sender.send(lines);
+    });
 }
 
 /// Opens a named popup, anchored at `module` when the caller knows the trigger.

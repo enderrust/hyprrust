@@ -88,6 +88,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let module_count = config.runtime_modules.len();
     let histories = metrics::graph_history_slots(&config.runtime_modules);
     let (command_sender, command_results) = std::sync::mpsc::channel();
+    let (popup_sender, popup_results) = std::sync::mpsc::channel();
     let mut state = State {
         running: true,
         config,
@@ -145,6 +146,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         popup_module: None,
         popup_lines: Vec::new(),
         popup_next: Instant::now(),
+        popup_results,
+        popup_sender,
+        popup_running: false,
         panel_open: false,
         panel_progress: 0.0,
         animation_deadline: None,
