@@ -46,6 +46,24 @@ Goals:
 
 We will measure actual resource use instead of relying on claims that the shell is lightweight.
 
+### Measurable budgets (added 2026-12-09)
+
+Every shell-facing path must stay inside these budgets, checked by tests or
+benchmarks when a path changes:
+
+- No config, script, or socket input may block the event loop for more than
+  100 ms. External commands run on worker threads with a 5 s deadline and a
+  64 KiB output cap (`actions::capture_capped`); a hung command must never
+  strand its module or grow memory.
+- Bounded caches everywhere: glyph/fits caches evict instead of clearing all
+  entries at once, D-Bus receive queues and per-wake message counts are capped,
+  socket reads are capped (64 KiB).
+- Idle CPU: no polling faster than the event socket needs; any polling
+  fallback must be documented in `docs/architecture.md` with its reason and
+  interval, and must not block the loop.
+- No feature ships without a test for its hostile-input case (truncated,
+  oversized, or never-ending input), following the `wire`/`dbus` fixture style.
+
 ## 3. A Proper Widget System
 
 Users should not be limited to widgets maintained by the project. They should be able to create, edit, validate, preview, test and enable their own widgets using Hyprrust's framework.

@@ -159,6 +159,10 @@ Avoid:
 - Suspend/stop work when its consumers are inactive.
 - Stop animation scheduling when animation completes.
 - Avoid polling without documented necessity and a reasoned interval.
+  Sole exception: `WorkspaceMonitor::tick` polls `workspace_status()` every
+  500 ms only while the Hyprland event socket (`.socket2.sock`) is missing or
+  reconnecting, because no event source exists then. Polling stops as soon as
+  the socket connects; each query has a 250 ms read timeout and a 64 KiB cap.
 - Keep resource/wakeup behavior inspectable.
 
 Exact scheduler model, async runtime, event bus/channel approach, and backpressure strategy are **Open**.

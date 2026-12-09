@@ -19,7 +19,6 @@ mod dbus;
 #[cfg(test)]
 mod dbus_fixtures;
 mod draw;
-mod layout;
 mod metrics;
 mod panel;
 mod render;
@@ -37,11 +36,10 @@ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_l
 
 use crate::{
     dbus::DbusMonitor,
-    layout::APP_ID,
     metrics::{MetricNeeds, WorkspaceMonitor, clock_signature, sample_metrics, tick_interval},
     panel::{panel_anchor, panel_margins, panel_size},
     runtime::run,
-    state::{BarRole, PanelRole, State, install_signal_handlers},
+    state::{APP_ID, BarRole, PanelRole, State, install_signal_handlers},
     text::TextRenderer,
     wayland::{bar_anchor, bar_margins, layer_from_setting},
 };

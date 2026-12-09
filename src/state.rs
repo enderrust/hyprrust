@@ -25,6 +25,15 @@ use crate::{
 pub(crate) struct BarRole;
 /// User data marking the panel's layer surface and buffers.
 pub(crate) struct PanelRole;
+
+/// Linux input event code for the left mouse button.
+pub(crate) const BTN_LEFT: u32 = 0x110;
+/// Linux input event code for the right mouse button.
+pub(crate) const BTN_RIGHT: u32 = 0x111;
+/// Linux input event code for the middle mouse button.
+pub(crate) const BTN_MIDDLE: u32 = 0x112;
+/// Layer-shell namespace. Compositors use this to identify the surface.
+pub(crate) const APP_ID: &str = "hyprrust";
 /// All runtime state owned by the single-threaded event loop.
 pub(crate) struct State {
     /// False when the compositor closes the surface or setup fails.

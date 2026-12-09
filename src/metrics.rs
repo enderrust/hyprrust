@@ -260,6 +260,23 @@ impl WorkspaceMonitor {
             return true;
         }
 
+        if let Some(address) = line.strip_prefix("urgent>>") {
+            // The event carries a window address, not a workspace name, so
+            // resolve it through one clients query (rare, and read-capped).
+            let Some(json) = hypr_json("j/clients") else {
+                return false;
+            };
+            let names = clients_workspaces(&json, address.trim());
+            let mut changed = false;
+            for name in names {
+                if !self.info.urgent.contains(&name) {
+                    self.info.urgent.push(name);
+                    changed = true;
+                }
+            }
+            return changed;
+        }
+
         if let Some(rest) = line.strip_prefix("windowtitlev2>>") {
             let Some((address, title)) = rest.split_once(',') else {
                 return false;
@@ -359,41 +376,15 @@ pub(crate) fn clock_signature(modules: &[crate::config::ModuleConfig]) -> String
 /// `free` report as used memory. Any read or parse failure returns `None` so
 /// the bar can show `R--` instead of terminating.
 fn memory_percent_now() -> Option<u8> {
-    let file = File::open("/proc/meminfo").ok()?;
-    let mut total = None;
-    let mut available = None;
-
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        let Some((key, rest)) = line.split_once(':') else {
-            continue;
-        };
-        let Some(value) = rest
-            .split_whitespace()
-            .next()
-            .and_then(|value| value.parse::<u64>().ok())
-        else {
-            continue;
-        };
-
-        match key {
-            "MemTotal" => total = Some(value),
-            "MemAvailable" => available = Some(value),
-            _ => {}
-        }
-
-        if total.is_some() && available.is_some() {
-            break;
-        }
-    }
-
-    memory_percent(total?, available?)
+    let contents = fs::read_to_string("/proc/meminfo").ok()?;
+    let (total, available) = parse_meminfo(&contents)?;
+    memory_percent(total, available)
 }
 
 /// Extracts `MemTotal` and `MemAvailable` from `/proc/meminfo` text.
 ///
 /// Both values are in the same unit (kB), so their ratio is unit-independent.
 /// Returns `None` if either key is missing or has a non-numeric value.
-#[cfg(test)]
 fn parse_meminfo(contents: &str) -> Option<(u64, u64)> {
     let mut total = None;
     let mut available = None;
@@ -474,23 +465,51 @@ pub(crate) fn graph_history_slots(modules: &[ModuleConfig]) -> Vec<VecDeque<u8>>
         .collect()
 }
 
-fn metric_history_index(module: &ModuleConfig) -> Option<usize> {
-    match module.source.as_deref() {
-        Some("sys.cpu") => Some(0),
-        Some("sys.ram") => Some(1),
-        Some("sys.temp") => Some(2),
-        Some("sys.storage") => Some(3),
-        Some("sys.battery") => Some(4),
-        Some(_) => None,
-        None => match module.kind {
-            ModuleKind::Cpu => Some(0),
-            ModuleKind::Ram => Some(1),
-            ModuleKind::Temp => Some(2),
-            ModuleKind::Storage => Some(3),
-            ModuleKind::Battery => Some(4),
-            _ => None,
-        },
+/// The one mapping from a module to its system metric. History slots,
+/// sampling needs, and draw values all switch on this, never on raw strings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MetricKind {
+    Cpu,
+    Ram,
+    Temp,
+    Storage,
+    Battery,
+}
+
+impl MetricKind {
+    pub(crate) fn of(module: &ModuleConfig) -> Option<Self> {
+        use MetricKind::*;
+        match module.source.as_deref() {
+            Some("sys.cpu") => Some(Cpu),
+            Some("sys.ram") => Some(Ram),
+            Some("sys.temp") => Some(Temp),
+            Some("sys.storage") => Some(Storage),
+            Some("sys.battery") => Some(Battery),
+            Some(_) => None,
+            None => match module.kind {
+                ModuleKind::Cpu => Some(Cpu),
+                ModuleKind::Ram => Some(Ram),
+                ModuleKind::Temp => Some(Temp),
+                ModuleKind::Storage => Some(Storage),
+                ModuleKind::Battery => Some(Battery),
+                _ => None,
+            },
+        }
     }
+
+    pub(crate) const fn history_index(self) -> usize {
+        match self {
+            Self::Cpu => 0,
+            Self::Ram => 1,
+            Self::Temp => 2,
+            Self::Storage => 3,
+            Self::Battery => 4,
+        }
+    }
+}
+
+fn metric_history_index(module: &ModuleConfig) -> Option<usize> {
+    MetricKind::of(module).map(MetricKind::history_index)
 }
 
 #[cfg(test)]
@@ -512,26 +531,16 @@ mod graph_history_tests {
 
 impl MetricNeeds {
     pub(crate) fn from_modules(modules: &[ModuleConfig]) -> Self {
+        use MetricKind::*;
         let mut needs = Self::default();
         for module in modules {
-            if let Some(source) = module.source.as_deref() {
-                match source {
-                    "sys.cpu" => needs.cpu = true,
-                    "sys.ram" => needs.ram = true,
-                    "sys.temp" => needs.temp = true,
-                    "sys.storage" => needs.storage = true,
-                    "sys.battery" => needs.battery = true,
-                    _ => {}
-                }
-                continue;
-            }
-            match module.kind {
-                ModuleKind::Cpu => needs.cpu = true,
-                ModuleKind::Ram => needs.ram = true,
-                ModuleKind::Temp => needs.temp = true,
-                ModuleKind::Storage => needs.storage = true,
-                ModuleKind::Battery => needs.battery = true,
-                _ => {}
+            match MetricKind::of(module) {
+                Some(Cpu) => needs.cpu = true,
+                Some(Ram) => needs.ram = true,
+                Some(Temp) => needs.temp = true,
+                Some(Storage) => needs.storage = true,
+                Some(Battery) => needs.battery = true,
+                None => {}
             }
         }
         needs
@@ -818,7 +827,11 @@ fn hypr_json(query: &str) -> Option<String> {
     stream.shutdown(Shutdown::Write).ok()?;
 
     let mut response = String::new();
-    stream.read_to_string(&mut response).ok()?;
+    // Cap the read: a stalled or bogus peer must not grow memory without bound.
+    stream
+        .take(64 * 1024)
+        .read_to_string(&mut response)
+        .ok()?;
     Some(response)
 }
 
@@ -979,8 +992,69 @@ pub(crate) fn workspace_status() -> WorkspaceInfo {
         class,
         active_address,
         occupied,
-        urgent: Vec::new(),
+        urgent: hypr_json("j/clients")
+            .map(|json| urgent_workspaces(&json))
+            .unwrap_or_default(),
     }
+}
+
+/// Workspace name owning the client at `address` in `j/clients` JSON, or
+/// every workspace with an urgent client when `address` is empty.
+///
+/// Targeted scrape like `json_string`: objects are segmented by their
+/// `"address":` key, which appears once per client.
+fn clients_workspaces(clients_json: &str, address: &str) -> Vec<String> {
+    // Client boundaries: `"address":` values starting with 0x. The nested
+    // workspace object has its own `"address":` (a workspace id), so a plain
+    // split would cut every client in two.
+    let mut starts = Vec::new();
+    let mut from = 0;
+    while let Some(at) = clients_json[from..].find("\"address\":") {
+        let at = from + at;
+        let after = clients_json[at + "\"address\":".len()..].trim_start();
+        if after.starts_with("\"0x") {
+            starts.push(at);
+        }
+        from = at + "\"address\":".len();
+    }
+    let mut urgent = Vec::new();
+    for (index, start) in starts.iter().enumerate() {
+        let end = starts.get(index + 1).copied().unwrap_or(clients_json.len());
+        let segment = &clients_json[*start..end];
+        let seg_address = segment
+            .strip_prefix("\"address\":")
+            .map(str::trim_start)
+            .and_then(|rest| rest.strip_prefix('"'))
+            .and_then(|rest| rest.split_once('"'))
+            .map(|(value, _)| value)
+            .unwrap_or_default();
+        if !address.is_empty() && seg_address != address {
+            continue;
+        }
+        if address.is_empty() && !segment.contains("\"urgent\": true") {
+            continue;
+        }
+        let Some(workspace) = segment.split("\"workspace\":").nth(1) else {
+            continue;
+        };
+        let Some(name_at) = workspace.find("\"name\":") else {
+            continue;
+        };
+        let rest = workspace[name_at + "\"name\":".len()..].trim_start();
+        let Some(rest) = rest.strip_prefix('"') else {
+            continue;
+        };
+        let Some(end) = rest.find('"') else { continue };
+        let name = clean_label(&rest[..end]);
+        if !name.is_empty() && !urgent.contains(&name) {
+            urgent.push(name);
+        }
+    }
+    urgent
+}
+
+fn urgent_workspaces(clients_json: &str) -> Vec<String> {
+    clients_workspaces(clients_json, "")
 }
 
 /// Removes control characters. Case and length are applied per module.
@@ -993,6 +1067,14 @@ pub(crate) fn clean_label(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn urgent_workspaces_scrapes_clients() {
+        let json = "[\n    {\n        \"address\": \"0x1\",\n        \"workspace\": {\n            \"address\": \"1\",\n            \"name\": \"1\"\n        },\n        \"urgent\": false\n    },\n    {\n        \"address\": \"0x2\",\n        \"workspace\": {\n            \"address\": \"3\",\n            \"name\": \"3\"\n        },\n        \"urgent\": true\n    }\n]";
+        assert_eq!(urgent_workspaces(json), vec!["3".to_string()]);
+        assert_eq!(clients_workspaces(json, "0x1"), vec!["1".to_string()]);
+        assert!(urgent_workspaces("[]").is_empty());
+    }
 
     #[test]
     fn parses_mem_total_and_available() {

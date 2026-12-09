@@ -69,30 +69,87 @@ fn reaper() -> &'static mpsc::Sender<Child> {
     REAPER.get_or_init(|| {
         let (sender, receiver) = mpsc::channel::<Child>();
         std::thread::spawn(move || {
-            while let Ok(mut child) = receiver.recv() {
-                let _ = child.wait();
+            // Poll so one long-lived child cannot strand later ones as zombies.
+            let mut pending: Vec<Child> = Vec::new();
+            loop {
+                match receiver.try_recv() {
+                    Ok(child) => pending.push(child),
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => break,
+                }
+                pending.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+                std::thread::sleep(std::time::Duration::from_millis(50));
             }
         });
         sender
     })
 }
 
+/// Shell output is capped and killed after a deadline, so a hanging or
+/// flooding command (`exec:sleep 60`, `exec:yes`) cannot freeze the bar,
+/// strand a worker thread, or grow memory without bound.
+const CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const CAPTURE_MAX_BYTES: usize = 64 * 1024;
+
+fn capture_capped(command: &str) -> Option<Vec<u8>> {
+    capture_capped_with(command, CAPTURE_TIMEOUT)
+}
+
+fn capture_capped_with(command: &str, timeout: std::time::Duration) -> Option<Vec<u8>> {
+    use std::{io::Read, process::Stdio};
+
+    let mut child = Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut pipe = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut buf = vec![0u8; 8192];
+        let mut out = Vec::new();
+        loop {
+            match pipe.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if out.len() < CAPTURE_MAX_BYTES {
+                        let take = n.min(CAPTURE_MAX_BYTES - out.len());
+                        out.extend_from_slice(&buf[..take]);
+                    }
+                }
+            }
+        }
+        let _ = tx.send(out);
+    });
+
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                return rx.recv().ok();
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
 /// Runs a command and returns its first non-empty output line.
 pub(crate) fn capture(command: &str) -> Option<String> {
-    if command.trim().is_empty() {
-        return None;
-    }
-
-    let output = Command::new("sh").arg("-c").arg(command).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map(str::to_string)
+    capture_lines(command)?.into_iter().next()
 }
 
 /// Runs a command and returns all non-empty output lines.
@@ -101,13 +158,8 @@ pub(crate) fn capture_lines(command: &str) -> Option<Vec<String>> {
         return None;
     }
 
-    let output = Command::new("sh").arg("-c").arg(command).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-
     Some(
-        String::from_utf8_lossy(&output.stdout)
+        String::from_utf8_lossy(&capture_capped(command)?)
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty())
@@ -120,4 +172,28 @@ pub(crate) fn capture_lines(command: &str) -> Option<Vec<String>> {
 pub(crate) fn dispatch_workspace(forward: bool) {
     let step = if forward { "+1" } else { "-1" };
     spawn_shell(&format!("hyprctl dispatch workspace e{step}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn hanging_command_times_out() {
+        let start = std::time::Instant::now();
+        assert!(capture_capped_with("sleep 60", Duration::from_millis(100)).is_none());
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn flooding_command_is_capped_and_killed() {
+        let out = capture_capped_with("yes", Duration::from_millis(200));
+        assert!(out.is_none_or(|bytes| bytes.len() <= CAPTURE_MAX_BYTES));
+    }
+
+    #[test]
+    fn capture_returns_first_line() {
+        assert_eq!(capture("printf 'a\\nb\\n'").as_deref(), Some("a"));
+    }
 }

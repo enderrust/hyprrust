@@ -1023,43 +1023,19 @@ fn resolve_icon(module: &ModuleConfig, data: &BarData<'_>) -> Option<String> {
 
 /// Numeric value of a module, from its built-in kind or `source`.
 fn metric_value(module: &ModuleConfig, data: &BarData<'_>) -> Option<u32> {
-    if let Some(source) = module.source.as_deref() {
-        return match source {
-            "sys.cpu" => data.metrics.cpu,
-            "sys.ram" => data.metrics.ram,
-            "sys.temp" => data.metrics.temp,
-            "sys.storage" => data.metrics.storage,
-            "sys.battery" => data.metrics.battery,
-            _ => None,
-        };
-    }
-
-    match module.kind {
-        ModuleKind::Cpu => data.metrics.cpu,
-        ModuleKind::Ram => data.metrics.ram,
-        ModuleKind::Temp => data.metrics.temp,
-        ModuleKind::Storage => data.metrics.storage,
-        ModuleKind::Battery => data.metrics.battery,
-        _ => None,
+    use crate::metrics::MetricKind;
+    match MetricKind::of(module)? {
+        MetricKind::Cpu => data.metrics.cpu,
+        MetricKind::Ram => data.metrics.ram,
+        MetricKind::Temp => data.metrics.temp,
+        MetricKind::Storage => data.metrics.storage,
+        MetricKind::Battery => data.metrics.battery,
     }
 }
 
 /// Index into `BarData::histories` for graph modules.
 fn metric_index(module: &ModuleConfig) -> Option<usize> {
-    let source = module.source.as_deref();
-    if matches!(source, Some("sys.cpu")) || module.kind == ModuleKind::Cpu {
-        Some(0)
-    } else if matches!(source, Some("sys.ram")) || module.kind == ModuleKind::Ram {
-        Some(1)
-    } else if matches!(source, Some("sys.temp")) || module.kind == ModuleKind::Temp {
-        Some(2)
-    } else if matches!(source, Some("sys.storage")) || module.kind == ModuleKind::Storage {
-        Some(3)
-    } else if matches!(source, Some("sys.battery")) || module.kind == ModuleKind::Battery {
-        Some(4)
-    } else {
-        None
-    }
+    crate::metrics::MetricKind::of(module).map(crate::metrics::MetricKind::history_index)
 }
 
 /// Applies `[[module.state]]` rules in order; the last match wins.
