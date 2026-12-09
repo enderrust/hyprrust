@@ -16,7 +16,8 @@ use crate::{
     config::Config,
     dbus::DbusMonitor,
     draw::BarLayout,
-    metrics::{MetricPaths, SystemMetrics, WorkspaceMonitor},
+    hypr::WorkspaceMonitor,
+    metrics::{MetricPaths, SystemMetrics},
     shm::ShmBuffer,
     text::TextRenderer,
 };

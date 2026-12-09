@@ -11,7 +11,8 @@ use wayland_client::Connection;
 
 use crate::{
     actions, config,
-    metrics::{MetricNeeds, WorkspaceInfo, clock_signature, sample_metrics, tick_interval},
+    hypr::WorkspaceInfo,
+    metrics::{MetricNeeds, clock_signature, sample_metrics, tick_interval},
     panel::{close_panel, panel_anchor, refresh_popup, resize_panel, update_panel_margin},
     render::maybe_render,
     state::{State, shutdown_requested},
