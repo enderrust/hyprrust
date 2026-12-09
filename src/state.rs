@@ -63,6 +63,10 @@ pub(crate) struct State {
     pub(crate) panel_trigger_x: Option<u32>,
     // True when visible text changed and a redraw is pending.
     pub(crate) dirty: bool,
+    /// A change could not be drawn because the bar buffer was still busy.
+    pub(crate) bar_dirty: bool,
+    /// A change could not be drawn because the panel buffer was still busy.
+    pub(crate) panel_dirty: bool,
     pub(crate) argb8888_supported: bool,
     // Text sampled on the periodic tick.
     pub(crate) workspace_name: String,

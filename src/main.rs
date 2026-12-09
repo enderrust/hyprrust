@@ -116,6 +116,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         panel_height: 0,
         panel_trigger_x: None,
         dirty: true,
+        bar_dirty: false,
+        panel_dirty: false,
         argb8888_supported: false,
         workspace_name: workspace.name,
         window_title: workspace.title,

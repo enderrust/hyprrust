@@ -14,11 +14,25 @@ use crate::{
 /// This gate prevents drawing into a buffer the compositor still displays.
 /// After a commit the buffer is marked busy until `wl_buffer::Release` arrives.
 pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
-    if !state.running || !state.dirty {
+    if !state.running {
         return Ok(());
     }
 
-    if state.buffer_released
+    // `dirty` means content changed; each surface consumes its own flag when
+    // it actually draws. A busy surface keeps its flag, so the frame is drawn
+    // after `wl_buffer::Release` without redrawing the other surface again.
+    if state.dirty {
+        state.dirty = false;
+        state.bar_dirty = true;
+        state.panel_dirty = true;
+    }
+
+    if !state.bar_dirty && !state.panel_dirty {
+        return Ok(());
+    }
+
+    if state.bar_dirty
+        && state.buffer_released
         && let Some(surface) = state.surface.as_ref()
         && let Some(buffer) = state.buffer.as_mut()
     {
@@ -50,6 +64,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         surface.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
         surface.commit();
         state.buffer_released = false;
+        state.bar_dirty = false;
 
         let trigger = layout.module_left(state.popup_module).or_else(|| {
             (state.popup_name == "bluetooth")
@@ -73,14 +88,15 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         }
     }
 
-    if state.panel_released
+    if state.panel_dirty
+        && state.panel_released
         && state.panel_configured
         && let Some(surface) = state.panel_surface.as_ref()
         && let Some(buffer) = state.panel_buffer.as_mut()
     {
-        // Always redraw, even at zero progress: `draw_panel` clears the buffer
-        // first, so a closed panel leaves a fully transparent frame attached.
-        // A closed panel also takes no input, so it cannot swallow clicks.
+        // Draw at zero progress too: `draw_panel` clears the buffer first, so a
+        // closed panel leaves a fully transparent frame attached. A closed
+        // panel also takes no input, so it cannot swallow clicks.
         let input_region = if state.panel_progress > 0.0 {
             None
         } else {
@@ -111,9 +127,8 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         surface.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
         surface.commit();
         state.panel_released = false;
+        state.panel_dirty = false;
     }
-
-    state.dirty = false;
 
     Ok(())
 }
