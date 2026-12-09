@@ -31,8 +31,17 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
 
-    if state.bar_dirty
-        && state.buffer_released
+    let plan = frame_plan(
+        state.bar_dirty,
+        state.buffer.is_some() && state.surface.is_some(),
+        state.buffer_released,
+        state.panel_dirty,
+        state.panel_buffer.is_some() && state.panel_surface.is_some(),
+        state.panel_configured,
+        state.panel_released,
+    );
+
+    if plan.draw_bar
         && let Some(surface) = state.surface.as_ref()
         && let Some(buffer) = state.buffer.as_mut()
     {
@@ -88,8 +97,9 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         }
     }
 
-    if state.panel_dirty
-        && state.panel_released
+    // Re-check `panel_configured`: drawing the bar above can resize the panel,
+    // which invalidates its configure and must defer this frame.
+    if plan.draw_panel
         && state.panel_configured
         && let Some(surface) = state.panel_surface.as_ref()
         && let Some(buffer) = state.panel_buffer.as_mut()
@@ -131,4 +141,59 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
     }
 
     Ok(())
+}
+
+/// Which surfaces may draw this pass. Pure so the busy-buffer cases can be
+/// tested without a Wayland connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FramePlan {
+    draw_bar: bool,
+    draw_panel: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn frame_plan(
+    bar_dirty: bool,
+    bar_present: bool,
+    bar_released: bool,
+    panel_dirty: bool,
+    panel_present: bool,
+    panel_configured: bool,
+    panel_released: bool,
+) -> FramePlan {
+    FramePlan {
+        draw_bar: bar_dirty && bar_present && bar_released,
+        draw_panel: panel_dirty && panel_present && panel_configured && panel_released,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::frame_plan;
+
+    #[test]
+    fn busy_bar_waits_for_release_then_draws() {
+        let busy = frame_plan(true, true, false, false, true, true, true);
+        assert!(!busy.draw_bar);
+        let released = frame_plan(true, true, true, false, true, true, true);
+        assert!(released.draw_bar);
+    }
+
+    #[test]
+    fn clean_or_missing_surfaces_never_draw() {
+        assert!(!frame_plan(false, true, true, false, true, true, true).draw_bar);
+        assert!(!frame_plan(true, false, true, false, true, true, true).draw_bar);
+        assert!(!frame_plan(false, true, true, true, false, true, true).draw_panel);
+        assert!(!frame_plan(false, true, true, true, true, false, true).draw_panel);
+        assert!(!frame_plan(false, true, true, true, true, true, false).draw_panel);
+    }
+
+    #[test]
+    fn surfaces_are_independent() {
+        // A busy bar must not block a ready panel, and vice versa.
+        let plan = frame_plan(true, true, false, true, true, true, true);
+        assert!(!plan.draw_bar && plan.draw_panel);
+        let plan = frame_plan(true, true, true, true, true, true, false);
+        assert!(plan.draw_bar && !plan.draw_panel);
+    }
 }
