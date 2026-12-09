@@ -187,8 +187,10 @@ impl FromStr for Color {
         }
 
         let digits = |index: usize| {
-            u8::from_str_radix(&value[index..index + 2], 16)
-                .map_err(|_| format!("invalid color {raw:?}"))
+            let pair = value
+                .get(index..index + 2)
+                .ok_or_else(|| format!("invalid color {raw:?}"))?;
+            u8::from_str_radix(pair, 16).map_err(|_| format!("invalid color {raw:?}"))
         };
 
         match value.len() {
@@ -1213,6 +1215,10 @@ mod tests {
         );
         assert!("#12345".parse::<Color>().is_err());
         assert!("#zzzzzz".parse::<Color>().is_err());
+        // Multi-byte characters must be rejected, not sliced mid-character.
+        assert!("#12€x".parse::<Color>().is_err());
+        assert!("#123€56".parse::<Color>().is_err());
+        assert!("#éaéa".parse::<Color>().is_err());
     }
 
     #[test]
