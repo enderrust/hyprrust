@@ -868,6 +868,20 @@ mod tests {
     }
 
     #[test]
+    fn body_set_bool_roundtrips() {
+        let body = body_set_bool("org.bluez.Adapter1", "Powered", true);
+        let mut r = Reader::new(&body, false);
+        assert_eq!(r.string(), Some("org.bluez.Adapter1"));
+        assert_eq!(r.string(), Some("Powered"));
+        assert_eq!(r.variant(), Some(Basic::Bool(true)));
+        let body = body_set_bool("org.freedesktop.NetworkManager", "WirelessEnabled", false);
+        let mut r = Reader::new(&body, false);
+        assert_eq!(r.string(), Some("org.freedesktop.NetworkManager"));
+        assert_eq!(r.string(), Some("WirelessEnabled"));
+        assert_eq!(r.variant(), Some(Basic::Bool(false)));
+    }
+
+    #[test]
     fn skip_walks_nested_types() {
         // a{sv} with one entry: "k" => variant(u32 5), then a trailing u32 7.
         let mut data = Vec::new();
