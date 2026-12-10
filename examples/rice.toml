@@ -1,29 +1,28 @@
-# Hyprrust rice — quickshell ii Material language, vertical edition.
+# Hyprrust rice — monochrome vertical bar + dashboard popup.
 # Palette lives in the vars table (retint here).
 [vars]
-bar_bg = "#141313e0"
-layer1 = "#1c1b1cf2"
-layer1_hover = "#2b2a2ae6"
-text = "#e6e1e1"
-muted = "#a8a3a8"
-primary = "#cbc4cb"
-on_primary = "#322f34"
-secondary = "#4d4b4d"
-error = "#ffb4ab"
+layer1 = "#000000d9"
+border = "#2e2e2e"
+text = "#f5f5f5"
+muted = "#9a9a9a"
+primary = "#f5f5f5"
+on_primary = "#000000"
+secondary_container = "#262626"
+error = "#ff9d97"
 
 [bar]
-width = 46
+width = 48
 height = 1080
 position = "left"
 align = "center"
 margin_x = 0
 margin_y = 0
 padding = 6
-gap = 4
+gap = 6
 radius = 0
 layer = "overlay"
-exclusive_zone = 46
-background = "$bar_bg"
+exclusive_zone = 48
+background = "#00000000"
 border_width = 0
 border_color = "#00000000"
 
@@ -34,15 +33,15 @@ line_height = 18
 weight = 600
 
 [panel]
-background = "#201f20f2"
-border_width = 0
-border_color = "#00000000"
-radius = 12
-shadow_size = 14
-shadow_color = "#00000070"
-shadow_offset_y = 4
-padding_x = 14
-padding_y = 10
+background = "#0a0a0af2"
+border_width = 1
+border_color = "$border"
+radius = 16
+shadow_size = 18
+shadow_color = "#00000090"
+shadow_offset_y = 6
+padding_x = 16
+padding_y = 12
 title_color = "$muted"
 item_color = "$text"
 muted_color = "$muted"
@@ -52,69 +51,75 @@ animation_ms = 240
 
 [[module]]
 zone = "left"
-type = "group"
-background = "$layer1"
-border_width = 0
-radius = 12
-padding_x = 5
-padding_y = 5
-inner_gap = 4
-gap = 4
-
-[[module.modules]]
 type = "workspace"
 persistent = false
 format = "{name}"
-size = 13
-padding_x = 8
+padding_x = 9
 padding_y = 5
 radius = 999
 active_color = "$on_primary"
 active_background = "$primary"
 occupied_color = "$text"
-occupied_background = "$secondary"
+occupied_background = "$secondary_container"
 empty_color = "$muted"
-empty_background = "#00000000"
+empty_background = "#26262600"
+
+[[module]]
+zone = "left"
+type = "separator"
+width = 20
+height = 1
+color = "$border"
 
 [[module]]
 zone = "center"
 type = "group"
 background = "$layer1"
-border_width = 0
+border_color = "$border"
+border_width = 1
 radius = 12
 padding_x = 5
-padding_y = 6
-inner_gap = 8
+padding_y = 8
+inner_gap = 10
 gap = 4
 
 [[module.modules]]
-type = "group"
-widget = "widgets/resources.toml"
-background = "#00000000"
-padding_x = 0
-padding_y = 0
-radius = 0
-border_width = 0
+type = "cpu"
+render = "bar"
+width = 30
+icon = "\uf2db"
+icon_color = "$muted"
+family = "JetBrainsMono Nerd Font"
+format = " "
+color = "$muted"
+
+[[module.modules.state]]
+when = "value >= 85"
+color = "$error"
 
 [[module.modules]]
-type = "group"
-widget = "widgets/media.toml"
-background = "#00000000"
-padding_x = 0
-padding_y = 0
-radius = 0
-border_width = 0
+type = "temp"
+icon = "\uf2c8"
+icon_color = "$text"
+family = "JetBrainsMono Nerd Font"
+format = "{value}°"
+color = "$muted"
 
 [[module.modules]]
-type = "separator"
-width = 20
-height = 1
-color = "$secondary"
+type = "media"
+icon = "\uf001"
+icon_color = "$text"
+family = "JetBrainsMono Nerd Font"
+format = "{title}"
+max_width = 260
+color = "$text"
+hide_if_missing = true
+on_click = "media:playpause"
 
 [[module.modules]]
 type = "clock"
 format = "%H"
-size = 17
+size = 19
 weight = 600
 color = "$text"
 popup = "dashboard"
@@ -122,15 +127,8 @@ popup = "dashboard"
 [[module.modules]]
 type = "clock"
 format = "%M"
-size = 17
+size = 19
 weight = 600
-color = "$text"
-popup = "dashboard"
-
-[[module.modules]]
-type = "clock"
-format = "%d %b"
-size = 10
 color = "$muted"
 popup = "dashboard"
 
@@ -148,27 +146,58 @@ radius = 999
 zone = "right"
 type = "group"
 background = "$layer1"
-border_width = 0
-radius = 999
+border_color = "$border"
+border_width = 1
+radius = 12
 padding_x = 5
 padding_y = 8
-inner_gap = 12
+inner_gap = 10
 gap = 4
 
 [[module.modules]]
-type = "group"
-widget = "widgets/quicktoggles.toml"
-background = "#00000000"
-padding_x = 0
-padding_y = 0
-radius = 0
-border_width = 0
+type = "audio"
+family = "JetBrainsMono Nerd Font"
+icon = "\uf028"
+format = " "
+size = 16
+color = "$text"
+icon_color = "$text"
+on_click = "audio:mute"
+
+[[module.modules]]
+type = "bluetooth"
+family = "JetBrainsMono Nerd Font"
+icon = "\uf293"
+format = " "
+size = 16
+color = "$muted"
+icon_color = "$text"
+popup = "bluetooth"
+
+[[module.modules]]
+type = "network"
+family = "JetBrainsMono Nerd Font"
+icon = "\uf1eb"
+format = " "
+size = 16
+color = "$text"
+icon_color = "$text"
+
+[[module.modules]]
+type = "idle"
+family = "JetBrainsMono Nerd Font"
+icon = "\uf186"
+format = " "
+size = 16
+color = "$muted"
+icon_color = "$muted"
 
 [[module]]
 zone = "right"
 type = "group"
 background = "$layer1"
-border_width = 0
+border_color = "$border"
+border_width = 1
 radius = 12
 padding_x = 5
 padding_y = 8
@@ -178,12 +207,12 @@ gap = 4
 [[module.modules]]
 type = "battery"
 hide_if_missing = true
+render = "bar"
+width = 34
 icon_levels = ["\uf244", "\uf244", "\uf243", "\uf243", "\uf242", "\uf242", "\uf242", "\uf241", "\uf241", "\uf240", "\uf240"]
 icon_color = "$text"
-family = "JetBrainsMono Nerd Font"
-format = "{value}%"
-size = 13
 color = "$text"
+format = " "
 
 [[module.modules.state]]
 when = "value < 20"
@@ -204,7 +233,6 @@ type = "keyboard"
 format = "{layout}"
 uppercase = true
 max_chars = 2
-size = 12
 color = "$muted"
 
 [[module.modules]]
@@ -213,18 +241,18 @@ type = "tray"
 [[popup]]
 name = "dashboard"
 source = "exec:~/.config/hyprrust/dashboard.sh"
-title = "Dashboard"
+title = "DASHBOARD"
 empty = "No data"
 format = "{name}"
-background = "#201f20f2"
-border_width = 0
-border_color = "#00000000"
-radius = 12
-shadow_size = 14
-shadow_color = "#00000070"
-shadow_offset_y = 4
-padding_x = 14
-padding_y = 10
+background = "#0a0a0af2"
+border_color = "$border"
+border_width = 1
+radius = 16
+shadow_size = 18
+shadow_color = "#00000090"
+shadow_offset_y = 6
+padding_x = 16
+padding_y = 12
 title_color = "$muted"
 item_color = "$text"
 muted_color = "$muted"
@@ -234,15 +262,15 @@ name = "alerts"
 source = "notifications"
 title = "Notifications"
 empty = "No notifications"
-background = "#201f20f2"
-border_width = 0
-border_color = "#00000000"
-radius = 12
-shadow_size = 14
-shadow_color = "#00000070"
-shadow_offset_y = 4
-padding_x = 14
-padding_y = 10
+background = "#0a0a0af2"
+border_color = "$border"
+border_width = 1
+radius = 16
+shadow_size = 18
+shadow_color = "#00000090"
+shadow_offset_y = 6
+padding_x = 16
+padding_y = 12
 title_color = "$muted"
 item_color = "$text"
 muted_color = "$muted"
