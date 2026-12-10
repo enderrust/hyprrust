@@ -1,280 +1,255 @@
-# Hyprrust rice — palette lives in the vars table; retint everything from one place.
+# Hyprrust rice — Material 3 language matching the quickshell ii setup:
+# full-width hug bar, warm-grey group pills, Google Sans Flex text,
+# JetBrainsMono Nerd Font icons. Palette lives in the vars table (retint here).
 [vars]
-bg = "#0d120fe8"
-pill = "#17211b"
-pill_hover = "#243327"
-border = "#31473a"
-text = "#e9f2e7"
-muted = "#8fa393"
-accent = "#a3e635"
-amber = "#f5b83d"
-red = "#fb7185"
-blue = "#7dd3fc"
+bg = "#141313"
+layer1 = "#1c1b1cf2"
+layer1_hover = "#2b2a2ae6"
+border = "#49464a"
+text = "#e6e1e1"
+muted = "#a8a3a8"
+primary = "#cbc4cb"
+on_primary = "#322f34"
+secondary_container = "#4d4b4d"
+error = "#ffb4ab"
 
 [bar]
-width = 1560
-height = 44
+width = 1904
+height = 40
 position = "top"
 align = "center"
-margin_x = 0
-margin_y = 10
-padding = 14
-gap = 10
-radius = 16
+margin_x = 8
+margin_y = 8
+padding = 4
+gap = 4
+radius = 0
 layer = "overlay"
-exclusive_zone = 64
-background = "$bg"
-border_width = 1
-border_color = "$border"
+exclusive_zone = 48
+background = "#00000000"
+border_width = 0
+border_color = "#00000000"
 
 [font]
-family = "JetBrainsMono Nerd Font"
-path = "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf"
-size = 13
-line_height = 18
+family = "Google Sans Flex"
+size = 14
+line_height = 20
 weight = 600
 
 [panel]
-background = "#141d17f2"
+background = "#201f20f2"
 border_width = 1
 border_color = "$border"
-radius = 14
-shadow_size = 16
-shadow_color = "#00000080"
-shadow_offset_y = 6
-padding_x = 16
-padding_y = 12
-title_color = "$accent"
+radius = 12
+shadow_size = 14
+shadow_color = "#00000070"
+shadow_offset_y = 4
+padding_x = 14
+padding_y = 10
+title_color = "$muted"
 item_color = "$text"
 muted_color = "$muted"
 title_gap = 6
 row_gap = 4
-animation_ms = 220
-
-[[module]]
-zone = "left"
-type = "workspace"
-persistent = true
-workspace_count = 6
-format = "{name}"
-padding_x = 10
-padding_y = 6
-radius = 10
-active_color = "#0d120f"
-active_background = "$accent"
-occupied_color = "$text"
-occupied_background = "$pill"
-empty_color = "$muted"
-empty_background = "#17211b00"
-hover_background = "$pill_hover"
-
-[[module]]
-zone = "left"
-type = "separator"
-width = 2
-height = 20
-color = "$border"
+animation_ms = 240
 
 [[module]]
 zone = "left"
 type = "window"
 format = "{title}"
-max_width = 300
-color = "$muted"
-hover_background = "$pill_hover"
-
-[[module]]
-zone = "center"
-type = "clock"
-format = "%H:%M"
-size = 17
-weight = 700
+max_width = 460
 color = "$text"
-padding_x = 12
-padding_y = 8
-radius = 12
-hover_background = "$pill_hover"
-popup = "calendar"
 
 [[module]]
 zone = "center"
-type = "clock"
-format = "%a %d %b"
-size = 12
-color = "$muted"
-popup = "calendar"
-
-[[module]]
-zone = "center"
-type = "submap"
-format = " {submap} "
-color = "#0d120f"
-background = "$amber"
-hide_if_missing = true
-padding_x = 10
-padding_y = 6
-radius = 10
-
-[[module]]
-zone = "right"
 type = "group"
-background = "$pill"
+background = "$layer1"
 border_color = "$border"
 border_width = 1
 radius = 12
-padding_x = 10
-padding_y = 6
+padding_x = 8
+padding_y = 4
 inner_gap = 10
-gap = 8
+gap = 4
 
 [[module.modules]]
 type = "cpu"
-render = "bar"
-width = 36
-height = 20
-color = "$accent"
-hover_background = "$pill_hover"
+format = "CPU {value}%"
+color = "$muted"
+
+[[module.modules.state]]
+when = "value >= 85"
+color = "$error"
 
 [[module.modules]]
 type = "ram"
 format = "RAM {value}%"
-color = "$text"
+color = "$muted"
 
 [[module.modules]]
 type = "temp"
 format = "{value}°"
-color = "$amber"
-
-[[module.modules]]
-type = "battery"
-render = "bar"
-width = 42
-icon_levels = ["\uf244", "\uf244", "\uf243", "\uf243", "\uf242", "\uf242", "\uf242", "\uf241", "\uf241", "\uf240", "\uf240"]
-icon_color = "$accent"
-color = "$accent"
-
-[[module.modules.state]]
-when = "value < 20"
-color = "$red"
-
-[[module]]
-zone = "right"
-type = "group"
-background = "$pill"
-border_color = "$border"
-border_width = 1
-radius = 12
-padding_x = 10
-padding_y = 6
-inner_gap = 10
-gap = 8
-
-[[module.modules]]
-type = "brightness"
-render = "bar"
-width = 40
-icon = "\uf185"
-icon_color = "$amber"
-color = "$amber"
-
-[[module.modules]]
-type = "network"
-icon = "\uf1eb"
-format = "{ssid}"
-color = "$blue"
-hide_if_missing = true
-
-[[module.modules]]
-type = "audio"
-icon = "\uf028"
-format = "{value}%"
-color = "$text"
-icon_color = "$accent"
-on_click = "audio:mute"
-
-
-[[module.modules]]
-type = "bluetooth"
-icon = "\uf293"
-format = "{state}"
-color = "$blue"
-icon_color = "$blue"
-popup = "bluetooth"
-
-[[module]]
-zone = "right"
-type = "group"
-background = "$pill"
-border_color = "$border"
-border_width = 1
-radius = 12
-padding_x = 10
-padding_y = 6
-inner_gap = 10
-gap = 8
+color = "$muted"
 
 [[module.modules]]
 type = "media"
 icon = "\uf001"
+icon_color = "$text"
 format = "{title}"
-max_width = 220
+max_width = 200
 color = "$text"
-icon_color = "$accent"
 hide_if_missing = true
 on_click = "media:playpause"
 
 [[module.modules]]
-type = "tray"
+type = "workspace"
+persistent = false
+format = "{name}"
+padding_x = 9
+padding_y = 5
+radius = 999
+active_color = "$on_primary"
+active_background = "$primary"
+occupied_color = "$text"
+occupied_background = "$secondary_container"
+empty_color = "$muted"
+empty_background = "#4d4b4d00"
+
+[[module.modules]]
+type = "clock"
+format = "%H:%M"
+size = 15
+weight = 600
+color = "$text"
+popup = "calendar"
+
+[[module.modules]]
+type = "submap"
+format = " {submap} "
+color = "$on_primary"
+background = "$primary"
+hide_if_missing = true
+padding_x = 10
+padding_y = 5
+radius = 999
 
 [[module]]
 zone = "right"
 type = "group"
-background = "$pill"
+background = "$layer1"
 border_color = "$border"
 border_width = 1
 radius = 12
-padding_x = 10
-padding_y = 6
+padding_x = 8
+padding_y = 4
 inner_gap = 10
-gap = 8
+gap = 4
 
 [[module.modules]]
-type = "notifications"
-icon = "\uf0f3"
-format = "{count}"
-color = "$amber"
-icon_color = "$amber"
-popup = "alerts"
-
+type = "audio"
+family = "JetBrainsMono Nerd Font"
+icon = "\uf028"
+format = " "
+color = "$text"
+icon_color = "$text"
+on_click = "audio:mute"
 
 [[module.modules]]
-type = "keyboard"
-format = "{layout}"
-max_width = 150
+type = "bluetooth"
+family = "JetBrainsMono Nerd Font"
+icon = "\uf293"
+format = "{state}"
 color = "$muted"
+icon_color = "$text"
+popup = "bluetooth"
+
+[[module.modules]]
+type = "network"
+family = "JetBrainsMono Nerd Font"
+icon = "\uf1eb"
+format = "{ssid}"
+color = "$text"
+icon_color = "$text"
+hide_if_missing = true
 
 [[module.modules]]
 type = "idle"
+family = "JetBrainsMono Nerd Font"
 icon = "\uf186"
 format = " "
 color = "$muted"
 icon_color = "$muted"
 
+[[module]]
+zone = "right"
+type = "group"
+background = "$layer1"
+border_color = "$border"
+border_width = 1
+radius = 12
+padding_x = 8
+padding_y = 4
+inner_gap = 10
+gap = 4
+
+[[module.modules]]
+type = "battery"
+hide_if_missing = true
+render = "bar"
+width = 42
+icon_levels = ["\uf244", "\uf244", "\uf243", "\uf243", "\uf242", "\uf242", "\uf242", "\uf241", "\uf241", "\uf240", "\uf240"]
+icon_color = "$text"
+color = "$primary"
+format = "{value}%"
+
+[[module.modules.state]]
+when = "value < 20"
+color = "$error"
+
+[[module]]
+zone = "right"
+type = "group"
+background = "$layer1"
+border_color = "$border"
+border_width = 1
+radius = 12
+padding_x = 8
+padding_y = 4
+inner_gap = 10
+gap = 4
+
+[[module.modules]]
+type = "notifications"
+family = "JetBrainsMono Nerd Font"
+icon = "\uf0f3"
+format = "{count}"
+color = "$text"
+icon_color = "$text"
+popup = "alerts"
+
+[[module.modules]]
+type = "keyboard"
+format = "{layout}"
+max_width = 130
+color = "$muted"
+
+[[module.modules]]
+type = "tray"
+
 [[popup]]
 name = "alerts"
 source = "notifications"
-title = "NOTIFICATIONS"
-empty = "ALL CLEAR"
-background = "#141d17f2"
+title = "Notifications"
+empty = "No notifications"
+background = "#201f20f2"
 border_color = "$border"
 border_width = 1
-radius = 14
-shadow_size = 16
-shadow_color = "#00000080"
-shadow_offset_y = 6
-padding_x = 16
-padding_y = 12
-title_color = "$accent"
+radius = 12
+shadow_size = 14
+shadow_color = "#00000070"
+shadow_offset_y = 4
+padding_x = 14
+padding_y = 10
+title_color = "$muted"
 item_color = "$text"
 muted_color = "$muted"
 
@@ -284,14 +259,14 @@ source = "exec:cal -m"
 title = ""
 empty = ""
 format = "{name}"
-background = "#141d17f2"
+background = "#201f20f2"
 border_color = "$border"
 border_width = 1
-radius = 14
-shadow_size = 16
-shadow_color = "#00000080"
-shadow_offset_y = 6
-padding_x = 16
-padding_y = 12
+radius = 12
+shadow_size = 14
+shadow_color = "#00000070"
+shadow_offset_y = 4
+padding_x = 14
+padding_y = 10
 item_color = "$text"
 muted_color = "$muted"

@@ -293,6 +293,7 @@ pub struct TextRenderer {
     family: String,
     /// Faces resolved by family name, for per-module overrides.
     named: HashMap<String, Option<Face>>,
+    sys_scanned: bool,
     /// Per-face char coverage, so shaping a char does not rebuild the font's
     /// charmap from its tables on every frame.
     coverage: HashMap<(u64, char), bool>,
@@ -315,6 +316,7 @@ impl TextRenderer {
             fallbacks: Arc::<[Face]>::from(Vec::new()),
             family: String::new(),
             named: HashMap::new(),
+            sys_scanned: false,
             coverage: HashMap::new(),
             glyphs: HashMap::new(),
             glyph_bytes: 0,
@@ -338,6 +340,7 @@ impl TextRenderer {
             });
 
         self.db = fontdb::Database::new();
+        self.sys_scanned = false;
         load_primary_font(&mut self.db, custom.as_ref());
         self.family = font.family.clone();
         self.primary = self.resolve_primary();
@@ -491,9 +494,20 @@ impl TextRenderer {
 
     /// Scans system fonts once, when text leaves the bundled subset.
     fn ensure_fallback(&mut self, text: &str) {
-        if !self.fallbacks.is_empty() || text.chars().all(bundled) {
+        if self.sys_scanned || text.chars().all(bundled) {
             return;
         }
+        self.scan_system_fonts();
+    }
+
+    /// Scans system fonts once and refreshes fallbacks/caches. Called when
+    /// text leaves the bundled subset or a named family misses, so
+    /// per-module `family =` overrides to system fonts resolve.
+    fn scan_system_fonts(&mut self) {
+        if self.sys_scanned {
+            return;
+        }
+        self.sys_scanned = true;
         let slow_started = std::time::Instant::now();
         self.db.load_system_fonts();
         if let Ok(ms) = std::env::var("HYPRRUST_SLOW_MS")
@@ -547,6 +561,17 @@ impl TextRenderer {
             .find(|face| face.families.iter().any(|(name, _)| name == family))
             .map(|face| face.id);
         let face = id.and_then(|id| self.face_for_id(id));
+        if face.is_none() && !self.sys_scanned {
+            self.scan_system_fonts();
+            let id = self
+                .db
+                .faces()
+                .find(|face| face.families.iter().any(|(name, _)| name == family))
+                .map(|face| face.id);
+            let face = id.and_then(|id| self.face_for_id(id));
+            self.named.insert(family.to_string(), face.clone());
+            return face;
+        }
         self.named.insert(family.to_string(), face.clone());
         face
     }
