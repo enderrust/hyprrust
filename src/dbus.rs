@@ -148,7 +148,7 @@ impl DbusMonitor {
             (None, BluetoothState::default())
         };
 
-        let monitor = Self {
+        let mut monitor = Self {
             session,
             session_monitor,
             system,
@@ -172,6 +172,9 @@ impl DbusMonitor {
             menu_entry_key: None,
             menu_target: None,
         };
+        if needs.media {
+            monitor.enumerate_players();
+        }
         Some(monitor)
     }
 
@@ -207,6 +210,9 @@ impl DbusMonitor {
                 self.session = session;
                 self.session_monitor = monitor_bus;
                 self.notif_owned = owned;
+                if self.needs.media {
+                    self.enumerate_players();
+                }
             } else {
                 self.session_retry = now + Duration::from_secs(5);
             }

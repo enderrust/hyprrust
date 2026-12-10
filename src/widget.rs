@@ -69,6 +69,7 @@ struct WidgetRow {
     border_color: Option<Color>,
     gap: Option<u32>,
     popup: Option<String>,
+    popup_hover: Option<bool>,
     on_click: Option<String>,
     on_right_click: Option<String>,
     on_middle_click: Option<String>,
@@ -98,8 +99,27 @@ pub(crate) fn load_widget(
     Ok(file.rows.iter().map(row_to_module).collect())
 }
 
+/// Infers the module kind from a row's source so kind-driven behavior
+/// (bus needs, media progress rings, icon resolution) works for widget
+/// rows just like inline modules.
+fn infer_kind(source: Option<&str>) -> ModuleKind {
+    match source {
+        Some(s) if s.starts_with("media.") => ModuleKind::Media,
+        Some(s) if s.starts_with("audio.") => ModuleKind::Audio,
+        Some(s) if s.starts_with("mic.") => ModuleKind::Mic,
+        Some(s) if s.starts_with("network.") => ModuleKind::Network,
+        Some(s) if s.starts_with("notifications.") => ModuleKind::Notifications,
+        Some(s) if s.starts_with("bluetooth.") => ModuleKind::Bluetooth,
+        Some(s) if s.starts_with("keyboard.") => ModuleKind::Keyboard,
+        Some("clock") => ModuleKind::Clock,
+        _ => ModuleKind::Text,
+    }
+}
+
 fn row_to_module(row: &WidgetRow) -> ModuleConfig {
-    let kind = row.kind.unwrap_or(ModuleKind::Text);
+    let kind = row
+        .kind
+        .unwrap_or_else(|| infer_kind(row.source.as_deref()));
     let mut module = ModuleConfig::new(Zone::Left, kind);
     module.zone = None;
     module.source = row
@@ -132,6 +152,7 @@ fn row_to_module(row: &WidgetRow) -> ModuleConfig {
     module.border_color = row.border_color;
     module.gap = row.gap;
     module.popup = row.popup.clone();
+    module.popup_hover = row.popup_hover;
     module.on_click = row.on_click.clone();
     module.on_right_click = row.on_right_click.clone();
     module.on_middle_click = row.on_middle_click.clone();

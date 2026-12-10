@@ -246,6 +246,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         tray_icons: Vec::new(),
         notif_latest: String::new(),
         notif_rows: Vec::new(),
+        media_rows: Vec::new(),
         tray_menu_rows: Vec::new(),
         audio: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
         audio_sender: None,

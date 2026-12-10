@@ -174,6 +174,7 @@ fn active_rows(state: &State) -> &[String] {
         Some(PopupSource::Exec(_)) => &state.panel.popup_lines,
         Some(PopupSource::Static(lines)) => lines,
         Some(PopupSource::Notifications) => &state.notif_rows,
+        Some(PopupSource::Media) => &state.media_rows,
         _ => &state.bluetooth_devices,
     }
 }
