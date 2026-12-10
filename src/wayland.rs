@@ -1237,6 +1237,17 @@ fn run_action(state: &mut State, action: &str, source: Option<usize>, qh: &Queue
             if let Some(pct) = crate::metrics::adjust_brightness(&mut state.metric_paths, delta) {
                 state.metrics.brightness = Some(pct);
                 state.dirty = true;
+            } else if let Some((name, current, max)) =
+                crate::metrics::backlight_state(&mut state.metric_paths)
+                && max > 0
+            {
+                // Sysfs not user-writable: go through logind.
+                let pct = ((current as u64 * 100 + max as u64 / 2) / max as u64) as i32;
+                let new_pct = (pct + delta).clamp(0, 100) as u32;
+                let raw = (u64::from(new_pct) * u64::from(max) / 100) as u32;
+                if let Some(monitor) = state.dbus_monitor.as_mut() {
+                    monitor.set_backlight(&name, raw);
+                }
             }
         }
         Some(Action::IdleToggle) => toggle_idle(state, source, qh),
