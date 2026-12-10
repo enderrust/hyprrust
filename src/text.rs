@@ -34,6 +34,9 @@ use crate::{
 const FONT: &[u8] = include_bytes!("../assets/fonts/GoogleSansFlex-SemiBold.ttf");
 /// Upper bound for cached raster images.
 const MAX_GLYPHS: usize = 4096;
+/// Byte ceiling for cached glyph bitmaps (count cap alone lets large
+/// color glyphs dominate memory).
+const MAX_GLYPH_BYTES: usize = 8 * 1024 * 1024;
 /// Upper bound for fitted labels.
 const MAX_FITS: usize = 512;
 
@@ -79,6 +82,7 @@ pub struct TextRenderer {
     shape: ShapeContext,
     scale: ScaleContext,
     glyphs: HashMap<(CacheKey, u32, u16), swash::scale::image::Image>,
+    glyph_bytes: usize,
     /// Last shaped line, reused by `measure` and `draw` in the same frame.
     layout: Option<(u64, u32, u16, Option<u64>, Layout)>,
     /// Fitted strings keyed by a text hash, maximum width, size, and weight.
@@ -100,6 +104,7 @@ impl TextRenderer {
             shape: ShapeContext::new(),
             scale: ScaleContext::new(),
             glyphs: HashMap::new(),
+            glyph_bytes: 0,
             layout: None,
             fits: HashMap::new(),
         };
@@ -127,6 +132,7 @@ impl TextRenderer {
             self.fallbacks = self.load_fallbacks().into();
         }
         self.glyphs.clear();
+        self.glyph_bytes = 0;
         self.fits.clear();
         self.named.clear();
         self.coverage.clear();
@@ -292,6 +298,7 @@ impl TextRenderer {
         }
         self.fallbacks = self.load_fallbacks().into();
         self.glyphs.clear();
+        self.glyph_bytes = 0;
         self.fits.clear();
         self.named.clear();
         self.coverage.clear();
@@ -486,15 +493,19 @@ impl TextRenderer {
         .format(swash::zeno::Format::Alpha)
         .render(&mut scaler, glyph_id)
         .unwrap_or_default();
-        if self.glyphs.len() >= MAX_GLYPHS {
-            self.glyphs.retain({
-                let mut kept = 0;
-                move |_, _| {
-                    kept += 1;
-                    kept % 2 == 0
-                }
+        let image_bytes = image.data.len();
+        if self.glyphs.len() >= MAX_GLYPHS || self.glyph_bytes + image_bytes > MAX_GLYPH_BYTES {
+            let mut kept = 0usize;
+            let before = self.glyph_bytes;
+            self.glyphs.retain(|_, held| {
+                let keep = kept % 2 == 1;
+                kept += 1;
+                keep
             });
+            let _ = before;
+            self.glyph_bytes = self.glyphs.values().map(|g| g.data.len()).sum();
         }
+        self.glyph_bytes += image_bytes;
         self.glyphs.insert(entry, image);
     }
 }
@@ -531,7 +542,7 @@ impl TextRenderer {
         }
         let font = face.as_swash();
         let present = Charmap::from_font(&font).map(ch as u32) != 0;
-        if self.coverage.len() >= 65_536 {
+        if self.coverage.len() >= 16_384 {
             self.coverage.clear();
         }
         self.coverage.insert(key, present);

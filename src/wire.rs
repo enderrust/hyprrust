@@ -16,7 +16,7 @@ pub(crate) const SIGNAL: u8 = 4;
 
 /// Largest message accepted from the bus. The protocol maximum is 128 MiB;
 /// nothing Hyprrust talks to comes close to this.
-const MAX_MESSAGE: usize = 16 * 1024 * 1024;
+const MAX_MESSAGE: usize = 4 * 1024 * 1024;
 
 /// Deepest value nesting accepted while parsing. Real messages stay in single
 /// digits; the cap keeps hostile variant chains from exhausting the stack.
