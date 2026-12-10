@@ -207,9 +207,16 @@ An action is one of:
   left-click behavior of the `idle` module).
 
 Built-in module types include `brightness`, `network`, `audio`, `mic`,
-`media`, `tray`, `submap`, `keyboard`, and `idle` alongside the original
-set. A popup can use `source = "notifications"` to list live notification
-entries (click dismisses); right-clicking a `tray` icon opens its menu.
+`media`, `tray`, `submap`, `keyboard`, `idle`, `privacy`, `gpu`, and
+`cpufreq` alongside the original set. A popup can use
+`source = "notifications"` to list live notification entries (click
+dismisses); right-clicking a `tray` icon opens its menu. Popups are
+keyboard-focusable: arrows move, Enter activates, digits 1-9 invoke
+notification actions, Esc closes.
+
+Per-output overrides use `[[output]]` blocks (name plus any `[bar]` keys);
+sensor roots live in `[sensors]`; battery modules accept `device =` and
+`battery_scope = "system"|"device"|"any"`.
 
 ```toml
 [[module]]
