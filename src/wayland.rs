@@ -219,6 +219,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                             && monitor.dismiss_notification(row)
                         {
                             state.dirty = true;
+                        } else if let Some(action) = crate::panel::popup_row_action(state, row) {
+                            run_action(state, &action, None, qh);
                         }
                     }
                     return;
@@ -493,7 +495,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
         event: wl_keyboard::Event,
         _: &(),
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         let wl_keyboard::Event::Key {
             key,
@@ -537,6 +539,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                     && monitor.dismiss_notification(row)
                 {
                     state.dirty = true;
+                } else if let Some(action) = crate::panel::popup_row_action(state, row) {
+                    run_action(state, &action, None, qh);
                 }
             }
             10..=18 => {
@@ -1236,6 +1240,26 @@ fn run_action(state: &mut State, action: &str, source: Option<usize>, qh: &Queue
             }
         }
         Some(Action::IdleToggle) => toggle_idle(state, source, qh),
+        Some(Action::WifiToggle) => {
+            let wifi_on =
+                state.network.state == "connected" && state.network.interface.starts_with("wl");
+            if let Some(monitor) = state.dbus_monitor.as_mut() {
+                monitor.set_wireless(!wifi_on);
+            }
+        }
+        Some(Action::BluetoothToggle) => {
+            let on = state.bluetooth_on != Some(true);
+            if let Some(monitor) = state.dbus_monitor.as_mut() {
+                monitor.set_bluetooth_powered(on);
+            }
+        }
+        Some(Action::NotificationsDnd) => {
+            if let Some(monitor) = state.dbus_monitor.as_mut() {
+                monitor.toggle_notifications_silent();
+                state.notifications = monitor.notification_count();
+                state.dirty = true;
+            }
+        }
         Some(Action::Audio(command)) => {
             if let Some(sender) = state.audio_sender.as_ref() {
                 let _ = sender.send(command);

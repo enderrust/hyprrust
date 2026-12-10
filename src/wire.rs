@@ -97,6 +97,17 @@ pub(crate) fn body_string(value: &str) -> Vec<u8> {
     body
 }
 
+/// Body for `Properties.Set(interface, property, bool_value)` (`ssv`).
+pub(crate) fn body_set_bool(interface: &str, property: &str, value: bool) -> Vec<u8> {
+    let mut body = Vec::new();
+    put_string(&mut body, interface);
+    put_string(&mut body, property);
+    body.extend_from_slice(&[1, b'b', 0]);
+    pad(&mut body, 4);
+    put_u32(&mut body, u32::from(value));
+    body
+}
+
 /// Body for a call that takes one `u32`.
 pub(crate) fn body_u32(value: u32) -> Vec<u8> {
     let mut body = Vec::new();

@@ -25,6 +25,12 @@ pub(crate) enum Action {
     Brightness(i32),
     /// Toggle the Wayland idle inhibitor.
     IdleToggle,
+    /// Toggle NetworkManager wireless.
+    WifiToggle,
+    /// Toggle Bluetooth adapter power.
+    BluetoothToggle,
+    /// Toggle notification DND.
+    NotificationsDnd,
 }
 
 /// Parses `exec:...`, `reload_config`, `toggle_popup:bluetooth`, and
@@ -59,6 +65,9 @@ pub(crate) fn parse(action: &str) -> Option<Action> {
         "brightness:up" => Some(Action::Brightness(5)),
         "brightness:down" => Some(Action::Brightness(-5)),
         "idle:toggle" => Some(Action::IdleToggle),
+        "wifi:toggle" => Some(Action::WifiToggle),
+        "bluetooth:toggle" => Some(Action::BluetoothToggle),
+        "notifications:dnd" => Some(Action::NotificationsDnd),
         "reload_config" => Some(Action::Reload),
         "workspace:next" => Some(Action::WorkspaceNext),
         "workspace:prev" => Some(Action::WorkspacePrevious),
