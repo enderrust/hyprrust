@@ -96,6 +96,37 @@ pub(crate) fn body_string(value: &str) -> Vec<u8> {
     body
 }
 
+/// Body for a call that takes one `u32`.
+pub(crate) fn body_u32(value: u32) -> Vec<u8> {
+    let mut body = Vec::new();
+    put_u32(&mut body, value);
+    body
+}
+
+/// Body for a call that takes `(string, u32)` (`RequestName`).
+pub(crate) fn body_string_u32(value: &str, number: u32) -> Vec<u8> {
+    let mut body = Vec::new();
+    put_string(&mut body, value);
+    put_u32(&mut body, number);
+    body
+}
+
+/// Body for a call that takes two `i32`s (tray `Activate`).
+pub(crate) fn body_two_i32(first: i32, second: i32) -> Vec<u8> {
+    let mut body = Vec::new();
+    put_u32(&mut body, first as u32);
+    put_u32(&mut body, second as u32);
+    body
+}
+
+/// Body for a call that takes `(i32, string)` (tray `ItemScroll` is `(i32, s)`).
+pub(crate) fn body_i32_string(number: i32, value: &str) -> Vec<u8> {
+    let mut body = Vec::new();
+    put_u32(&mut body, number as u32);
+    put_string(&mut body, value);
+    body
+}
+
 /// Body for `BecomeMonitor(as, u)` with no flags.
 pub(crate) fn body_monitor_rules(rules: &[&str]) -> Vec<u8> {
     let mut elements = Vec::new();
@@ -254,6 +285,14 @@ fn alignment(kind: u8) -> usize {
 pub(crate) enum Basic<'a> {
     Bool(bool),
     Text(&'a str),
+    UInt(u32),
+    Int(i32),
+    Byte(u8),
+    Double(f64),
+    Texts(Vec<&'a str>),
+    Bytes(&'a [u8]),
+    /// `a(iiay)` icon pixmaps: (width, height, BGRA bytes).
+    Pixmap(Vec<(u32, u32, &'a [u8])>),
     Other,
 }
 
@@ -308,6 +347,87 @@ impl<'a> Reader<'a> {
         self.align(4)?;
         let bytes: [u8; 4] = self.take(4)?.try_into().ok()?;
         Some(read_u32(bytes, self.big_endian))
+    }
+
+    pub(crate) fn i32(&mut self) -> Option<i32> {
+        Some(self.u32()? as i32)
+    }
+
+    pub(crate) fn u64(&mut self) -> Option<u64> {
+        self.align(8)?;
+        let bytes: [u8; 8] = self.take(8)?.try_into().ok()?;
+        Some(if self.big_endian {
+            u64::from_be_bytes(bytes)
+        } else {
+            u64::from_le_bytes(bytes)
+        })
+    }
+
+    /// Reads an `as` array of strings (bounded element count).
+    pub(crate) fn array_strings(&mut self) -> Option<Vec<&'a str>> {
+        let len = self.u32()? as usize;
+        let end = self.pos.checked_add(len)?;
+        let mut out = Vec::new();
+        while self.pos < end {
+            out.push(self.string()?);
+            if out.len() > 1024 {
+                return None;
+            }
+        }
+        (self.pos == end).then_some(out)
+    }
+
+    /// Reads an `ay` byte array.
+    pub(crate) fn array_bytes(&mut self) -> Option<&'a [u8]> {
+        let len = self.u32()? as usize;
+        self.take(len)
+    }
+
+    /// Reads an `a(iiay)` pixmap array, bounding dimensions and total size.
+    pub(crate) fn pixmaps(&mut self) -> Option<Vec<(u32, u32, &'a [u8])>> {
+        const MAX_EDGE: u32 = 256;
+        let len = self.u32()? as usize;
+        self.align(8)?;
+        let end = self.pos.checked_add(len)?;
+        let mut out = Vec::new();
+        while self.pos < end {
+            self.align(8)?;
+            let width = self.u32()?;
+            let height = self.u32()?;
+            if width > MAX_EDGE || height > MAX_EDGE {
+                return None;
+            }
+            let data = self.array_bytes()?;
+            let expect = (width as usize)
+                .checked_mul(height as usize)?
+                .checked_mul(4)?;
+            if data.len() != expect {
+                return None;
+            }
+            out.push((width, height, data));
+            if out.len() > 16 {
+                return None;
+            }
+        }
+        (self.pos == end).then_some(out)
+    }
+
+    /// Reads one `a{sv}` dictionary at the cursor.
+    pub(crate) fn dict(&mut self) -> Option<Vec<(String, Basic<'a>)>> {
+        self.align(8)?;
+        let len = self.u32()? as usize;
+        let end = self.pos.checked_add(len)?;
+        let mut out = Vec::new();
+        while self.pos < end {
+            self.align(8)?;
+            let key = self.string()?.to_owned();
+            let value = self.variant()?;
+            out.push((key, value));
+            if out.len() > 512 {
+                return None;
+            }
+        }
+        (self.pos == end).then_some(out)
     }
 
     /// Reads a string or object path.
@@ -388,12 +508,20 @@ impl<'a> Reader<'a> {
         Some(())
     }
 
-    /// Reads a variant, returning booleans and strings and skipping the rest.
+    /// Reads a variant, returning the scalar/array shapes callers inspect
+    /// and skipping everything else.
     pub(crate) fn variant(&mut self) -> Option<Basic<'a>> {
         let signature = self.signature()?;
         match signature.as_bytes() {
             b"b" => Some(Basic::Bool(self.u32()? != 0)),
             b"s" | b"o" => Some(Basic::Text(self.string()?)),
+            b"u" => Some(Basic::UInt(self.u32()?)),
+            b"i" => Some(Basic::Int(self.i32()?)),
+            b"y" => Some(Basic::Byte(self.u8()?)),
+            b"d" => Some(Basic::Double(f64::from_bits(self.u64()?))),
+            b"as" => Some(Basic::Texts(self.array_strings()?)),
+            b"ay" => Some(Basic::Bytes(self.array_bytes()?)),
+            b"a(iiay)" => Some(Basic::Pixmap(self.pixmaps()?)),
             other => {
                 self.skip(other)?;
                 Some(Basic::Other)
@@ -402,8 +530,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Test-only: a method return addressed to `destination`.
-#[cfg(test)]
+/// Encodes a method return addressed to `destination`.
 pub(crate) fn encode_method_return(
     serial: u32,
     reply_serial: u32,
@@ -422,8 +549,7 @@ pub(crate) fn encode_method_return(
     assemble(METHOD_RETURN, serial, &fields, body)
 }
 
-/// Test-only: a broadcast signal.
-#[cfg(test)]
+/// Encodes a broadcast signal.
 pub(crate) fn encode_signal(
     serial: u32,
     path: &str,
@@ -442,7 +568,6 @@ pub(crate) fn encode_signal(
     assemble(SIGNAL, serial, &fields, body)
 }
 
-#[cfg(test)]
 fn assemble(kind: u8, serial: u32, fields: &[u8], body: &[u8]) -> Vec<u8> {
     let mut message = vec![b'l', kind, 0, 1];
     message.extend_from_slice(&(body.len() as u32).to_le_bytes());

@@ -22,6 +22,13 @@ pub(crate) struct BarData<'a> {
     pub(crate) custom: &'a [String],
     pub(crate) histories: &'a [std::collections::VecDeque<u8>],
     pub(crate) hovered_module: Option<usize>,
+    pub(crate) submap: &'a str,
+    pub(crate) layout: &'a str,
+    pub(crate) network: &'a crate::metrics::NetworkInfo,
+    pub(crate) audio: crate::metrics::AudioInfo,
+    pub(crate) media: &'a crate::metrics::MediaInfo,
+    pub(crate) notif_latest: &'a str,
+    pub(crate) tray: &'a [crate::metrics::TrayIcon],
 }
 
 /// Positions recorded while drawing, used for pointer hit testing.

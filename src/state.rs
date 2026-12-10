@@ -43,6 +43,8 @@ pub(crate) struct WorkspaceState {
     pub(crate) active_address: Option<String>,
     pub(crate) occupied: Vec<String>,
     pub(crate) urgent: Vec<String>,
+    pub(crate) submap: Option<String>,
+    pub(crate) layout: String,
     pub(crate) monitor: WorkspaceMonitor,
 }
 
@@ -126,6 +128,14 @@ pub(crate) struct State {
     // Bluetooth indicator and expandable device panel.
     pub(crate) bluetooth_on: Option<bool>,
     pub(crate) bluetooth_devices: Vec<String>,
+    // Mirrored D-Bus snapshots (synced in wayland pump helpers).
+    pub(crate) network: crate::metrics::NetworkInfo,
+    pub(crate) media: crate::metrics::MediaInfo,
+    pub(crate) tray_icons: Vec<crate::metrics::TrayIcon>,
+    pub(crate) notif_latest: String,
+    /// Audio snapshot shared with the PulseAudio worker thread.
+    pub(crate) audio: std::sync::Arc<std::sync::Mutex<crate::metrics::AudioInfo>>,
+    pub(crate) audio_sender: Option<std::sync::mpsc::Sender<crate::audio::AudioCmd>>,
     /// Name and module index of the popup currently shown by the panel.
     pub(crate) popup_name: String,
     pub(crate) popup_module: Option<usize>,

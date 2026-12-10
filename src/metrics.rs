@@ -129,6 +129,43 @@ pub(crate) struct SystemMetrics {
     pub(crate) temp: Option<u32>,
     pub(crate) storage: Option<u32>,
     pub(crate) battery: Option<u32>,
+    pub(crate) brightness: Option<u32>,
+}
+
+/// Network snapshot from NetworkManager (empty when unavailable).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct NetworkInfo {
+    pub(crate) state: String,
+    pub(crate) interface: String,
+    pub(crate) ssid: String,
+    pub(crate) strength: u8,
+}
+
+/// Audio snapshot from the PulseAudio-protocol worker.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct AudioInfo {
+    pub(crate) available: bool,
+    pub(crate) volume: u32,
+    pub(crate) muted: bool,
+}
+
+/// MPRIS player snapshot (preferred player: playing first, else first seen).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MediaInfo {
+    pub(crate) status: String,
+    pub(crate) title: String,
+    pub(crate) artist: String,
+    pub(crate) player: String,
+}
+
+/// One system-tray icon (RGBA8888 pixels converted from the SNI pixmap).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TrayIcon {
+    pub(crate) service: String,
+    pub(crate) title: String,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) rgba: Vec<u8>,
 }
 
 /// Metrics that configured modules actually display.
@@ -139,11 +176,12 @@ pub(crate) struct MetricNeeds {
     temp: bool,
     storage: bool,
     battery: bool,
+    brightness: bool,
 }
 
 /// Allocates histories only for metrics used by graph modules.
 pub(crate) fn graph_history_slots(modules: &[ModuleConfig]) -> Vec<VecDeque<u8>> {
-    let mut slots = vec![false; 5];
+    let mut slots = vec![false; 6];
     for module in modules {
         if module.render == Some(crate::config::RenderKind::Graph)
             && let Some(index) = metric_history_index(module)
@@ -172,6 +210,7 @@ pub(crate) enum MetricKind {
     Temp,
     Storage,
     Battery,
+    Brightness,
 }
 
 impl MetricKind {
@@ -183,6 +222,7 @@ impl MetricKind {
             Some("sys.temp") => Some(Temp),
             Some("sys.storage") => Some(Storage),
             Some("sys.battery") => Some(Battery),
+            Some("sys.brightness") => Some(Brightness),
             Some(_) => None,
             None => match module.kind {
                 ModuleKind::Cpu => Some(Cpu),
@@ -190,6 +230,7 @@ impl MetricKind {
                 ModuleKind::Temp => Some(Temp),
                 ModuleKind::Storage => Some(Storage),
                 ModuleKind::Battery => Some(Battery),
+                ModuleKind::Brightness => Some(Brightness),
                 _ => None,
             },
         }
@@ -202,6 +243,7 @@ impl MetricKind {
             Self::Temp => 2,
             Self::Storage => 3,
             Self::Battery => 4,
+            Self::Brightness => 5,
         }
     }
 }
@@ -221,7 +263,7 @@ mod graph_history_tests {
         cpu.render = Some(crate::config::RenderKind::Graph);
         let ram: ModuleConfig = toml::from_str("zone='right'\ntype='ram'\n").unwrap();
         let slots = graph_history_slots(&[cpu, ram]);
-        assert_eq!(slots.len(), 5);
+        assert_eq!(slots.len(), 6);
         assert!(slots[0].capacity() >= 60);
         assert!(slots[1].is_empty());
     }
@@ -238,6 +280,7 @@ impl MetricNeeds {
                 Some(Temp) => needs.temp = true,
                 Some(Storage) => needs.storage = true,
                 Some(Battery) => needs.battery = true,
+                Some(Brightness) => needs.brightness = true,
                 None => {}
             }
         }
@@ -250,6 +293,7 @@ impl MetricNeeds {
 pub(crate) struct MetricPaths {
     thermal: Option<Vec<(PathBuf, bool)>>,
     battery: Option<PathBuf>,
+    backlight: Option<PathBuf>,
 }
 
 /// Slow metrics are refreshed at this cadence, in ticks.
@@ -324,6 +368,13 @@ pub(crate) fn sample_metrics(
             battery_percent(&mut paths.battery).map(u32::from)
         } else {
             previous.battery
+        },
+        brightness: if !needs.brightness {
+            None
+        } else if tick.is_multiple_of(SLOW_METRIC_TICKS) || tick == 1 {
+            brightness_percent(&mut paths.backlight)
+        } else {
+            previous.brightness
         },
     }
 }
@@ -486,6 +537,47 @@ fn read_battery(path: &Path) -> Option<u8> {
 }
 
 /// Resolves the system battery path once.
+/// Returns backlight brightness as a rounded percentage, like the battery
+/// reader: resolve the device once, then read two small files per sample.
+fn brightness_percent(cache: &mut Option<PathBuf>) -> Option<u32> {
+    if let Some(path) = cache.as_ref() {
+        if let Some(percent) = read_brightness(path) {
+            return Some(percent);
+        }
+        *cache = None;
+    }
+
+    let path = scan_backlight()?;
+    let percent = read_brightness(&path);
+    *cache = Some(path);
+    percent
+}
+
+fn read_brightness(path: &Path) -> Option<u32> {
+    let current: u32 = fs::read_to_string(path.join("brightness")).ok()?.trim().parse().ok()?;
+    let max: u32 = fs::read_to_string(path.join("max_brightness"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    if max == 0 {
+        return None;
+    }
+    Some(((current as u64 * 100 + max as u64 / 2) / max as u64).min(100) as u32)
+}
+
+/// Resolves the first usable backlight device once.
+fn scan_backlight() -> Option<PathBuf> {
+    let entries = fs::read_dir("/sys/class/backlight").ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.join("brightness").exists() && path.join("max_brightness").exists() {
+            return Some(path);
+        }
+    }
+    None
+}
+
 fn scan_battery() -> Option<PathBuf> {
     let entries = fs::read_dir("/sys/class/power_supply").ok()?;
 

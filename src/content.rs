@@ -37,6 +37,7 @@ pub(crate) fn metric_value(module: &ModuleConfig, data: &BarData<'_>) -> Option<
         MetricKind::Temp => data.metrics.temp,
         MetricKind::Storage => data.metrics.storage,
         MetricKind::Battery => data.metrics.battery,
+        MetricKind::Brightness => data.metrics.brightness,
     }
 }
 
@@ -165,6 +166,71 @@ pub(crate) fn module_content(
         ModuleKind::Temp => metric(format, data.metrics.temp, module.hide_if_missing),
         ModuleKind::Storage => metric(format, data.metrics.storage, module.hide_if_missing),
         ModuleKind::Battery => metric(format, data.metrics.battery, module.hide_if_missing),
+        ModuleKind::Brightness => metric(
+            format,
+            data.metrics.brightness,
+            module.hide_if_missing,
+        ),
+        ModuleKind::Submap => {
+            if data.submap.is_empty() && module.hide_if_missing {
+                None
+            } else {
+                Some(fill(format, &[("submap", data.submap)]))
+            }
+        }
+        ModuleKind::Keyboard => Some(fill(format, &[("layout", data.layout)])),
+        ModuleKind::Network => Some(fill(
+            format,
+            &[
+                ("state", data.network.state.as_str()),
+                ("interface", data.network.interface.as_str()),
+                ("ssid", data.network.ssid.as_str()),
+                ("strength", &data.network.strength.to_string()),
+            ],
+        )),
+        ModuleKind::Audio => {
+            if !data.audio.available && module.hide_if_missing {
+                None
+            } else {
+                Some(fill(
+                    format,
+                    &[
+                        ("value", &data.audio.volume.to_string()),
+                        ("volume", &data.audio.volume.to_string()),
+                        ("muted", if data.audio.muted { "muted" } else { "" }),
+                        (
+                            "state",
+                            if data.audio.muted {
+                                "muted"
+                            } else if data.audio.available {
+                                "on"
+                            } else {
+                                "--"
+                            },
+                        ),
+                    ],
+                ))
+            }
+        }
+        ModuleKind::Media => {
+            if data.media.status.is_empty() && module.hide_if_missing {
+                None
+            } else {
+                Some(fill(
+                    format,
+                    &[
+                        ("status", data.media.status.as_str()),
+                        ("title", data.media.title.as_str()),
+                        ("artist", data.media.artist.as_str()),
+                        ("player", data.media.player.as_str()),
+                    ],
+                ))
+            }
+        }
+        ModuleKind::Tray => Some(fill(
+            format,
+            &[("count", &data.tray.len().to_string())],
+        )),
         ModuleKind::Bluetooth => {
             let state = match data.bluetooth_on {
                 Some(true) => "ON",
@@ -173,9 +239,13 @@ pub(crate) fn module_content(
             };
             Some(fill(format, &[("state", state)]))
         }
-        ModuleKind::Notifications => {
-            Some(fill(format, &[("count", &data.notifications.to_string())]))
-        }
+        ModuleKind::Notifications => Some(fill(
+            format,
+            &[
+                ("count", &data.notifications.to_string()),
+                ("latest", data.notif_latest),
+            ],
+        )),
         ModuleKind::Text => Some(transform_with(
             module,
             module.text.as_deref().unwrap_or(format),

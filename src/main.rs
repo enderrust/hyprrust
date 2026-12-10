@@ -15,6 +15,7 @@
 //! and rasterizes through swash and fontdb with the bundled font.
 
 mod actions;
+mod audio;
 mod bus;
 mod config;
 mod content;
@@ -130,6 +131,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             active_address: workspace.active_address,
             occupied: workspace.occupied,
             urgent: workspace.urgent,
+            submap: workspace.submap,
+            layout: workspace.layout,
             monitor: workspace_monitor,
         },
         commands: crate::state::CommandState {
@@ -149,6 +152,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         metric_paths,
         cpu_prev,
         bar_layout: Default::default(),
+        network: Default::default(),
+        media: Default::default(),
+        tray_icons: Vec::new(),
+        notif_latest: String::new(),
+        audio: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
+        audio_sender: None,
         bluetooth_on: initial_bluetooth.powered,
         bluetooth_devices: initial_bluetooth.devices,
         popup_name: "bluetooth".to_string(),

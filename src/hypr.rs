@@ -24,6 +24,10 @@ pub(crate) struct WorkspaceInfo {
     pub(crate) occupied: Vec<String>,
     /// Workspaces that signalled urgency.
     pub(crate) urgent: Vec<String>,
+    /// Active keymap submap (resize/move/etc.), if any.
+    pub(crate) submap: Option<String>,
+    /// Active keyboard layout name for the focused keyboard.
+    pub(crate) layout: String,
 }
 
 /// Follows the Hyprland event socket from the main loop.
@@ -300,6 +304,27 @@ impl WorkspaceMonitor {
             return false;
         }
 
+        if let Some(rest) = line.strip_prefix("submap>>") {
+            let name = clean_label(rest.trim());
+            let next = (!name.is_empty()).then_some(name);
+            let changed = self.info.submap != next;
+            self.info.submap = next;
+            return changed;
+        }
+
+        // `activelayout>>keyboard,layout` and `activelayoutv2>>addr,layout`.
+        for prefix in ["activelayoutv2>>", "activelayout>>"] {
+            if let Some(rest) = line.strip_prefix(prefix) {
+                let Some((_, layout)) = rest.split_once(',') else {
+                    return false;
+                };
+                let layout = clean_label(layout.trim());
+                let changed = self.info.layout != layout;
+                self.info.layout = layout;
+                return changed;
+            }
+        }
+
         false
     }
 }
@@ -488,6 +513,11 @@ pub(crate) fn workspace_status() -> WorkspaceInfo {
         occupied.push(name.clone());
     }
 
+    // First keyboard's active keymap; targeted scrape like the urgent list.
+    let layout = hypr_json("j/devices")
+        .and_then(|json| json_string(&json, "active_keymap"))
+        .unwrap_or_default();
+
     WorkspaceInfo {
         name,
         title,
@@ -497,6 +527,8 @@ pub(crate) fn workspace_status() -> WorkspaceInfo {
         urgent: hypr_json("j/clients")
             .map(|json| urgent_workspaces(&json))
             .unwrap_or_default(),
+        submap: None,
+        layout,
     }
 }
 
