@@ -502,9 +502,11 @@ mod tests {
         let mut config = Config::default();
         config.bar.position = crate::config::BarPosition::Left;
         config.bar.width = 48;
-        let mut panel = PanelConfig::default();
-        panel.offset_x = 0;
-        panel.offset_y = 0;
+        let panel = PanelConfig {
+            offset_x: 0,
+            offset_y: 0,
+            ..Default::default()
+        };
         // Trigger near the bottom (e.g. Bluetooth): a 300px panel on a
         // 1080px screen must start at 780, not slide off the edge.
         let (top, _, _, left) = panel_margins(&config, &panel, 1920, 1080, 200, 300, Some(950));
