@@ -441,6 +441,20 @@ pub(crate) fn draw_run(
         run.x.saturating_add(run.padding_x)
     };
 
+    // Icon-only rows (and circle rows) are centered by advance width
+    // above, but nerd-font glyphs ink wider/narrower than their advance,
+    // which leaves the icon visibly off-center in its pill (and pushes
+    // circle rings across the pill border). Re-center on the ink box.
+    if vertical
+        && (run.text.trim().is_empty() || run.render == RenderKind::Circle)
+        && let Some(icon) = run.icon.as_deref().filter(|icon| !icon.is_empty())
+        && let Some((ink_left, ink_w)) = text.glyph_ink_box(icon, run.style, run.family.as_deref())
+    {
+        let ink_cx = text_x as i32 + ink_left + ink_w / 2;
+        let run_cx = run.x as i32 + run.width as i32 / 2;
+        text_x = (text_x as i32 + (run_cx - ink_cx)).max(0) as u32;
+    }
+
     if run.render == RenderKind::Circle && run.icon_width > 0 {
         // Ring around the icon's ink box (drawn first, icon in the middle).
         // Center/radius come from the rasterized glyph itself, not its
@@ -465,7 +479,7 @@ pub(crate) fn draw_run(
             // middle, quickshell-style), not hugging the glyph.
             // Fall back to hugging the glyph if the box is smaller.
             let need = half_diag + thickness + 1;
-            let radius = fit.max(need);
+            let radius = if fit > need { fit - 2 } else { need };
             crate::paint::draw_arc_ring(
                 pixels,
                 width,

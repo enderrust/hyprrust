@@ -452,6 +452,25 @@ impl TextRenderer {
         Some((cx, cy, half_diag))
     }
 
+    /// `(left, width)` of the first glyph's ink box relative to the draw
+    /// origin, for centering icons by their ink rather than advance —
+    /// nerd-font glyphs routinely ink far wider than their advance.
+    pub(crate) fn glyph_ink_box(
+        &mut self,
+        text: &str,
+        style: TextStyle,
+        family: Option<&str>,
+    ) -> Option<(i32, i32)> {
+        self.ensure_fallback(text);
+        self.ensure_layout(text, style, family);
+        let layout = &self.layout.as_ref()?.4;
+        let glyph = layout.glyphs.first()?;
+        let image = self
+            .glyphs
+            .get(&(glyph.key, style.size.to_bits(), glyph.id))?;
+        Some((glyph.x + image.left, image.width as i32))
+    }
+
     /// Draws one line at surface-local `(x, y)`.
     ///
     /// The callback writes one blended pixel at a time, matching the direct
