@@ -191,19 +191,20 @@ pub(crate) fn resize_panel(state: &mut State) {
         return;
     };
     let scale = state.panel_scale();
+    let spx = |v: u32| (v as f32 * scale).round() as u32;
     let mut style = state.config.font.style(None);
-    style.size *= scale as f32;
-    style.line_height *= scale as f32;
+    style.size *= scale;
+    style.line_height *= scale;
     let trigger = trigger_x(state);
 
     let mut scaled = panel.clone();
-    scaled.padding_x = scaled.padding_x.saturating_mul(scale);
-    scaled.padding_y = scaled.padding_y.saturating_mul(scale);
-    scaled.title_gap = scaled.title_gap.saturating_mul(scale);
-    scaled.row_gap = scaled.row_gap.saturating_mul(scale);
-    scaled.min_width = scaled.min_width.saturating_mul(scale);
-    scaled.max_width = scaled.max_width.saturating_mul(scale);
-    scaled.shadow_size = scaled.shadow_size.saturating_mul(scale);
+    scaled.padding_x = spx(scaled.padding_x);
+    scaled.padding_y = spx(scaled.padding_y);
+    scaled.title_gap = spx(scaled.title_gap);
+    scaled.row_gap = spx(scaled.row_gap);
+    scaled.min_width = spx(scaled.min_width);
+    scaled.max_width = spx(scaled.max_width);
+    scaled.shadow_size = spx(scaled.shadow_size);
 
     let line_height = style.line_height.ceil() as u32;
     let rows = active_rows(state).to_vec();
@@ -213,7 +214,10 @@ pub(crate) fn resize_panel(state: &mut State) {
             text.measure(label, style, None)
         })
     };
-    let (width, height) = (pixel_w.div_ceil(scale), pixel_h.div_ceil(scale));
+    let (width, height) = (
+        (pixel_w as f32 / scale).ceil() as u32,
+        (pixel_h as f32 / scale).ceil() as u32,
+    );
 
     if width == state.panel_width
         && height == state.panel_height
@@ -301,7 +305,12 @@ pub(crate) fn refresh_popup(state: &mut State, now: Instant, force: bool) {
 }
 
 /// Opens a named popup, anchored at `module` when the caller knows the trigger.
-pub(crate) fn open_popup(state: &mut State, name: &str, module: Option<usize>) {
+pub(crate) fn open_popup(
+    state: &mut State,
+    name: &str,
+    module: Option<usize>,
+    qh: &wayland_client::QueueHandle<crate::state::State>,
+) {
     let Some(_) = state.config.popup(name) else {
         return;
     };
@@ -350,6 +359,13 @@ pub(crate) fn open_popup(state: &mut State, name: &str, module: Option<usize>) {
 
     if let Some((_, PopupSource::Bluetooth)) = state.config.popup(name) {
         sync_bluetooth(state);
+    }
+    // Bind the panel surface to the trigger module's output.
+    if let Some(bar) = state.bars.iter().find(|b| {
+        b.layout.module_left(module).is_some() || (name == "bluetooth" && b.layout.has_bluetooth())
+    }) {
+        let output_id = bar.id;
+        crate::wayland::ensure_panel_output(state, output_id, qh);
     }
     resize_panel(state);
     refresh_popup(state, Instant::now(), true);

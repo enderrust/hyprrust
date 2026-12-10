@@ -110,6 +110,7 @@ dependencies = [
  "swash",
  "toml",
  "wayland-client",
+ "wayland-protocols",
  "wayland-protocols-wlr",
 ]
 

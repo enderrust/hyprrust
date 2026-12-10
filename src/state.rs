@@ -38,7 +38,8 @@ pub(crate) struct OutputInfo {
     pub(crate) done: bool,
 }
 
-/// One bar surface on one output, with its frame buffer and hit layout.
+/// Fractional scale objects for one bar (None when the compositor does
+/// not advertise the protocols; integer `wl_output.scale` is used then).
 pub(crate) struct BarSurface {
     pub(crate) id: u32,
     pub(crate) surface: Option<wl_surface::WlSurface>,
@@ -49,6 +50,13 @@ pub(crate) struct BarSurface {
     pub(crate) layout: crate::draw::BarLayout,
     pub(crate) hover_module: Option<usize>,
     pub(crate) printed: bool,
+    /// Last logical size from layer configure, for fractional reallocs.
+    pub(crate) logical_w: u32,
+    pub(crate) logical_h: u32,
+    /// Preferred fractional scale in 1/120 units (120 = 1.0).
+    pub(crate) frac120: u32,
+    pub(crate) fractional: Option<wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1>,
+    pub(crate) viewport: Option<wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport>,
 }
 /// User data marking the panel's layer surface and buffers.
 pub(crate) struct PanelRole;
@@ -101,6 +109,8 @@ pub(crate) struct State {
     pub(crate) config_error: Option<String>,
     // Wayland globals discovered from the registry.
     pub(crate) compositor: Option<wl_compositor::WlCompositor>,
+    pub(crate) fractional_manager: Option<wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
+    pub(crate) viewporter: Option<wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter>,
     pub(crate) shm: Option<wl_shm::WlShm>,
     pub(crate) layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
     pub(crate) seat: Option<wl_seat::WlSeat>,
@@ -124,6 +134,8 @@ pub(crate) struct State {
     pub(crate) panel_height: u32,
     /// x of the module that anchors the open popup.
     pub(crate) panel_trigger_x: Option<u32>,
+    /// Output the panel surface is bound to, if created.
+    pub(crate) panel_output: Option<u32>,
     // True when visible text changed and a redraw is pending.
     pub(crate) dirty: bool,
     /// A change could not be drawn because the panel buffer was still busy.
@@ -230,12 +242,31 @@ impl State {
     }
 
     /// Scale of the output the (single) panel surface lives on: the first bar's.
-    pub(crate) fn panel_scale(&self) -> u32 {
-        self.bars
-            .first()
-            .map(|b| self.output_scale(b.id).max(1) as u32)
-            .or_else(|| self.outputs.first().map(|o| o.scale.max(1) as u32))
-            .unwrap_or(1)
+    /// Effective scale for one bar: fractional protocol when present,
+    /// else the integer `wl_output.scale`.
+    pub(crate) fn bar_scale(&self, output_id: u32) -> f32 {
+        if let Some(bar) = self.bars.iter().find(|b| b.id == output_id)
+            && bar.fractional.is_some()
+            && bar.frac120 > 0
+        {
+            return bar.frac120 as f32 / 120.0;
+        }
+        self.output_scale(output_id).max(1) as f32
+    }
+
+    pub(crate) fn panel_scale(&self) -> f32 {
+        match self
+            .panel_output
+            .and_then(|id| self.bars.iter().find(|b| b.id == id))
+            .or_else(|| self.bars.first())
+        {
+            Some(bar) => self.bar_scale(bar.id),
+            None => self
+                .outputs
+                .first()
+                .map(|o| o.scale.max(1) as f32)
+                .unwrap_or(1.0),
+        }
     }
 
     pub(crate) fn output_scale(&self, id: u32) -> i32 {
