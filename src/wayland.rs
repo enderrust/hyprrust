@@ -57,6 +57,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                         obj,
                         name: String::new(),
                         width: 0,
+                        height: 0,
                         x: 0,
                         scale: 1,
                         done: false,
@@ -119,11 +120,17 @@ impl Dispatch<wl_output::WlOutput, u32> for State {
             return;
         };
         match event {
-            wl_output::Event::Mode { flags, width, .. } => {
+            wl_output::Event::Mode {
+                flags,
+                width,
+                height,
+                ..
+            } => {
                 if let WEnum::Value(flags) = flags
                     && flags.contains(wl_output::Mode::Current)
                 {
                     out.width = width;
+                    out.height = height;
                 }
             }
             wl_output::Event::Scale { factor } => {

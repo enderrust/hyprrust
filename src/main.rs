@@ -324,7 +324,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         &state.config,
         &initial_panel_config,
         state.output_width(),
+        state.output_height(),
         panel_width,
+        panel_height,
         state.panel.panel_trigger_x,
     );
     panel_layer.set_margin(top, right, bottom, left);

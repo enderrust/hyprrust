@@ -33,6 +33,7 @@ pub(crate) struct OutputInfo {
     pub(crate) obj: wl_output::WlOutput,
     pub(crate) name: String,
     pub(crate) width: i32,
+    pub(crate) height: i32,
     pub(crate) x: i32,
     pub(crate) scale: i32,
     pub(crate) done: bool,
@@ -227,6 +228,10 @@ impl State {
 
     pub(crate) fn output_width(&self) -> i32 {
         self.outputs.first().map(|o| o.width).unwrap_or(0)
+    }
+
+    pub(crate) fn output_height(&self) -> i32 {
+        self.outputs.first().map(|o| o.height).unwrap_or(0)
     }
 
     pub(crate) fn output_name(&self, id: u32) -> &str {

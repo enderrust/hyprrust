@@ -89,7 +89,9 @@ pub(crate) fn panel_margins(
     config: &Config,
     panel: &PanelConfig,
     output_width: i32,
+    output_height: i32,
     panel_width: u32,
+    panel_height: u32,
     trigger_x: Option<u32>,
 ) -> (i32, i32, i32, i32) {
     // Vertical bars: the trigger position runs along the bar (becomes the
@@ -98,7 +100,10 @@ pub(crate) fn panel_margins(
         config.bar.position,
         crate::config::BarPosition::Left | crate::config::BarPosition::Right
     ) {
-        let top = trigger_x.map(|x| x as i32).unwrap_or(0) + panel.offset_y;
+        // Clamp so a trigger near the bottom (e.g. Bluetooth) keeps the
+        // whole panel on screen instead of sliding it off the edge.
+        let top = (trigger_x.map(|x| x as i32).unwrap_or(0) + panel.offset_y)
+            .clamp(0, (output_height - panel_height as i32).max(0));
         let left = match config.bar.position {
             crate::config::BarPosition::Left => {
                 config.bar.margin_x as i32 + config.bar.width as i32 + panel.offset_x
@@ -193,7 +198,9 @@ pub(crate) fn update_panel_margin(state: &mut State) {
         &state.config,
         panel,
         state.output_width(),
+        state.output_height(),
         state.panel.panel_width,
+        state.panel.panel_height,
         trigger,
     );
     layer_surface.set_margin(top, right, bottom, left);
@@ -269,8 +276,15 @@ pub(crate) fn resize_panel(state: &mut State) {
     state.panel.panel_configured = false;
 
     if let Some(layer_surface) = state.panel.panel_layer.as_ref() {
-        let (top, right, bottom, left) =
-            panel_margins(&state.config, &panel, state.output_width(), width, trigger);
+        let (top, right, bottom, left) = panel_margins(
+            &state.config,
+            &panel,
+            state.output_width(),
+            state.output_height(),
+            width,
+            height,
+            trigger,
+        );
         layer_surface.set_size(width, height);
         layer_surface.set_margin(top, right, bottom, left);
     }
@@ -481,6 +495,26 @@ mod tests {
             1020
         );
         assert_eq!(panel_left_margin(&config, &panel, 0, 229, Some(560)), 0);
+    }
+
+    #[test]
+    fn vertical_panel_top_clamped_to_screen() {
+        let mut config = Config::default();
+        config.bar.position = crate::config::BarPosition::Left;
+        config.bar.width = 48;
+        let mut panel = PanelConfig::default();
+        panel.offset_x = 0;
+        panel.offset_y = 0;
+        // Trigger near the bottom (e.g. Bluetooth): a 300px panel on a
+        // 1080px screen must start at 780, not slide off the edge.
+        let (top, _, _, left) = panel_margins(&config, &panel, 1920, 1080, 200, 300, Some(950));
+        assert_eq!(top, 780);
+        assert_eq!(left, 48);
+        // Trigger near the top stays put; oversized panels pin to 0.
+        let (top, _, _, _) = panel_margins(&config, &panel, 1920, 1080, 200, 300, Some(40));
+        assert_eq!(top, 40);
+        let (top, _, _, _) = panel_margins(&config, &panel, 1920, 1080, 200, 2000, Some(950));
+        assert_eq!(top, 0);
     }
 
     #[test]
