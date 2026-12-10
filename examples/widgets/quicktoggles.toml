@@ -1,0 +1,45 @@
+# Quick toggles (inspired by quickshell ii UtilButtons): icon-only
+# actions. Click targets: audio mute, Bluetooth panel, idle toggle.
+
+[[row]]
+source = "audio.volume"
+icon = "\uf028"
+icon_color = "$text"
+family = "JetBrainsMono Nerd Font"
+format = " "
+size = 16
+on_click = "audio:mute"
+
+[[row]]
+source = "bluetooth.state"
+icon = "\uf293"
+icon_color = "$text"
+family = "JetBrainsMono Nerd Font"
+format = " "
+size = 16
+popup = "bluetooth"
+
+[[row]]
+source = "network.ssid"
+icon = "\uf1eb"
+icon_color = "$text"
+family = "JetBrainsMono Nerd Font"
+format = " "
+size = 16
+
+[[row]]
+source = "privacy.state"
+icon = "\uf06e"
+icon_color = "$muted"
+family = "JetBrainsMono Nerd Font"
+format = " "
+size = 16
+hide_if_missing = true
+
+[[row]]
+text = " "
+icon = "\uf186"
+icon_color = "$muted"
+family = "JetBrainsMono Nerd Font"
+size = 16
+on_click = "idle:toggle"
