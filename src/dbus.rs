@@ -571,7 +571,7 @@ impl SystemBus {
         };
         if is_ap {
             self.apply_network_ap_dict(path, &dict);
-            return true;
+            true
         } else {
             let dev = device_from_dict(path, &dict, self.device_info.get(path));
             let ap = dev.access_point.clone();
@@ -589,7 +589,7 @@ impl SystemBus {
             {
                 self.pending.insert(serial, SysPending::NetworkAp(ap));
             }
-            return true;
+            true
         }
     }
 
