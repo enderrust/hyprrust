@@ -425,6 +425,33 @@ impl TextRenderer {
         fitted
     }
 
+    /// Center and half-diagonal of the first glyph's ink box when drawn
+    /// at `(origin_x, origin_y)`, for ring-around-icon rendering. Glyph
+    /// ink routinely over/undershoots its advance box, so centering on
+    /// the advance (the naive approach) visibly misaligns rings.
+    pub(crate) fn glyph_ink_center(
+        &mut self,
+        text: &str,
+        style: TextStyle,
+        family: Option<&str>,
+        origin_x: u32,
+        origin_y: u32,
+    ) -> Option<(i32, i32, i32)> {
+        self.ensure_fallback(text);
+        self.ensure_layout(text, style, family);
+        let layout = &self.layout.as_ref()?.4;
+        let glyph = layout.glyphs.first()?;
+        let image = self
+            .glyphs
+            .get(&(glyph.key, style.size.to_bits(), glyph.id))?;
+        let cx = origin_x as i32 + glyph.x + image.left + image.width as i32 / 2;
+        let cy = origin_y as i32 + glyph.y - image.top + image.height as i32 / 2;
+        let hw = (image.width / 2) as i32;
+        let hh = (image.height / 2) as i32;
+        let half_diag = ((hw * hw + hh * hh) as f32).sqrt().ceil() as i32;
+        Some((cx, cy, half_diag))
+    }
+
     /// Draws one line at surface-local `(x, y)`.
     ///
     /// The callback writes one blended pixel at a time, matching the direct
