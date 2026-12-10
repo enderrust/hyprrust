@@ -59,6 +59,8 @@ pub(crate) struct BarSurface {
     pub(crate) viewport: Option<wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport>,
     /// Merged per-output config when a `[[output]]` override matches.
     pub(crate) config_override: Option<std::rc::Rc<crate::config::Config>>,
+    /// Scratch pixels for rotated (vertical) rendering.
+    pub(crate) scratch: Vec<u8>,
 }
 /// User data marking the panel's layer surface and buffers.
 pub(crate) struct PanelRole;
@@ -261,6 +263,32 @@ impl State {
     /// Scale of the output the (single) panel surface lives on: the first bar's.
     /// Effective scale for one bar: fractional protocol when present,
     /// else the integer `wl_output.scale`.
+    /// True when this bar renders vertically (position left/right).
+    pub(crate) fn bar_vertical(&self, output_id: u32) -> bool {
+        let pos = self
+            .bars
+            .iter()
+            .find(|b| b.id == output_id)
+            .and_then(|b| b.config_override.as_ref())
+            .map(|c| c.bar.position)
+            .unwrap_or(self.config.bar.position);
+        matches!(
+            pos,
+            crate::config::BarPosition::Left | crate::config::BarPosition::Right
+        )
+    }
+
+    pub(crate) fn bar_is_right(&self, output_id: u32) -> bool {
+        let pos = self
+            .bars
+            .iter()
+            .find(|b| b.id == output_id)
+            .and_then(|b| b.config_override.as_ref())
+            .map(|c| c.bar.position)
+            .unwrap_or(self.config.bar.position);
+        pos == crate::config::BarPosition::Right
+    }
+
     pub(crate) fn bar_scale(&self, output_id: u32) -> f32 {
         if let Some(bar) = self.bars.iter().find(|b| b.id == output_id)
             && bar.fractional.is_some()
