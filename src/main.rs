@@ -56,6 +56,11 @@ use crate::{
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
+    // Cap glibc arenas so freed blocks from the font scan and worker
+    // threads return toward the OS instead of being retained per-thread.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
     // CLI subcommands that do not need a Wayland connection.
     {
         let args: Vec<String> = std::env::args().collect();
