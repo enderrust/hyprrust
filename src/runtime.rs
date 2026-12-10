@@ -60,6 +60,7 @@ fn apply_config(state: &mut State, next: config::Config, qh: &wayland_client::Qu
     }
 
     state.clock = clock_signature(&state.config.runtime_modules);
+    state.clock_cache.clear();
     state.tick_interval = tick_interval(&state.config.runtime_modules);
     state.metrics_tick = 0;
     state
@@ -307,6 +308,14 @@ pub fn run(
                 if updated_clock != state.clock {
                     state.clock = updated_clock;
                     state.dirty = true;
+                }
+                for module in &state.config.runtime_modules {
+                    if module.kind == config::ModuleKind::Clock {
+                        let fmt = module.text_format();
+                        state
+                            .clock_cache
+                            .insert(fmt.to_string(), crate::metrics::format_clock(fmt));
+                    }
                 }
             }
 

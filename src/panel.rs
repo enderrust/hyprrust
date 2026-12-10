@@ -182,21 +182,38 @@ fn trigger_x(state: &State) -> Option<u32> {
 }
 
 /// Applies a new panel surface size when the content or config changes.
+///
+/// Sizes are measured in buffer pixels (style and panel geometry scaled);
+/// the layer surface is sized logically (pixels / scale) and the buffer
+/// is allocated at pixel size by the configure handler.
 pub(crate) fn resize_panel(state: &mut State) {
     let Some(panel) = active_panel(state).cloned() else {
         return;
     };
-    let rows = active_rows(state).to_vec();
-    let style = state.config.font.style(None);
+    let scale = state.panel_scale();
+    let mut style = state.config.font.style(None);
+    style.size *= scale as f32;
+    style.line_height *= scale as f32;
     let trigger = trigger_x(state);
 
+    let mut scaled = panel.clone();
+    scaled.padding_x = scaled.padding_x.saturating_mul(scale);
+    scaled.padding_y = scaled.padding_y.saturating_mul(scale);
+    scaled.title_gap = scaled.title_gap.saturating_mul(scale);
+    scaled.row_gap = scaled.row_gap.saturating_mul(scale);
+    scaled.min_width = scaled.min_width.saturating_mul(scale);
+    scaled.max_width = scaled.max_width.saturating_mul(scale);
+    scaled.shadow_size = scaled.shadow_size.saturating_mul(scale);
+
     let line_height = style.line_height.ceil() as u32;
-    let (width, height) = {
+    let rows = active_rows(state).to_vec();
+    let (pixel_w, pixel_h) = {
         let text = &mut state.text;
-        panel_size(&panel, &rows, line_height, |label| {
+        panel_size(&scaled, &rows, line_height, |label| {
             text.measure(label, style, None)
         })
     };
+    let (width, height) = (pixel_w.div_ceil(scale), pixel_h.div_ceil(scale));
 
     if width == state.panel_width
         && height == state.panel_height

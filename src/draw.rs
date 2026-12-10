@@ -32,6 +32,7 @@ pub(crate) struct BarData<'a> {
     pub(crate) monitor: &'a str,
     pub(crate) active_by_monitor: &'a std::collections::HashMap<String, String>,
     pub(crate) occupied_by_monitor: &'a std::collections::HashMap<String, Vec<String>>,
+    pub(crate) clock_cache: &'a std::collections::HashMap<String, String>,
 }
 
 /// Positions recorded while drawing, used for pointer hit testing.
@@ -127,6 +128,42 @@ pub(crate) struct Run {
     pub(crate) tray_image: Option<(u32, u32, std::rc::Rc<Vec<u8>>)>,
 }
 
+/// Default run for a module; callers override the fields they set.
+/// Keeps the three construction sites from drifting apart.
+fn base_run(module: &ModuleConfig, style: TextStyle, gap: u32, index: usize) -> Run {
+    Run {
+        text: String::new(),
+        color: module.text_color(),
+        style,
+        kind: module.kind,
+        gap,
+        width: 0,
+        content_width: 0,
+        height: 0,
+        x: 0,
+        family: None,
+        module: index,
+        background: Color::new(0, 0, 0, 0),
+        hover_background: None,
+        hover_color: None,
+        border_width: 0,
+        border_color: Color::new(0, 0, 0, 0),
+        radius: 0,
+        padding_x: 0,
+        padding_y: 0,
+        icon: None,
+        icon_color: module.text_color(),
+        icon_width: 0,
+        hovered: false,
+        render: RenderKind::Label,
+        fraction: None,
+        history: std::collections::VecDeque::new(),
+        groups: module.group_stack.clone(),
+        tray_index: None,
+        tray_image: None,
+    }
+}
+
 /// Paints the bar and returns the positions of interactive modules.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_bar(
@@ -148,7 +185,7 @@ pub(crate) fn draw_bar(
     if !covers_all {
         pixels.fill(0);
     }
-    draw_background(pixels, width, height, config);
+    draw_background(pixels, width, height, config, scale);
 
     if let Some(error) = config_error.filter(|error| !error.is_empty()) {
         let mut style = config.font.style(None);
@@ -807,46 +844,19 @@ fn measure_module(
     let gap = module.gap.unwrap_or(config.bar.gap).saturating_mul(scale);
 
     if module.kind.is_separator() {
-        return Some(vec![Run {
-            text: String::new(),
-            color: module.text_color(),
-            style,
-            kind: module.kind,
-            gap,
-            width: module.width.unwrap_or(1).saturating_mul(scale),
-            content_width: 0,
-            height: module
-                .height
-                .map(|h| h.saturating_mul(scale))
-                .unwrap_or_else(|| {
-                    config
-                        .bar
-                        .height
-                        .saturating_mul(scale)
-                        .saturating_sub(2 * config.bar.padding.saturating_mul(scale))
-                }),
-            x: 0,
-            family: None,
-            module: index,
-            background: Color::new(0, 0, 0, 0),
-            hover_background: None,
-            hover_color: None,
-            border_width: 0,
-            border_color: Color::new(0, 0, 0, 0),
-            radius: 0,
-            padding_x: 0,
-            padding_y: 0,
-            icon: None,
-            icon_color: module.text_color(),
-            icon_width: 0,
-            hovered: false,
-            render: RenderKind::Label,
-            fraction: None,
-            history: std::collections::VecDeque::new(),
-            groups: module.group_stack.clone(),
-            tray_index: None,
-            tray_image: None,
-        }]);
+        let mut run = base_run(module, style, gap, index);
+        run.width = module.width.unwrap_or(1).saturating_mul(scale);
+        run.height = module
+            .height
+            .map(|h| h.saturating_mul(scale))
+            .unwrap_or_else(|| {
+                config
+                    .bar
+                    .height
+                    .saturating_mul(scale)
+                    .saturating_sub(2 * config.bar.padding.saturating_mul(scale))
+            });
+        return Some(vec![run]);
     }
 
     if module.kind == ModuleKind::Tray {
@@ -911,7 +921,8 @@ fn build_run(
     let scale = scale.max(1);
     let padding_x = module.padding_x.unwrap_or(0).saturating_mul(scale);
     let padding_y = module.padding_y.unwrap_or(0).saturating_mul(scale);
-    let icon = resolve_icon(module, data);
+    let value = metric_value(module, data);
+    let icon = resolve_icon(module, data, value);
     let icon_width = icon
         .as_deref()
         .filter(|icon| !icon.is_empty())
@@ -932,7 +943,6 @@ fn build_run(
         .saturating_add(2 * padding_y)
         .max(module.bar_height.unwrap_or(0).saturating_mul(scale));
 
-    let value = metric_value(module, data);
     let named = match module.kind {
         ModuleKind::Bluetooth => data.bluetooth_on.map(|on| if on { "on" } else { "off" }),
         _ => None,
@@ -943,37 +953,28 @@ fn build_run(
         .unwrap_or_default();
     let fraction = value.map(|value| (value as f32 / 100.0).clamp(0.0, 1.0));
 
-    let mut run = Run {
-        text: content,
-        color,
-        style,
-        kind: module.kind,
-        gap,
-        width,
-        content_width,
-        height,
-        x: 0,
-        family: module.family.clone(),
-        module: index,
-        background,
-        hover_background: module.hover_background,
-        hover_color: module.hover_color,
-        border_width: module.border_width.unwrap_or(0),
-        border_color: module.border_color.unwrap_or(Color::new(0, 0, 0, 0)),
-        radius: module.radius.unwrap_or(0),
-        padding_x,
-        padding_y,
-        icon,
-        icon_color: module.icon_color.unwrap_or(color),
-        icon_width,
-        hovered: data.hovered_module == Some(index),
-        render,
-        fraction,
-        history,
-        groups: module.group_stack.clone(),
-        tray_index: None,
-        tray_image: None,
-    };
+    let mut run = base_run(module, style, gap, index);
+    run.text = content;
+    run.color = color;
+    run.width = width;
+    run.content_width = content_width;
+    run.height = height;
+    run.family = module.family.clone();
+    run.background = background;
+    run.hover_background = module.hover_background;
+    run.hover_color = module.hover_color;
+    run.border_width = module.border_width.unwrap_or(0);
+    run.border_color = module.border_color.unwrap_or(Color::new(0, 0, 0, 0));
+    run.radius = module.radius.unwrap_or(0);
+    run.padding_x = padding_x;
+    run.padding_y = padding_y;
+    run.icon = icon;
+    run.icon_color = module.icon_color.unwrap_or(color);
+    run.icon_width = icon_width;
+    run.hovered = data.hovered_module == Some(index);
+    run.render = render;
+    run.fraction = fraction;
+    run.history = history;
     apply_state_rules(module, &mut run, value, named);
     run
 }
@@ -994,40 +995,16 @@ fn tray_runs(
         .tray
         .iter()
         .enumerate()
-        .map(|(item, icon)| Run {
-            text: icon.title.clone(),
-            color: module.text_color(),
-            style,
-            kind: module.kind,
-            gap,
-            width: size,
-            content_width: size,
-            height: size,
-            x: 0,
-            family: None,
-            module: index,
-            background: Color::new(0, 0, 0, 0),
-            hover_background: None,
-            hover_color: None,
-            border_width: 0,
-            border_color: Color::new(0, 0, 0, 0),
-            radius: 0,
-            padding_x: 0,
-            padding_y: 0,
-            icon: None,
-            icon_color: module.text_color(),
-            icon_width: 0,
-            hovered: data.hovered_module == Some(index),
-            render: RenderKind::Label,
-            fraction: None,
-            history: std::collections::VecDeque::new(),
-            groups: module.group_stack.clone(),
-            tray_index: Some(item),
-            tray_image: Some((
-                icon.width.max(1),
-                icon.height.max(1),
-                std::rc::Rc::new(icon.rgba.clone()),
-            )),
+        .map(|(item, icon)| {
+            let mut run = base_run(module, style, gap, index);
+            run.text = icon.title.clone();
+            run.width = size;
+            run.content_width = size;
+            run.height = size;
+            run.hovered = data.hovered_module == Some(index);
+            run.tray_index = Some(item);
+            run.tray_image = Some((icon.width.max(1), icon.height.max(1), icon.rgba.clone()));
+            run
         })
         .collect();
     Some(runs)
@@ -1195,10 +1172,12 @@ fn workspace_runs(
 }
 
 /// Paints the bar background and optional border.
-fn draw_background(pixels: &mut [u8], width: u32, height: u32, config: &Config) {
+fn draw_background(pixels: &mut [u8], width: u32, height: u32, config: &Config, scale: u32) {
     let bar = &config.bar;
+    let radius = bar.radius.saturating_mul(scale);
+    let border_width = bar.border_width.saturating_mul(scale);
 
-    if bar.border_width > 0 {
+    if border_width > 0 {
         fill_round_rect(
             pixels,
             width,
@@ -1207,12 +1186,12 @@ fn draw_background(pixels: &mut [u8], width: u32, height: u32, config: &Config) 
             0,
             width,
             height,
-            bar.radius,
+            radius,
             bar.border_color,
         );
 
-        let inset = bar.border_width;
-        let inner_radius = bar.radius.saturating_sub(inset);
+        let inset = border_width;
+        let inner_radius = radius.saturating_sub(inset);
         fill_round_rect(
             pixels,
             width,
@@ -1233,7 +1212,7 @@ fn draw_background(pixels: &mut [u8], width: u32, height: u32, config: &Config) 
             0,
             width,
             height,
-            bar.radius,
+            radius,
             bar.background,
         );
     }
@@ -1256,8 +1235,9 @@ pub(crate) fn draw_panel(
     scale: u32,
 ) {
     let scale = scale.max(1);
-    let mut scaled_panel = panel.clone();
-    if scale > 1 {
+    let mut scaled_panel;
+    let panel = if scale > 1 {
+        scaled_panel = panel.clone();
         scaled_panel.padding_x = scaled_panel.padding_x.saturating_mul(scale);
         scaled_panel.padding_y = scaled_panel.padding_y.saturating_mul(scale);
         scaled_panel.title_gap = scaled_panel.title_gap.saturating_mul(scale);
@@ -1266,8 +1246,10 @@ pub(crate) fn draw_panel(
         scaled_panel.border_width = scaled_panel.border_width.saturating_mul(scale);
         scaled_panel.shadow_size = scaled_panel.shadow_size.saturating_mul(scale);
         scaled_panel.shadow_offset_y = scaled_panel.shadow_offset_y.saturating_mul(scale as i32);
-    }
-    let panel = &scaled_panel;
+        &scaled_panel
+    } else {
+        panel
+    };
     // Clear first so a zero-progress frame is fully transparent. A fully open
     // opaque panel already covers every pixel.
     if !(progress >= 1.0 && panel.background.a == 255) {

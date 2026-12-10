@@ -33,6 +33,8 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
 
+    let audio_snap = state.audio.lock().map(|g| *g).unwrap_or_default();
+
     // Draw every ready bar. Each bar keeps its own dirty flag until its
     // buffer is released and drawn, exactly like the panel below.
     for idx in 0..state.bars.len() {
@@ -76,7 +78,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             submap: state.workspace.submap.as_deref().unwrap_or(""),
             layout: &state.workspace.layout,
             network: &state.network,
-            audio: state.audio.lock().map(|g| *g).unwrap_or_default(),
+            audio: audio_snap,
             media: &state.media,
             notif_latest: &state.notif_latest,
             tray: &state.tray_icons,
@@ -88,6 +90,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             monitor: &out_name,
             active_by_monitor: &state.workspace.active_by_monitor,
             occupied_by_monitor: &state.workspace.occupied_by_monitor,
+            clock_cache: &state.clock_cache,
         };
         let layout = draw_bar(
             buffer.mapping.bytes_mut(),
@@ -176,6 +179,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             panel_scale,
         );
 
+        surface.set_buffer_scale(panel_scale as i32);
         surface.attach(Some(&buffer.proxy), 0, 0);
         surface.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
         surface.commit();

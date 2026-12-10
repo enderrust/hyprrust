@@ -448,15 +448,6 @@ fn json_strings(json: &str, key: &str) -> Vec<String> {
 }
 
 /// Returns every workspace name Hyprland currently knows about.
-fn workspace_names() -> Vec<String> {
-    hypr_json("j/workspaces")
-        .map(|json| json_strings(&json, "name"))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|name| clean_label(&name))
-        .filter(|name| !name.is_empty())
-        .collect()
-}
 
 /// Unescapes the JSON string escapes that can appear in a window title.
 fn unescape_json(raw: &str) -> String {
@@ -541,7 +532,17 @@ pub(crate) fn workspace_status() -> WorkspaceInfo {
         }
     };
 
-    let mut occupied = workspace_names();
+    let workspaces_json = hypr_json("j/workspaces");
+    let mut occupied: Vec<String> = workspaces_json
+        .as_deref()
+        .map(|json| {
+            json_strings(json, "name")
+                .into_iter()
+                .map(|name| clean_label(&name))
+                .filter(|name| !name.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
     if !occupied.iter().any(|entry| entry == &name) {
         occupied.push(name.clone());
     }
@@ -565,8 +566,9 @@ pub(crate) fn workspace_status() -> WorkspaceInfo {
         active_by_monitor: hypr_json("j/monitors")
             .map(|json| monitor_actives(&json))
             .unwrap_or_default(),
-        occupied_by_monitor: hypr_json("j/workspaces")
-            .map(|json| occupied_by_monitor(&json))
+        occupied_by_monitor: workspaces_json
+            .as_deref()
+            .map(occupied_by_monitor)
             .unwrap_or_default(),
     }
 }
