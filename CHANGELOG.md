@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-### Added
+## [0.2.0] - 2026-12-10
 - Fractional HiDPI scaling via `wp_fractional_scale_v1` + viewporter when
   advertised (integer `wl_output.scale` otherwise).
 - Popup panel now binds to the trigger module's output.
@@ -23,7 +23,6 @@
   and clock fallback text; window-title length is uncapped unless
   `max_chars` is set.
 
-## [0.2.0] - 2026-12-10
 
 ### Added
 - Multi-output bars: one bar per `wl_output`, optional `bar.outputs`
