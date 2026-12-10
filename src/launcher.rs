@@ -7,11 +7,11 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-use crate::state::State;
+use crate::{config::PopupConfig, state::State};
 
-const MAX_ENTRIES: usize = 512;
-const MAX_QUERY_CHARS: usize = 64;
-const RESCAN_AGE_SECS: u64 = 30;
+const DEFAULT_MAX_ENTRIES: usize = 512;
+const DEFAULT_MAX_QUERY_CHARS: usize = 64;
+const DEFAULT_RESCAN_SECS: u64 = 30;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct AppEntry {
@@ -23,24 +23,69 @@ pub(crate) struct AppEntry {
 }
 
 /// Launcher state kept on `State`: the scanned catalogue, the typed
-/// query, and the currently displayed (filtered) row labels.
-#[derive(Clone, Debug, Default)]
+/// query, the currently displayed (filtered) row labels, and the
+/// resolved popup settings (all config-driven, defaults applied).
+#[derive(Clone, Debug)]
 pub(crate) struct LauncherState {
     pub(crate) all: Vec<AppEntry>,
     pub(crate) query: String,
     pub(crate) rows: Vec<String>,
+    terminal: Option<String>,
+    prompt: String,
+    placeholder: String,
+    max_entries: usize,
+    rescan_secs: u64,
+    max_query_chars: usize,
     scanned_at: Option<Instant>,
     dir_mtimes: Vec<(PathBuf, Option<SystemTime>)>,
 }
 
+impl Default for LauncherState {
+    fn default() -> Self {
+        Self {
+            all: Vec::new(),
+            query: String::new(),
+            rows: Vec::new(),
+            terminal: None,
+            prompt: "> ".to_string(),
+            placeholder: "type to search".to_string(),
+            max_entries: DEFAULT_MAX_ENTRIES,
+            rescan_secs: DEFAULT_RESCAN_SECS,
+            max_query_chars: DEFAULT_MAX_QUERY_CHARS,
+            scanned_at: None,
+            dir_mtimes: Vec::new(),
+        }
+    }
+}
+
 impl LauncherState {
-    /// Rescans when the catalogue is older than 30s or any applications
-    /// directory changed mtime; then rebuilds the filtered rows.
+    /// Applies popup settings (`None` spec = built-in defaults).
+    pub(crate) fn configure(&mut self, spec: Option<&PopupConfig>) {
+        self.terminal = spec
+            .and_then(|s| s.terminal.clone())
+            .filter(|t| !t.trim().is_empty());
+        self.prompt = spec
+            .and_then(|s| s.search_prompt.clone())
+            .unwrap_or_else(|| "> ".to_string());
+        self.placeholder = spec
+            .and_then(|s| s.search_placeholder.clone())
+            .unwrap_or_else(|| "type to search".to_string());
+        self.max_entries = spec.and_then(|s| s.max_apps).unwrap_or(DEFAULT_MAX_ENTRIES);
+        self.rescan_secs = spec
+            .and_then(|s| s.rescan_secs)
+            .unwrap_or(DEFAULT_RESCAN_SECS);
+        self.max_query_chars = spec
+            .and_then(|s| s.max_query_chars)
+            .unwrap_or(DEFAULT_MAX_QUERY_CHARS);
+    }
+
+    /// Rescans when the catalogue is older than `rescan_secs` or any
+    /// applications directory changed mtime; then rebuilds rows.
     pub(crate) fn refresh(&mut self, clear_query: bool) {
         let dirs = app_dirs();
         let stale = match self.scanned_at {
             None => true,
-            Some(t) => t.elapsed().as_secs() >= RESCAN_AGE_SECS,
+            Some(t) => t.elapsed().as_secs() >= self.rescan_secs,
         };
         let changed = dirs.iter().any(|dir| {
             let now = dir_mtime(dir);
@@ -50,7 +95,7 @@ impl LauncherState {
                 .any(|(path, mtime)| path == dir && *mtime == now)
         });
         if stale || changed || self.scanned_at.is_none() {
-            self.all = scan_apps(&dirs);
+            self.all = scan_apps(&dirs, self.max_entries);
             self.dir_mtimes = dirs.iter().map(|d| (d.clone(), dir_mtime(d))).collect();
             self.scanned_at = Some(Instant::now());
         }
@@ -64,9 +109,9 @@ impl LauncherState {
         // Row 0 is the search header showing the live query; real
         // entries start at row 1.
         let header = if self.query.is_empty() {
-            "> type to search".to_string()
+            format!("{}{}", self.prompt, self.placeholder)
         } else {
-            format!("> {}", self.query)
+            format!("{}{}", self.prompt, self.query)
         };
         self.rows = std::iter::once(header)
             .chain(
@@ -85,7 +130,7 @@ pub(crate) fn type_char(state: &mut State, ch: Option<char>) -> bool {
     let launcher = &mut state.launcher;
     match ch {
         Some(c) => {
-            if launcher.query.chars().count() >= MAX_QUERY_CHARS {
+            if launcher.query.chars().count() >= launcher.max_query_chars {
                 return false;
             }
             launcher.query.push(c);
@@ -113,18 +158,24 @@ pub(crate) fn activate(state: &State, row: usize) -> bool {
     }) else {
         return false;
     };
-    launch(entry);
+    launch(entry, &state.launcher.terminal);
     true
 }
 
-/// Terminal program for `Terminal=true` entries: `$TERMINAL` (first word
-/// is the program, rest are prefix args), else the first `-e`-capable
-/// terminal found on PATH.
-fn terminal_program() -> (String, Vec<String>) {
-    if let Ok(value) = std::env::var("TERMINAL")
-        && !value.trim().is_empty()
-    {
-        let mut words = value.split_whitespace();
+/// Terminal program for `Terminal=true` entries, in priority order:
+/// popup `terminal` config, `$TERMINAL` (first word is the program,
+/// rest are prefix args), else the first `-e`-capable terminal on PATH.
+fn terminal_program(configured: Option<&str>) -> (String, Vec<String>) {
+    let words = configured
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var("TERMINAL")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        });
+    if let Some(words) = words {
+        let mut words = words.split_whitespace();
         let program = words.next().unwrap_or("xterm").to_string();
         return (program, words.map(str::to_string).collect());
     }
@@ -136,12 +187,12 @@ fn terminal_program() -> (String, Vec<String>) {
     ("xterm".to_string(), Vec::new())
 }
 
-fn launch(entry: &AppEntry) {
+fn launch(entry: &AppEntry, terminal_config: &Option<String>) {
     let Some((program, args)) = entry.argv.split_first() else {
         return;
     };
     let mut command = if entry.terminal {
-        let (terminal, prefix) = terminal_program();
+        let (terminal, prefix) = terminal_program(terminal_config.as_deref());
         let mut cmd = std::process::Command::new(terminal);
         cmd.args(prefix).arg("-e").arg(program).args(args);
         cmd
@@ -232,7 +283,7 @@ fn dir_mtime(dir: &Path) -> Option<SystemTime> {
     std::fs::metadata(dir).and_then(|m| m.modified()).ok()
 }
 
-fn scan_apps(dirs: &[PathBuf]) -> Vec<AppEntry> {
+fn scan_apps(dirs: &[PathBuf], max_entries: usize) -> Vec<AppEntry> {
     let mut seen_files: HashSet<String> = HashSet::new();
     let mut entries = Vec::new();
     for dir in dirs {
@@ -246,7 +297,7 @@ fn scan_apps(dirs: &[PathBuf]) -> Vec<AppEntry> {
             .collect();
         paths.sort();
         for path in paths {
-            if entries.len() >= MAX_ENTRIES {
+            if entries.len() >= max_entries {
                 break;
             }
             let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -262,7 +313,7 @@ fn scan_apps(dirs: &[PathBuf]) -> Vec<AppEntry> {
                 entries.push(entry);
             }
         }
-        if entries.len() >= MAX_ENTRIES {
+        if entries.len() >= max_entries {
             break;
         }
     }
@@ -481,6 +532,25 @@ mod tests {
         state.query = "ki".to_string();
         state.rebuild_rows();
         assert_eq!(state.rows, vec!["> ki", "kitty"]);
+    }
+
+    #[test]
+    fn configure_applies_popup_settings() {
+        let spec: PopupConfig = toml::from_str(
+            "name = \"launcher\"\nsearch_prompt = \"find: \"\nsearch_placeholder = \"apps\"\nmax_apps = 5\nmax_query_chars = 3\n",
+        )
+        .unwrap();
+        let mut state = LauncherState::default();
+        state.configure(Some(&spec));
+        assert_eq!(state.prompt, "find: ");
+        state.all = vec![entry("kitty", "", "")];
+        state.rebuild_rows();
+        assert_eq!(state.rows[0], "find: apps");
+        assert_eq!(state.max_query_chars, 3);
+        // No spec restores the defaults.
+        state.configure(None);
+        state.rebuild_rows();
+        assert_eq!(state.rows[0], "> type to search");
     }
 
     #[test]

@@ -204,98 +204,171 @@ pub(crate) fn popup_row_action(state: &State, row: usize) -> Option<String> {
             6 => Some("media:next".to_string()),
             _ => None,
         },
-        Some(PopupSource::Control) => CONTROL_ROW_ACTIONS
+        Some(PopupSource::Control) => control_row_keys(state)
             .get(row)
-            .copied()
-            .flatten()
+            .and_then(|key| control_action(key))
             .map(str::to_string),
         _ => None,
     }
 }
 
-/// Fixed control-center row actions (index-aligned with `control_rows`).
-const CONTROL_ROW_ACTIONS: [Option<&str>; 10] = [
-    Some("audio:mute"),
-    Some("audio:down"),
-    Some("audio:up"),
-    None,
-    Some("brightness:down"),
-    Some("brightness:up"),
-    Some("wifi:toggle"),
-    Some("bluetooth:toggle"),
-    Some("idle:toggle"),
-    Some("notifications:dnd"),
-];
-
-/// Builds the control-center rows from live state.
-pub(crate) fn control_rows(state: &State) -> Vec<String> {
-    let audio = state.audio.lock().map(|g| *g).unwrap_or_default();
-    let volume = if audio.muted {
-        "Volume muted".to_string()
-    } else {
-        format!("Volume {}%", audio.volume)
-    };
-    let brightness = match state.metrics.brightness {
-        Some(v) => format!("Brightness {v}%"),
-        None => "Brightness --".to_string(),
-    };
-    let wifi_on = state.network.state == "connected" && state.network.interface.starts_with("wl");
-    let bluetooth = match state.bluetooth_on {
-        Some(true) => "Bluetooth: On",
-        Some(false) => "Bluetooth: Off",
-        None => "Bluetooth: -",
-    };
-    let idle = if state.idle_inhibitor.is_some() {
-        "Idle inhibitor: On"
-    } else {
-        "Idle inhibitor: Off"
-    };
-    let silent = state
-        .dbus_monitor
-        .as_ref()
-        .map(|m| m.notifications_silent())
-        .unwrap_or(false);
-    vec![
-        volume,
-        "Volume -".to_string(),
-        "Volume +".to_string(),
-        brightness,
-        "Brightness -".to_string(),
-        "Brightness +".to_string(),
-        format!("Wi-Fi: {}", if wifi_on { "On" } else { "Off" }),
-        bluetooth.to_string(),
-        idle.to_string(),
-        format!("Notifications: {}", if silent { "Muted" } else { "On" }),
-    ]
+/// Control-center row key -> click action (`None` = informational row).
+/// Keys/order/labels are config-driven; defaults live in
+/// `config::CONTROL_ROW_KEYS` and `control_value`.
+fn control_action(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "volume" => "audio:mute",
+        "volume-down" => "audio:down",
+        "volume-up" => "audio:up",
+        "brightness-down" => "brightness:down",
+        "brightness-up" => "brightness:up",
+        "wifi" => "wifi:toggle",
+        "bluetooth" => "bluetooth:toggle",
+        "idle" => "idle:toggle",
+        "notifications" => "notifications:dnd",
+        _ => return None,
+    })
 }
 
-/// OSD rows: a label and a 20-cell block bar.
-fn osd_rows(label: &str, percent: u8) -> Vec<String> {
-    let filled = (usize::from(percent.min(100)) * 20 / 100).min(20);
-    let bar: String = "█".repeat(filled) + &"░".repeat(20 - filled);
-    vec![label.to_string(), bar]
+/// Display order for the active control popup: the popup's `rows` list
+/// when defined, else the canonical order.
+fn control_row_keys(state: &State) -> Vec<String> {
+    state
+        .config
+        .popup_spec(&state.panel.popup_name)
+        .and_then(|spec| spec.rows.clone())
+        .unwrap_or_else(|| {
+            crate::config::CONTROL_ROW_KEYS
+                .iter()
+                .map(|key| key.to_string())
+                .collect()
+        })
 }
 
-pub(crate) fn volume_osd_rows(volume: u32, muted: bool) -> Vec<String> {
-    let v = volume.min(100) as u8;
-    if muted {
-        osd_rows("Muted", v)
-    } else {
-        osd_rows(&format!("Volume {volume}%"), v)
+/// Default label and `{value}` for one control row key.
+fn control_value(state: &State, key: &str) -> (String, String) {
+    match key {
+        "volume" => {
+            let audio = state.audio.lock().map(|g| *g).unwrap_or_default();
+            if audio.muted {
+                ("Volume muted".to_string(), "muted".to_string())
+            } else {
+                (
+                    format!("Volume {}%", audio.volume),
+                    format!("{}%", audio.volume),
+                )
+            }
+        }
+        "volume-down" => ("Volume -".to_string(), String::new()),
+        "volume-up" => ("Volume +".to_string(), String::new()),
+        "brightness" => match state.metrics.brightness {
+            Some(v) => (format!("Brightness {v}%"), format!("{v}%")),
+            None => ("Brightness --".to_string(), "--".to_string()),
+        },
+        "brightness-down" => ("Brightness -".to_string(), String::new()),
+        "brightness-up" => ("Brightness +".to_string(), String::new()),
+        "wifi" => {
+            let on =
+                state.network.state == "connected" && state.network.interface.starts_with("wl");
+            (
+                format!("Wi-Fi: {}", if on { "On" } else { "Off" }),
+                if on { "On" } else { "Off" }.to_string(),
+            )
+        }
+        "bluetooth" => match state.bluetooth_on {
+            Some(true) => ("Bluetooth: On".to_string(), "On".to_string()),
+            Some(false) => ("Bluetooth: Off".to_string(), "Off".to_string()),
+            None => ("Bluetooth: -".to_string(), "-".to_string()),
+        },
+        "idle" => {
+            let on = state.idle_inhibitor.is_some();
+            (
+                format!("Idle inhibitor: {}", if on { "On" } else { "Off" }),
+                if on { "On" } else { "Off" }.to_string(),
+            )
+        }
+        "notifications" => {
+            let silent = state
+                .dbus_monitor
+                .as_ref()
+                .map(|m| m.notifications_silent())
+                .unwrap_or(false);
+            (
+                format!("Notifications: {}", if silent { "Muted" } else { "On" }),
+                if silent { "Muted" } else { "On" }.to_string(),
+            )
+        }
+        _ => (key.to_string(), String::new()),
     }
 }
 
-pub(crate) fn brightness_osd_rows(percent: u32) -> Vec<String> {
-    osd_rows(
-        &format!("Brightness {}%", percent.min(100)),
-        percent.min(100) as u8,
-    )
+/// Builds the control-center rows from live state. The popup's `lines`
+/// (aligned with displayed order) override labels via `{value}`.
+pub(crate) fn control_rows(state: &State) -> Vec<String> {
+    let templates = state
+        .config
+        .popup_spec(&state.panel.popup_name)
+        .and_then(|spec| spec.lines.as_deref());
+    control_row_keys(state)
+        .iter()
+        .enumerate()
+        .map(|(index, key)| {
+            let (label, value) = control_value(state, key);
+            templates
+                .and_then(|lines| lines.get(index))
+                .map(|template| template.replace("{value}", &value))
+                .unwrap_or(label)
+        })
+        .collect()
+}
+
+/// Panel config for an OSD name: the user's `[[popup]]` panel when
+/// defined, else the legacy `[panel]` table.
+pub(crate) fn osd_panel_config(state: &State, name: &str) -> PanelConfig {
+    state
+        .config
+        .popup(name)
+        .map(|(panel, _)| panel.clone())
+        .unwrap_or_else(|| state.config.panel.clone())
+}
+
+/// OSD rows: a label and a bar built from the panel's glyphs/cells.
+fn osd_rows(label: &str, percent: u8, panel: &PanelConfig) -> Vec<String> {
+    let cells = panel.osd_bar_cells as usize;
+    let filled = (usize::from(percent.min(100)) * cells / 100).min(cells);
+    let mut glyphs = panel.osd_bar.chars();
+    let filled_glyph = glyphs.next().unwrap_or('█');
+    let empty_glyph = glyphs.next().unwrap_or('░');
+    let bar =
+        filled_glyph.to_string().repeat(filled) + &empty_glyph.to_string().repeat(cells - filled);
+    vec![label.to_string(), bar]
+}
+
+pub(crate) fn volume_osd_rows(volume: u32, muted: bool, panel: &PanelConfig) -> Vec<String> {
+    let v = volume.min(100) as u8;
+    let label = if muted {
+        panel
+            .osd_muted_format
+            .replace("{value}", &volume.to_string())
+    } else {
+        panel
+            .osd_volume_format
+            .replace("{value}", &volume.to_string())
+    };
+    osd_rows(&label, v, panel)
+}
+
+pub(crate) fn brightness_osd_rows(percent: u32, panel: &PanelConfig) -> Vec<String> {
+    let label = panel
+        .osd_brightness_format
+        .replace("{value}", &percent.min(100).to_string());
+    osd_rows(&label, percent.min(100) as u8, panel)
 }
 
 /// Shows (or refreshes) a transient OSD popup (`volume`/`brightness`)
-/// that closes itself after a short deadline.
+/// that closes itself after the panel's `osd_ms` deadline.
 pub(crate) fn show_osd(state: &mut State, name: &str, qh: &wayland_client::QueueHandle<State>) {
-    let deadline = Instant::now() + Duration::from_millis(1400);
+    let deadline = Instant::now() + Duration::from_millis(osd_panel_config(state, name).osd_ms);
     if state.panel.panel_open && state.panel.popup_name == name {
         state.panel.panel_close_deadline = Some(deadline);
         state.panel.panel_dirty = true;
@@ -333,8 +406,10 @@ fn is_leap(year: i32) -> bool {
     year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
 }
 
-/// Builds the calendar popup rows for the current month.
-pub(crate) fn calendar_rows() -> Vec<String> {
+/// Builds the calendar popup rows for the current month. `lines`
+/// (the popup's `lines` list) may supply 12 month names plus an
+/// optional 13th weekday-header line; English defaults otherwise.
+pub(crate) fn calendar_rows(lines: Option<&[String]>) -> Vec<String> {
     let Some((year, month, day, _)) = today_ymd() else {
         return vec!["No date".to_string()];
     };
@@ -369,10 +444,15 @@ pub(crate) fn calendar_rows() -> Vec<String> {
         _ if is_leap(year) => 29,
         _ => 28,
     };
-    let mut rows = vec![
-        format!("{} {year}", MONTHS[(month - 1) as usize]),
-        "Mo Tu We Th Fr Sa Su".to_string(),
-    ];
+    let month_name = lines
+        .filter(|lines| lines.len() >= 12)
+        .map(|lines| lines[(month - 1) as usize].as_str())
+        .unwrap_or(MONTHS[(month - 1) as usize]);
+    let weekday_header = lines
+        .and_then(|lines| lines.get(12))
+        .map(String::as_str)
+        .unwrap_or("Mo Tu We Th Fr Sa Su");
+    let mut rows = vec![format!("{month_name} {year}"), weekday_header.to_string()];
     let mut cells: Vec<String> = (0..first_wday).map(|_| "  ".to_string()).collect();
     for d in 1..=month_len {
         cells.push(if d == day {
@@ -623,9 +703,17 @@ pub(crate) fn open_popup(
     }
     if let Some((_, source)) = state.config.popup(name) {
         match source {
-            PopupSource::Calendar => state.calendar_rows = calendar_rows(),
+            PopupSource::Calendar => {
+                let lines = state
+                    .config
+                    .popup_spec(name)
+                    .and_then(|spec| spec.lines.clone());
+                state.calendar_rows = calendar_rows(lines.as_deref());
+            }
             PopupSource::Control => state.control_rows = control_rows(state),
             PopupSource::Launcher => {
+                let spec = state.config.popup_spec(name).cloned();
+                state.launcher.configure(spec.as_ref());
                 state.launcher.refresh(true);
                 // Row 0 is the search header; start on the first entry.
                 state.panel.selected_row = usize::from(state.launcher.rows.len() > 1);
@@ -762,6 +850,28 @@ mod tests {
         assert_eq!(top, 40);
         let (top, _, _, _) = panel_margins(&config, &panel, 1920, 1080, 200, 2000, Some(950));
         assert_eq!(top, 0);
+    }
+
+    #[test]
+    fn osd_rows_use_configured_bar_and_labels() {
+        let mut panel = PanelConfig {
+            osd_bar: "#-".to_string(),
+            osd_bar_cells: 10,
+            ..Default::default()
+        };
+        let rows = volume_osd_rows(50, false, &panel);
+        assert_eq!(
+            rows,
+            vec!["Volume 50%".to_string(), "#####-----".to_string()]
+        );
+        let rows = brightness_osd_rows(25, &panel);
+        assert_eq!(rows[0], "Brightness 25%");
+        assert_eq!(rows[1], "##--------");
+
+        panel.osd_volume_format = "Vol {value}".to_string();
+        panel.osd_muted_format = "Silent".to_string();
+        assert_eq!(volume_osd_rows(40, false, &panel)[0], "Vol 40");
+        assert_eq!(volume_osd_rows(40, true, &panel)[0], "Silent");
     }
 
     #[test]

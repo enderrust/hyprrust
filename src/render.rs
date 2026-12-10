@@ -206,8 +206,8 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         // DEVICES" by default) unless the user defined their own;
         // retitle those clones for display.
         let osd_title = match state.panel.popup_name.as_str() {
-            "volume" => Some("Volume"),
-            "brightness" => Some("Brightness"),
+            "volume" => Some(state.config.panel.volume_title.clone()),
+            "brightness" => Some(state.config.panel.brightness_title.clone()),
             _ => None,
         };
         let user_defined_osd = state
