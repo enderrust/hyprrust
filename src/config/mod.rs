@@ -117,6 +117,9 @@ pub enum ModuleKind {
     Tray,
     Mic,
     Idle,
+    Privacy,
+    Gpu,
+    CpuFreq,
     /// A container that draws one shared pill around nested modules.
     Group,
 }
@@ -146,6 +149,9 @@ impl ModuleKind {
             Self::Tray => "{count}",
             Self::Mic => "{value}",
             Self::Idle => "{state}",
+            Self::Privacy => "{camera}/{mic}",
+            Self::Gpu => "G{value}",
+            Self::CpuFreq => "{value}MHz",
             Self::Group => "",
         }
     }
@@ -172,6 +178,9 @@ impl ModuleKind {
             Self::Tray => Color::new(190, 198, 208, 255),
             Self::Mic => Color::new(170, 190, 235, 255),
             Self::Idle => Color::new(150, 210, 170, 255),
+            Self::Privacy => Color::new(230, 120, 120, 255),
+            Self::Gpu => Color::new(160, 200, 160, 255),
+            Self::CpuFreq => Color::new(190, 198, 208, 255),
         }
     }
 
@@ -234,6 +243,13 @@ pub struct FontConfig {
     pub size: f32,
     pub line_height: f32,
     pub weight: u16,
+    /// Text shown when the clock cannot be formatted (e.g. bad pattern).
+    #[serde(default = "default_clock_fallback")]
+    pub clock_fallback: String,
+}
+
+fn default_clock_fallback() -> String {
+    "--:--:--".to_string()
 }
 
 impl Default for FontConfig {
@@ -244,6 +260,7 @@ impl Default for FontConfig {
             size: 20.0,
             line_height: 24.0,
             weight: 600,
+            clock_fallback: default_clock_fallback(),
         }
     }
 }
@@ -393,6 +410,8 @@ pub struct PopupConfig {
     pub lines: Option<Vec<String>>,
     #[serde(flatten)]
     pub panel: PanelConfig,
+    #[serde(default)]
+    pub sensors: SensorsConfig,
 }
 
 /// Popup content selection, borrowed from the active configuration.
@@ -432,12 +451,17 @@ pub struct ModuleConfig {
     pub family: Option<String>,
     /// Uppercase this module's text. Defaults to true.
     pub uppercase: Option<bool>,
-    /// Cap this module's text length. Defaults to 64.
+    /// Cap this module's text length. Unset means no cap.
     pub max_chars: Option<usize>,
     pub max_width: Option<u32>,
     /// Omit the module when its data source is unavailable.
     #[serde(default)]
     pub hide_if_missing: bool,
+    /// Hardware device name for battery/backlight/gpu modules
+    /// (e.g. "BAT1", "intel_backlight", "card0"). Empty means first found.
+    pub device: Option<String>,
+    /// Battery scope filter: "system" (default), "device", or "any".
+    pub battery_scope: Option<String>,
     /// Spacing before this module. Falls back to `bar.gap`.
     pub gap: Option<u32>,
     /// Separator width, or bar/graph width for data modules.
@@ -566,6 +590,8 @@ impl ModuleConfig {
             max_chars: None,
             max_width: None,
             hide_if_missing: false,
+            device: None,
+            battery_scope: None,
             gap: None,
             width: None,
             height: None,
@@ -628,6 +654,34 @@ pub(crate) struct GroupSpec {
     pub(crate) styled: bool,
 }
 
+/// Filesystem roots for system sensors. Defaults are the standard Linux
+/// locations; override for containers, tests, or unusual systems.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct SensorsConfig {
+    pub thermal_dir: String,
+    pub power_supply_dir: String,
+    pub backlight_dir: String,
+    pub drm_dir: String,
+    pub proc_stat: String,
+    pub proc_meminfo: String,
+    pub cpu_freq_path: String,
+}
+
+impl Default for SensorsConfig {
+    fn default() -> Self {
+        Self {
+            thermal_dir: "/sys/class/thermal".to_string(),
+            power_supply_dir: "/sys/class/power_supply".to_string(),
+            backlight_dir: "/sys/class/backlight".to_string(),
+            drm_dir: "/sys/class/drm".to_string(),
+            proc_stat: "/proc/stat".to_string(),
+            proc_meminfo: "/proc/meminfo".to_string(),
+            cpu_freq_path: "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq".to_string(),
+        }
+    }
+}
+
 /// Full configuration file.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -638,6 +692,8 @@ pub struct Config {
     pub bar: BarConfig,
     pub font: FontConfig,
     pub panel: PanelConfig,
+    #[serde(default)]
+    pub sensors: SensorsConfig,
     #[serde(rename = "popup", default)]
     pub popups: Vec<PopupConfig>,
     #[serde(rename = "module", default = "default_modules")]
@@ -657,6 +713,7 @@ impl Default for Config {
             bar: BarConfig::default(),
             font: FontConfig::default(),
             panel: PanelConfig::default(),
+            sensors: SensorsConfig::default(),
             popups: Vec::new(),
             modules: default_modules(),
             runtime_modules: Vec::new(),
@@ -891,6 +948,20 @@ impl Config {
         self.bar.border_width = self.bar.border_width.min(self.bar.height / 2);
         self.bar.exclusive_zone = self.bar.exclusive_zone.min(8192);
 
+        for (name, path) in [
+            ("sensors.thermal_dir", &self.sensors.thermal_dir),
+            ("sensors.power_supply_dir", &self.sensors.power_supply_dir),
+            ("sensors.backlight_dir", &self.sensors.backlight_dir),
+            ("sensors.drm_dir", &self.sensors.drm_dir),
+            ("sensors.proc_stat", &self.sensors.proc_stat),
+            ("sensors.proc_meminfo", &self.sensors.proc_meminfo),
+            ("sensors.cpu_freq_path", &self.sensors.cpu_freq_path),
+        ] {
+            if path.trim().is_empty() {
+                return Err(format!("{name} must not be empty"));
+            }
+        }
+
         if !self.font.size.is_finite() || self.font.size <= 0.0 {
             return Err("font.size must be a positive number".to_string());
         }
@@ -951,6 +1022,11 @@ impl Config {
         for module in &mut self.runtime_modules {
             if module.kind == ModuleKind::Clock && module.text_format().contains('\0') {
                 return Err("clock format contains a NUL byte".to_string());
+            }
+            if let Some(scope) = module.battery_scope.as_deref()
+                && !matches!(scope, "system" | "device" | "any")
+            {
+                return Err("battery_scope must be system, device, or any".to_string());
             }
             if let Some(size) = module.size
                 && (!size.is_finite() || size <= 0.0)

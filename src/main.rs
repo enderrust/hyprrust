@@ -60,8 +60,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let qh = queue.handle();
     let _registry = conn.display().get_registry(&qh, ());
 
-    let mut cpu_prev = metrics::cpu_sample();
-    let mut metric_paths = metrics::MetricPaths::default();
+    let mut cpu_prev = metrics::cpu_sample(&config.sensors.proc_stat);
+    let mut metric_paths = metrics::MetricPaths::with_sensors(config.sensors.clone());
     let needs = MetricNeeds::from_modules(&config.runtime_modules);
     let initial_metrics = sample_metrics(
         &mut cpu_prev,

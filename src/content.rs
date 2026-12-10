@@ -40,6 +40,8 @@ pub(crate) fn metric_value(module: &ModuleConfig, data: &BarData<'_>) -> Option<
         MetricKind::Storage => data.metrics.storage,
         MetricKind::Battery => data.metrics.battery,
         MetricKind::Brightness => data.metrics.brightness,
+        MetricKind::Gpu => data.metrics.gpu,
+        MetricKind::CpuFreq => data.metrics.cpu_freq,
     }
 }
 
@@ -173,6 +175,44 @@ pub(crate) fn module_content(
         ModuleKind::Temp => metric(format, data.metrics.temp, module.hide_if_missing),
         ModuleKind::Storage => metric(format, data.metrics.storage, module.hide_if_missing),
         ModuleKind::Battery => metric(format, data.metrics.battery, module.hide_if_missing),
+        ModuleKind::Gpu => metric(format, data.metrics.gpu, module.hide_if_missing),
+        ModuleKind::CpuFreq => metric(format, data.metrics.cpu_freq, module.hide_if_missing),
+        ModuleKind::Privacy => Some(fill(
+            format,
+            &[
+                (
+                    "camera",
+                    if data.metrics.privacy_camera {
+                        "on"
+                    } else {
+                        "off"
+                    },
+                ),
+                (
+                    "mic",
+                    if data.audio.source_available
+                        && !data.audio.source_muted
+                        && data.audio.source_volume > 0
+                    {
+                        "on"
+                    } else {
+                        "off"
+                    },
+                ),
+                (
+                    "state",
+                    if data.metrics.privacy_camera
+                        || (data.audio.source_available
+                            && !data.audio.source_muted
+                            && data.audio.source_volume > 0)
+                    {
+                        "on"
+                    } else {
+                        "off"
+                    },
+                ),
+            ],
+        )),
         ModuleKind::Brightness => metric(format, data.metrics.brightness, module.hide_if_missing),
         ModuleKind::Submap => {
             if data.submap.is_empty() && module.hide_if_missing {
@@ -304,6 +344,8 @@ fn source_content(
         "sys.temp" => data.metrics.temp,
         "sys.storage" => data.metrics.storage,
         "sys.battery" => data.metrics.battery,
+        "sys.gpu" => data.metrics.gpu,
+        "sys.cpu_freq" => data.metrics.cpu_freq,
         "wm.workspace" => return Some(fill(format, &[("name", data.workspace)])),
         "wm.title" => return Some(fill(format, &[("title", data.window_title)])),
         "wm.class" => return Some(fill(format, &[("class", data.window_class)])),
@@ -336,7 +378,9 @@ fn transform_with(module: &ModuleConfig, text: &str, uppercase: bool) -> String 
     } else {
         text.to_string()
     };
-    text.chars().take(module.max_chars.unwrap_or(64)).collect()
+    text.chars()
+        .take(module.max_chars.unwrap_or(usize::MAX))
+        .collect()
 }
 
 /// Formats one metric module.
