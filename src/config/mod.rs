@@ -438,6 +438,8 @@ pub struct ModuleConfig {
     pub modules: Vec<ModuleConfig>,
     /// Spacing between nested modules inside a group container.
     pub inner_gap: Option<u32>,
+    /// Path to a widget file; expands to a styled group of rows.
+    pub widget: Option<String>,
     /// Container ids enclosing this module, outermost first. Filled by
     /// `normalize`; never read from the config file.
     #[serde(skip)]
@@ -577,11 +579,12 @@ impl ModuleConfig {
                 || self.active_width.is_some())
     }
 
-    fn new(zone: Zone, kind: ModuleKind) -> Self {
+    pub(crate) fn new(zone: Zone, kind: ModuleKind) -> Self {
         Self {
             zone: Some(zone),
             modules: Vec::new(),
             inner_gap: None,
+            widget: None,
             group_stack: Vec::new(),
             kind,
             format: (!kind.is_separator()).then(|| kind.default_format().to_string()),
@@ -776,6 +779,9 @@ pub struct Config {
     /// Shared pill specs, filled by `normalize` together with `group_stack`.
     #[serde(skip)]
     pub(crate) groups: Vec<GroupSpec>,
+    /// Directory of the file this config was loaded from (widget paths).
+    #[serde(skip)]
+    pub(crate) config_dir: PathBuf,
 }
 
 impl Default for Config {
@@ -791,6 +797,7 @@ impl Default for Config {
             modules: default_modules(),
             runtime_modules: Vec::new(),
             groups: Vec::new(),
+            config_dir: PathBuf::new(),
         };
         config.normalize().expect("built-in config is valid");
         config
@@ -857,6 +864,8 @@ struct FlattenState {
     groups: Vec<GroupSpec>,
     user_groups: HashMap<String, u32>,
     out: Vec<ModuleConfig>,
+    config_dir: PathBuf,
+    vars: HashMap<String, toml::Value>,
 }
 
 /// Maximum container nesting accepted, to keep recursion bounded.
@@ -910,6 +919,14 @@ fn flatten_module(
             }
         };
         stack.push(id);
+    }
+
+    if let Some(widget_path) = module.widget.clone() {
+        let resolved = crate::widget::resolve_widget_path(&state.config_dir, &widget_path);
+        let rows = crate::widget::load_widget(&resolved, &state.vars)?;
+        module.kind = ModuleKind::Group;
+        module.modules = rows;
+        module.widget = None;
     }
 
     if module.kind == ModuleKind::Group {
@@ -1002,6 +1019,8 @@ impl Config {
             groups: Vec::new(),
             user_groups: HashMap::new(),
             out: Vec::new(),
+            config_dir: self.config_dir.clone(),
+            vars: self.vars.clone(),
         };
         for module in self.modules.iter().cloned() {
             flatten_module(module, None, &[], None, 0, &mut state)?;
@@ -1177,6 +1196,10 @@ impl Config {
         let text = expand_vars(&text);
         let mut config: Self =
             toml::from_str(&text).map_err(|error| format!("invalid TOML: {error}"))?;
+        config.config_dir = path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
         config.normalize()?;
         Ok(config)
     }

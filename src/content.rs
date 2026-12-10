@@ -359,6 +359,134 @@ fn source_content(
         "wm.title" => return Some(fill(format, &[("title", data.window_title)])),
         "wm.class" => return Some(fill(format, &[("class", data.window_class)])),
         _ => {
+            if source == "clock" {
+                return Some(
+                    data.clock_cache
+                        .get(format)
+                        .cloned()
+                        .unwrap_or_else(|| crate::metrics::format_clock(format)),
+                );
+            }
+            if source.starts_with("audio.") {
+                return Some(fill(
+                    format,
+                    &[
+                        ("value", &data.audio.volume.to_string()),
+                        ("volume", &data.audio.volume.to_string()),
+                        ("muted", if data.audio.muted { "muted" } else { "" }),
+                        (
+                            "state",
+                            if data.audio.muted {
+                                "muted"
+                            } else if data.audio.available {
+                                "on"
+                            } else {
+                                "--"
+                            },
+                        ),
+                    ],
+                ));
+            }
+            if source.starts_with("mic.") {
+                return Some(fill(
+                    format,
+                    &[
+                        ("value", &data.audio.source_volume.to_string()),
+                        ("volume", &data.audio.source_volume.to_string()),
+                        ("muted", if data.audio.source_muted { "muted" } else { "" }),
+                        (
+                            "state",
+                            if data.audio.source_muted {
+                                "muted"
+                            } else if data.audio.source_available {
+                                "on"
+                            } else {
+                                "--"
+                            },
+                        ),
+                    ],
+                ));
+            }
+            if source.starts_with("network.") {
+                return Some(fill(
+                    format,
+                    &[
+                        ("state", data.network.state.as_str()),
+                        ("interface", data.network.interface.as_str()),
+                        ("ssid", data.network.ssid.as_str()),
+                        ("strength", &data.network.strength.to_string()),
+                    ],
+                ));
+            }
+            if source.starts_with("media.") {
+                if data.media.status.is_empty() && module.hide_if_missing {
+                    return None;
+                }
+                return Some(fill(
+                    format,
+                    &[
+                        ("status", data.media.status.as_str()),
+                        ("title", data.media.title.as_str()),
+                        ("artist", data.media.artist.as_str()),
+                        ("player", data.media.player.as_str()),
+                    ],
+                ));
+            }
+            if source.starts_with("notifications.") {
+                return Some(fill(
+                    format,
+                    &[
+                        ("count", &data.notifications.to_string()),
+                        ("latest", data.notif_latest),
+                    ],
+                ));
+            }
+            if source == "bluetooth.state" {
+                let state = match data.bluetooth_on {
+                    Some(true) => "ON",
+                    Some(false) => "OFF",
+                    None => "--",
+                };
+                return Some(fill(format, &[("state", state)]));
+            }
+            if source.starts_with("privacy.") {
+                return Some(fill(
+                    format,
+                    &[
+                        (
+                            "camera",
+                            if data.metrics.privacy_camera {
+                                "on"
+                            } else {
+                                "off"
+                            },
+                        ),
+                        (
+                            "mic",
+                            if data.audio.source_available
+                                && !data.audio.source_muted
+                                && data.audio.source_volume > 0
+                            {
+                                "on"
+                            } else {
+                                "off"
+                            },
+                        ),
+                        (
+                            "state",
+                            if data.metrics.privacy_camera
+                                || (data.audio.source_available
+                                    && !data.audio.source_muted
+                                    && data.audio.source_volume > 0)
+                            {
+                                "on"
+                            } else {
+                                "off"
+                            },
+                        ),
+                    ],
+                ));
+            }
             if let Some(text) = source.strip_prefix("static:") {
                 return Some(text.to_string());
             }

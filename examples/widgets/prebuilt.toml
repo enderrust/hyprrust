@@ -1,0 +1,24 @@
+# Prebuilt working widget: battery + network + clock rows.
+
+[[row]]
+source = "sys.battery"
+render = "bar"
+width = 42
+icon_levels = ["\uf244", "\uf244", "\uf243", "\uf243", "\uf242", "\uf242", "\uf242", "\uf241", "\uf241", "\uf240", "\uf240"]
+format = " "
+
+[[row.state]]
+when = "value < 20"
+color = "#ffb4ab"
+
+[[row]]
+source = "network.ssid"
+icon = "\uf1eb"
+family = "JetBrainsMono Nerd Font"
+format = "{ssid}"
+hide_if_missing = true
+
+[[row]]
+source = "clock"
+format = "%a %d %b"
+color = "#a8a3a8"

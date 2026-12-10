@@ -9,7 +9,7 @@ use serde::Deserialize;
 /// Substitution happens before TOML parsing, so a token can stand in for a
 /// color, a number, or a command. Unresolved tokens are left untouched so TOML
 /// reports a useful error instead of silently dropping text.
-pub(crate) fn expand_vars(text: &str) -> String {
+fn parse_vars_section(text: &str) -> HashMap<String, toml::Value> {
     #[derive(Default, Deserialize)]
     struct VarsFile {
         #[serde(default)]
@@ -17,15 +17,17 @@ pub(crate) fn expand_vars(text: &str) -> String {
     }
 
     let Some(start) = text.find("[vars]").map(|index| index + "[vars]".len()) else {
-        return text.to_string();
+        return HashMap::new();
     };
     let rest = &text[start..];
     let end = rest.find("\n[").unwrap_or(rest.len());
     let section = format!("[vars]\n{}", &rest[..end]);
-    let Ok(file) = toml::from_str::<VarsFile>(&section) else {
-        return text.to_string();
-    };
-    let vars = file.vars;
+    toml::from_str::<VarsFile>(&section)
+        .map(|f| f.vars)
+        .unwrap_or_default()
+}
+
+fn substitute(text: &str, vars: &HashMap<String, toml::Value>) -> String {
     if vars.is_empty() {
         return text.to_string();
     }
@@ -64,4 +66,25 @@ pub(crate) fn expand_vars(text: &str) -> String {
 
     out.push_str(rest);
     out
+}
+
+pub(crate) fn expand_vars(text: &str) -> String {
+    substitute(text, &parse_vars_section(text))
+}
+
+/// Like `expand_vars`, but the file's own `[vars]` override `base`.
+pub(crate) fn expand_merged(text: &str, base: &HashMap<String, toml::Value>) -> String {
+    let mut vars = base.clone();
+    vars.extend(parse_vars_section(text));
+    substitute(text, &vars)
+}
+
+/// Expands a leading `~/` using `$HOME`.
+pub(crate) fn expand_tilde(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("~/")
+        && let Ok(home) = std::env::var("HOME")
+    {
+        return format!("{home}/{rest}");
+    }
+    path.to_string()
 }
