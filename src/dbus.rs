@@ -332,6 +332,7 @@ impl DbusMonitor {
     pub(crate) fn set_bluetooth_powered(&mut self, on: bool) {
         let path = self.bluetooth.adapter_path.clone();
         if path.is_empty() {
+            eprintln!("Hyprrust: Bluetooth toggle ignored: no adapter path known");
             return;
         }
         if let Some(system) = self.system.as_mut() {

@@ -19,6 +19,7 @@ const BLUEZ_PROPERTIES_RULE: &str = "type='signal',sender='org.bluez',\
 #[derive(Debug, PartialEq)]
 pub(crate) enum SysPending {
     Bluetooth,
+    PropertySet,
     NetworkDevices,
     NetworkDevice(String),
     NetworkAp(String),
@@ -96,6 +97,15 @@ impl SystemBus {
                         }
                         next
                     }
+                    SysPending::PropertySet => {
+                        if message.kind == wire::ERROR {
+                            eprintln!(
+                                "Hyprrust: property set failed: {}",
+                                message.error_name.as_deref().unwrap_or("unknown error")
+                            );
+                        }
+                        None
+                    }
                     SysPending::NetworkDevices => {
                         if std::mem::take(&mut self.nm_queued) {
                             self.request_network_refresh();
@@ -146,14 +156,19 @@ impl SystemBus {
         property: &str,
         value: bool,
     ) {
-        let _ = self.bus.call(&Call {
+        match self.bus.call(&Call {
             destination,
             path,
             interface: "org.freedesktop.DBus.Properties",
             member: "Set",
             signature: "ssv",
             body: wire::body_set_bool(interface, property, value),
-        });
+        }) {
+            Ok(serial) => {
+                self.pending.insert(serial, SysPending::PropertySet);
+            }
+            Err(error) => eprintln!("Hyprrust: property set send failed: {error}"),
+        }
     }
 
     /// Sets backlight via logind (`Session.SetBrightness`), for when the
