@@ -34,6 +34,14 @@ it should not wake, poll, or hold memory.
   shared or nested group containers.
 - Workspace pills with active/occupied/empty/urgent states, custom labels, and
   persistent workspace ranges.
+- Multi-output bars with per-output workspace filtering and integer HiDPI
+  scaling; optional `bar.outputs` name filter.
+- Native `brightness` (sysfs), `network` (NetworkManager via D-Bus), and
+  `audio` (libpulse worker, also PipeWire) modules; Hyprland `submap` and
+  `keyboard` layout modules.
+- Real notification state (hyprrust can own the notification server name,
+  with a monitor-count fallback), MPRIS `media` module with `media:*`
+  actions, and a StatusNotifier tray (`tray` module, IconPixmap icons).
 - Generic `source` data (`sys.*`, `wm.*`, `exec:`, `static:`) drawn as labels,
   bars, or sparkline graphs, plus `custom` command modules.
 - Pointer actions (`exec:`, `reload_config`, panel toggle, workspace switch) and
@@ -63,6 +71,8 @@ it should not wake, poll, or hold memory.
 - `wire.rs`: minimal D-Bus message encoder and bounds-checked parser.
 - `metrics.rs`: clock and system metrics from `/proc` and `/sys`.
 - `hypr.rs`: Hyprland IPC workspace/window state.
+- `bus.rs`: D-Bus transport (auth, framing, non-blocking I/O).
+- `audio.rs`: libpulse worker thread for the audio module.
 - `shm.rs`: shared-memory buffers.
 - `layout.rs` constants (`BTN_LEFT` etc.) live in `state.rs`.
 
@@ -290,8 +300,12 @@ client against a private `dbus-daemon`; see `src/dbus.rs`.
 
 ## Current limitations
 
-- One output only; multi-output per-bar handling is not implemented.
-- No HiDPI buffer scale.
+- Integer HiDPI scaling only; fractional scaling is not implemented.
+- The popup panel surface stays on the first output even when triggered
+  from another output's bar.
+- Tray icons come from `IconPixmap` only (no theme `IconName` lookup or
+  dbusmenu popups yet). Blur behind the bar is a Hyprland layerrule in
+  your Hyprland config, not something hyprrust requests at runtime.
 - Notification count watches new `org.freedesktop.Notifications.Notify` method
   calls in D-Bus monitor mode. Calls with a non-zero `replaces_id` update an
   existing notification and are not counted. Expiry and dismissal are not

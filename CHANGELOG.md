@@ -1,0 +1,37 @@
+# Changelog
+
+## Unreleased
+
+### Added
+- Multi-output bars: one bar per `wl_output`, optional `bar.outputs`
+  name filter, per-output workspace filtering, integer HiDPI scaling
+  via `wl_output.scale` + `set_buffer_scale`.
+- Hyprland submap and keyboard-layout modules (`submap`, `keyboard`,
+  `source = "wm.submap"` / `"wm.layout"`).
+- Brightness module from `/sys/class/backlight` (+ `sys.brightness`).
+- Real notification state: hyprrust owns
+  `org.freedesktop.Notifications` when available (tracked entries,
+  expiry, `NotificationClosed`), monitor-count fallback otherwise;
+  `{latest}` placeholder.
+- MPRIS media module + `media:*` actions.
+- NetworkManager network module (event-driven over the system bus).
+- Audio module via libpulse on a worker thread (also serves
+  PipeWire's `pipewire-pulse`); `audio:up|down|mute` actions and
+  scroll control. Binary now dynamically links `libpulse.so.0`.
+- System tray host (StatusNotifierItem): `IconPixmap` icons,
+  click-to-activate, scroll forwarding.
+- Demand-driven D-Bus: buses/match rules start only when a configured
+  module needs them.
+
+### Changed
+- `config.rs` split into `config/{mod,color,theme}.rs`; D-Bus
+  transport split into `bus.rs`; Hyprland IPC split into `hypr.rs`;
+  module text formatting split into `content.rs`.
+- `State` groups workspace/command fields into sub-structs.
+- `toml` downgraded 0.9 → 0.8 (single `winnow`).
+
+### Notes / limitations
+- Fractional HiDPI scaling is not implemented (integer scales only).
+- The popup panel surface stays on the first output.
+- Tray `IconName` theming and dbusmenu popups are deferred; blur is a
+  Hyprland layerrule (see config.example.toml), not a protocol.
