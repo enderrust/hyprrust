@@ -152,6 +152,7 @@ fn push_history(state: &mut State) {
         state.metrics.temp,
         state.metrics.storage,
         state.metrics.battery,
+        state.metrics.brightness,
     ];
 
     for (history, value) in state.histories.iter_mut().zip(values) {
@@ -233,6 +234,8 @@ fn apply_workspace(state: &mut State, workspace: WorkspaceInfo) {
         && workspace.class == state.workspace.class
         && workspace.occupied == state.workspace.occupied
         && workspace.urgent == state.workspace.urgent
+        && workspace.submap == state.workspace.submap
+        && workspace.layout == state.workspace.layout
     {
         state.workspace.active_address = workspace.active_address;
         return;
@@ -244,6 +247,8 @@ fn apply_workspace(state: &mut State, workspace: WorkspaceInfo) {
     state.workspace.active_address = workspace.active_address;
     state.workspace.occupied = workspace.occupied;
     state.workspace.urgent = workspace.urgent;
+    state.workspace.submap = workspace.submap;
+    state.workspace.layout = workspace.layout;
     state.dirty = true;
 }
 

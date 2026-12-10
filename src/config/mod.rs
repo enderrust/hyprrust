@@ -108,6 +108,13 @@ pub enum ModuleKind {
     Separator,
     /// Runs a shell command and displays its first output line.
     Custom,
+    Submap,
+    Keyboard,
+    Brightness,
+    Network,
+    Audio,
+    Media,
+    Tray,
     /// A container that draws one shared pill around nested modules.
     Group,
 }
@@ -128,6 +135,13 @@ impl ModuleKind {
             Self::Text => "",
             Self::Separator => "",
             Self::Custom => "{output}",
+            Self::Submap => "{submap}",
+            Self::Keyboard => "{layout}",
+            Self::Brightness => "{value}",
+            Self::Network => "{state}",
+            Self::Audio => "{value}",
+            Self::Media => "{status}",
+            Self::Tray => "{count}",
             Self::Group => "",
         }
     }
@@ -145,6 +159,13 @@ impl ModuleKind {
             Self::Notifications => Color::new(140, 180, 220, 255),
             Self::Separator => Color::new(65, 72, 82, 255),
             Self::Custom => Color::new(190, 198, 208, 255),
+            Self::Submap => Color::new(240, 190, 120, 255),
+            Self::Keyboard => Color::new(190, 198, 208, 255),
+            Self::Brightness => Color::new(240, 210, 130, 255),
+            Self::Network => Color::new(130, 200, 190, 255),
+            Self::Audio => Color::new(170, 190, 235, 255),
+            Self::Media => Color::new(210, 160, 210, 255),
+            Self::Tray => Color::new(190, 198, 208, 255),
         }
     }
 
@@ -153,7 +174,6 @@ impl ModuleKind {
     }
 }
 
-/// Non-premultiplied RGBA color parsed from a TOML string.
 /// Geometry, color, and placement of the bar surface.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
