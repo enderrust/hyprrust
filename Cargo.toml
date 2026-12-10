@@ -1,5 +1,5 @@
 [package]
-name = "hyprrust"
+name = "hyprrust-bar"
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.89"
@@ -22,6 +22,12 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols = { version = "0.32", default-features = false, features = ["client", "staging", "unstable"] }
 miniz_oxide = "0.8"
 
+
+# The crate is published as hyprrust-bar (the plain name belongs to an
+# unrelated crate on crates.io), but the binary stays `hyprrust`.
+[[bin]]
+name = "hyprrust"
+path = "src/main.rs"
 
 [profile.release]
 strip = true
