@@ -128,6 +128,10 @@ impl DbusMonitor {
                     Some(SessionPending::TrayInfo(key)) => {
                         message.kind == wire::METHOD_RETURN && self.apply_tray_reply(&key, message)
                     }
+                    Some(SessionPending::TrayMenu(key)) => {
+                        message.kind == wire::METHOD_RETURN
+                            && self.apply_tray_menu_reply(&key, message)
+                    }
                     None => false,
                 }
             }
@@ -318,6 +322,9 @@ impl DbusMonitor {
             service,
             path: String::new(),
             icon: None,
+            icon_name: None,
+            attention_icon_name: None,
+            menu_path: None,
         });
         let entry = self.tray_entries.last_mut().expect("just pushed");
         entry.path = path;
@@ -373,24 +380,129 @@ impl DbusMonitor {
         };
         let before = entry.icon.clone();
         let mut title = String::new();
+        let mut pixmaps: Option<&Vec<(u32, u32, &[u8])>> = None;
         for (k2, value) in &dict {
             match (k2.as_str(), value) {
                 ("Title", Basic::Text(v)) => title = cap_device_label(v),
                 ("Id", Basic::Text(v)) if title.is_empty() => {
                     title = cap_device_label(v);
                 }
-                ("IconPixmap", Basic::Pixmap(pixmaps)) => {
-                    if let Some(icon) = pixmap_to_icon(&entry.service, &title, pixmaps) {
-                        entry.icon = Some(icon);
-                    }
+                ("IconName", Basic::Text(v)) => {
+                    entry.icon_name = Some(cap_device_label(v));
                 }
+                ("AttentionIconName", Basic::Text(v)) => {
+                    entry.attention_icon_name = Some(cap_device_label(v));
+                }
+                ("Menu", Basic::Text(v)) if !v.is_empty() && *v != "/" => {
+                    entry.menu_path = Some((*v).to_owned());
+                }
+                ("IconPixmap", Basic::Pixmap(p)) => pixmaps = Some(p),
                 _ => {}
             }
+        }
+        if title.is_empty() {
+            title = entry
+                .icon_name
+                .clone()
+                .unwrap_or_else(|| entry.service.clone());
+        }
+        if let Some(pixmaps) = pixmaps
+            && let Some(icon) = pixmap_to_icon(&entry.service, &title, pixmaps)
+        {
+            entry.icon = Some(icon);
+        } else if entry.icon.is_none()
+            && let Some(icon) = icon_from_name(
+                entry.icon_name.as_deref(),
+                entry.attention_icon_name.as_deref(),
+                &entry.service,
+                &title,
+            )
+        {
+            entry.icon = Some(icon);
         }
         if let Some(icon) = entry.icon.as_mut() {
             icon.title.clone_from(&title);
         }
         entry.icon != before
+    }
+
+    /// Starts a dbusmenu fetch for the tray item at `index` (right-click).
+    /// The reply is delivered via `take_tray_menu` on a later pump.
+    pub(crate) fn request_tray_menu(&mut self, index: usize) {
+        let Some(entry) = self
+            .tray_entries
+            .iter()
+            .filter(|e| e.icon.is_some())
+            .nth(index)
+        else {
+            return;
+        };
+        let (Some(menu_path), service) = (entry.menu_path.clone(), entry.service.clone()) else {
+            return;
+        };
+        let Some(bus) = self.session.as_mut() else {
+            return;
+        };
+        match bus.call(&Call {
+            destination: &service,
+            path: &menu_path,
+            interface: "com.canonical.dbusmenu",
+            member: "GetLayout",
+            signature: "iias",
+            body: wire::body_menu_getlayout(),
+        }) {
+            Ok(serial) => {
+                self.session_pending
+                    .insert(serial, SessionPending::TrayMenu(entry.key.clone()));
+            }
+            Err(error) => eprintln!("Hyprrust: tray menu fetch failed: {error}"),
+        }
+    }
+
+    pub(crate) fn take_tray_menu(&mut self) -> Option<(Vec<String>, Vec<u32>)> {
+        self.menu_return.take().map(|(_, labels, ids)| {
+            self.menu_return_ids.clone_from(&ids);
+            (labels, ids)
+        })
+    }
+
+    pub(crate) fn tray_menu_activate(&mut self, row: usize) {
+        let (Some((service, path)), Some(id)) = (
+            self.menu_target.clone(),
+            self.menu_return_ids.get(row).copied(),
+        ) else {
+            return;
+        };
+        let Some(bus) = self.session.as_mut() else {
+            return;
+        };
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u32)
+            .unwrap_or(0);
+        let _ = bus.call(&Call {
+            destination: &service,
+            path: &path,
+            interface: "com.canonical.dbusmenu",
+            member: "Event",
+            signature: "isvu",
+            body: wire::body_menu_event(id, "clicked", ts),
+        });
+    }
+
+    fn apply_tray_menu_reply(&mut self, key: &str, message: &Message) -> bool {
+        let Some((labels, ids)) = parse_menu_layout(&message.body, message.big_endian) else {
+            return false;
+        };
+        let Some(entry) = self.tray_entries.iter().find(|e| e.key == key) else {
+            return false;
+        };
+        self.menu_target = Some((
+            entry.service.clone(),
+            entry.menu_path.clone().unwrap_or_default(),
+        ));
+        self.menu_return = Some((key.to_owned(), labels, ids));
+        true
     }
 
     /// Dismisses the notification at `index`: emits `ActionInvoked` for
@@ -684,4 +796,134 @@ mod tests {
         assert_eq!(title, "My Song");
         assert_eq!(artist, "The Band");
     }
+}
+
+/// Parses a dbusmenu `GetLayout` reply: `(revision, root, children[])`.
+/// Returns visible item labels and ids in layout order (bounded).
+fn parse_menu_layout(body: &[u8], big_endian: bool) -> Option<(Vec<String>, Vec<u32>)> {
+    let mut reader = wire::Reader::new(body, big_endian);
+    let _revision = reader.u32()?;
+    // Root node struct (id, props): skip.
+    reader.align(8)?;
+    let _root_id = reader.u32()?;
+    let _root_props = reader.dict()?;
+    // Children array of (id, props) structs.
+    reader.align(8)?;
+    let len = reader.u32()? as usize;
+    let end = reader.pos().checked_add(len)?;
+    let mut labels = Vec::new();
+    let mut ids = Vec::new();
+    while reader.pos() < end {
+        reader.align(8)?;
+        let id = reader.u32()?;
+        let props = reader.dict()?;
+        let mut label: Option<String> = None;
+        let mut visible = true;
+        for (k, v) in &props {
+            match (k.as_str(), v) {
+                ("label", Basic::Text(text)) => label = Some(cap_device_label(text)),
+                ("visible", Basic::Bool(b)) => visible = *b,
+                _ => {}
+            }
+        }
+        if visible
+            && let Some(label) = label
+            && !label.is_empty()
+        {
+            labels.push(label);
+            ids.push(id);
+            if labels.len() >= 32 {
+                break;
+            }
+        }
+    }
+    (reader.pos() <= end).then_some((labels, ids))
+}
+
+/// Finds a PNG icon file by themed name under the usual icon dirs.
+fn find_icon_file(name: &str) -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    if name.contains('/') {
+        let p = PathBuf::from(name);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let mut bases: Vec<PathBuf> = Vec::new();
+    if let Ok(home) = std::env::var("HOME") {
+        bases.push(PathBuf::from(&home).join(".local/share/icons/hicolor"));
+        bases.push(PathBuf::from(home).join(".icons/hicolor"));
+    }
+    let data_dirs = std::env::var("XDG_DATA_DIRS")
+        .unwrap_or_else(|_| "/usr/local/share:/usr/share".to_string());
+    for dir in data_dirs.split(':') {
+        bases.push(PathBuf::from(dir).join("icons/hicolor"));
+    }
+    bases.push(PathBuf::from("/usr/share/pixmaps"));
+    for base in &bases {
+        for size in [512, 256, 128, 96, 64, 48, 32, 24, 16] {
+            let p = base
+                .join(size.to_string())
+                .join("apps")
+                .join(format!("{name}.png"));
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        let p = base.join("apps").join(format!("{name}.png"));
+        if p.is_file() {
+            return Some(p);
+        }
+        let p = base.join(format!("{name}.png"));
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn decode_png_icon(
+    path: &std::path::Path,
+    service: &str,
+    title: &str,
+) -> Option<crate::metrics::TrayIcon> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.by_ref().take(1 << 20).read_to_end(&mut bytes).ok()?;
+    if bytes.len() >= (1 << 20) {
+        return None;
+    }
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
+    let mut reader = decoder.read_info().ok()?;
+    let (width, height) = (reader.info().width, reader.info().height);
+    if width == 0 || height == 0 || width > 512 || height > 512 {
+        return None;
+    }
+    let mut buf = vec![0u8; reader.output_buffer_size()?];
+    reader.next_frame(&mut buf).ok()?;
+    Some(crate::metrics::TrayIcon {
+        service: service.to_owned(),
+        title: title.to_owned(),
+        width,
+        height,
+        rgba: std::rc::Rc::new(buf),
+    })
+}
+
+fn icon_from_name(
+    name: Option<&str>,
+    attention: Option<&str>,
+    service: &str,
+    title: &str,
+) -> Option<crate::metrics::TrayIcon> {
+    for candidate in [name, attention].into_iter().flatten() {
+        if let Some(path) = find_icon_file(candidate)
+            && let Some(icon) = decode_png_icon(&path, service, title)
+        {
+            return Some(icon);
+        }
+    }
+    None
 }

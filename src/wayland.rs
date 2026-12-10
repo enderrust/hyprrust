@@ -186,19 +186,25 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 if button_state != WEnum::Value(wl_pointer::ButtonState::Pressed) {
                     return;
                 }
-                // Panel row clicks (e.g. dismiss a notification).
+                // Panel row clicks (dismiss a notification, activate a menu item).
                 if state.pointer_on_panel && state.panel_open {
                     if button == BTN_LEFT
                         && let Some(row) =
                             crate::panel::panel_row_at(state, state.pointer_x, state.pointer_y)
-                        && matches!(
+                    {
+                        if state.popup_name == "__tray_menu" {
+                            if let Some(monitor) = state.dbus_monitor.as_mut() {
+                                monitor.tray_menu_activate(row);
+                            }
+                            close_panel(state);
+                        } else if matches!(
                             state.config.popup(&state.popup_name).map(|(_, s)| s),
                             Some(crate::config::PopupSource::Notifications)
-                        )
-                        && let Some(monitor) = state.dbus_monitor.as_mut()
-                        && monitor.dismiss_notification(row)
-                    {
-                        state.dirty = true;
+                        ) && let Some(monitor) = state.dbus_monitor.as_mut()
+                            && monitor.dismiss_notification(row)
+                        {
+                            state.dirty = true;
+                        }
                     }
                     return;
                 }
@@ -232,6 +238,15 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
 
                     if let Some(action) = action.map(str::to_string) {
                         run_action(state, &action, Some(index), qh);
+                        return;
+                    }
+
+                    // Right-click on a tray icon fetches its dbusmenu.
+                    if button == BTN_RIGHT
+                        && let Some(item) = state.pointer_tray_hit(index, state.pointer_x)
+                        && let Some(monitor) = state.dbus_monitor.as_mut()
+                    {
+                        monitor.request_tray_menu(item);
                         return;
                     }
 
@@ -684,7 +699,7 @@ impl Dispatch<wl_buffer::WlBuffer, PanelRole> for State {
 
 /// Reads session-bus traffic and copies changed snapshots (notifications,
 /// media, tray) into the bar state.
-pub fn pump_session_bus(state: &mut State) {
+pub fn pump_session_bus(state: &mut State, qh: &QueueHandle<State>) {
     let snapshot = {
         let Some(monitor) = state.dbus_monitor.as_mut() else {
             return;
@@ -698,9 +713,10 @@ pub fn pump_session_bus(state: &mut State) {
             monitor.media_snapshot(),
             monitor.tray_icons(),
             monitor.notif_summaries(),
+            monitor.take_tray_menu(),
         )
     };
-    let (count, latest, media, tray, rows) = snapshot;
+    let (count, latest, media, tray, rows, menu) = snapshot;
     state.notifications = count;
     state.notif_latest = latest;
     state.notif_rows = rows;
@@ -709,6 +725,31 @@ pub fn pump_session_bus(state: &mut State) {
         state.tray_icons = tray;
     }
     state.dirty = true;
+
+    // Open the tray context menu popup when a dbusmenu reply arrived.
+    if let Some((labels, _ids)) = menu {
+        state.tray_menu_rows = labels;
+        state.popup_name = "__tray_menu".to_string();
+        state.popup_module = state
+            .config
+            .runtime_modules
+            .iter()
+            .position(|m| m.kind == config::ModuleKind::Tray);
+        state.panel_open = true;
+        state.animation_deadline = Some(std::time::Instant::now());
+        state.panel_close_deadline = None;
+        state.dirty = true;
+        let trigger_bar = state
+            .bars
+            .iter()
+            .find(|b| b.layout.module_left(state.popup_module).is_some())
+            .map(|b| b.id)
+            .or_else(|| state.bars.first().map(|b| b.id));
+        if let Some(id) = trigger_bar {
+            ensure_panel_output(state, id, qh);
+        }
+        crate::panel::resize_panel(state);
+    }
 }
 
 /// Reads system-bus traffic and applies changed BlueZ/network snapshots.
