@@ -182,6 +182,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         text,
     };
 
+    // Audio worker starts only when an audio module is configured.
+    if state
+        .config
+        .runtime_modules
+        .iter()
+        .any(|m| m.kind == crate::config::ModuleKind::Audio)
+    {
+        state.audio_sender = crate::audio::start(state.audio.clone());
+    }
+
     queue.roundtrip(&mut state)?;
     queue.roundtrip(&mut state)?;
 
