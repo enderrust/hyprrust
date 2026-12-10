@@ -9,7 +9,7 @@ render thread. One TOML file controls geometry, typography,
 colors, module order, and the Bluetooth panel. A small Google Sans Flex subset
 is bundled in `assets/fonts/` and embedded in the binary.
 
-Hyprrust is an early prototype, but it is already usable as a daily bar. The
+Hyprrust is a daily-usable Wayland bar (v0.2). The
 project values idle cost over feature count: if something is not being used,
 it should not wake, poll, or hold memory.
 
@@ -82,6 +82,8 @@ it should not wake, poll, or hold memory.
 - Rust 1.89 or newer.
 - A D-Bus session bus and BlueZ on the system bus for notifications and
   Bluetooth status.
+- `libpulse.so.0` at runtime for the `audio` module (present on
+  PulseAudio/PipeWire systems; the binary will not start without it).
 - Cargo dependencies `fontdb`, `swash`, `libc`, `serde`, `toml`,
   `wayland-client`, and `wayland-protocols-wlr`. D-Bus is spoken directly over
   the bus sockets; there is no D-Bus crate.
@@ -306,10 +308,10 @@ client against a private `dbus-daemon`; see `src/dbus.rs`.
 - Tray icons come from `IconPixmap` only (no theme `IconName` lookup or
   dbusmenu popups yet). Blur behind the bar is a Hyprland layerrule in
   your Hyprland config, not something hyprrust requests at runtime.
-- Notification count watches new `org.freedesktop.Notifications.Notify` method
-  calls in D-Bus monitor mode. Calls with a non-zero `replaces_id` update an
-  existing notification and are not counted. Expiry and dismissal are not
-  tracked, so the count is a session total, not an unread count.
+- Notifications: hyprrust becomes the notification server when it can own
+  `org.freedesktop.Notifications` (tracked entries with expiry and close
+  reasons); if another daemon owns the name it falls back to counting
+  `Notify` calls in monitor mode.
 - Bluetooth hover is a convenience behavior: hovering the Bluetooth module opens
   the panel and click and hover share the same open state.
 - Groups share one pill between consecutive modules in the same zone, or wrap

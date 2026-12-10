@@ -1,0 +1,34 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install libpulse (audio module links libpulse.so.0)
+        run: sudo apt-get update && sudo apt-get install -y libpulse-dev
+      - name: Build release binary
+        run: cargo build --locked --release
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/release/hyprrust dist/
+          cp config.example.toml README.md LICENSE-MIT LICENSE-APACHE dist/ || true
+          tar -czf hyprrust-${GITHUB_REF_NAME}-x86_64-linux.tar.gz -C dist .
+          sha256sum hyprrust-${GITHUB_REF_NAME}-x86_64-linux.tar.gz > hyprrust-${GITHUB_REF_NAME}-x86_64-linux.tar.gz.sha256
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            hyprrust-*-x86_64-linux.tar.gz
+            hyprrust-*-x86_64-linux.tar.gz.sha256
+          generate_release_notes: true

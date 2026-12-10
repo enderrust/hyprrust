@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## [Unreleased]
+
+## [0.2.0] - 2026-12-10
 
 ### Added
 - Multi-output bars: one bar per `wl_output`, optional `bar.outputs`
