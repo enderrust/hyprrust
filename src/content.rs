@@ -166,11 +166,7 @@ pub(crate) fn module_content(
         ModuleKind::Temp => metric(format, data.metrics.temp, module.hide_if_missing),
         ModuleKind::Storage => metric(format, data.metrics.storage, module.hide_if_missing),
         ModuleKind::Battery => metric(format, data.metrics.battery, module.hide_if_missing),
-        ModuleKind::Brightness => metric(
-            format,
-            data.metrics.brightness,
-            module.hide_if_missing,
-        ),
+        ModuleKind::Brightness => metric(format, data.metrics.brightness, module.hide_if_missing),
         ModuleKind::Submap => {
             if data.submap.is_empty() && module.hide_if_missing {
                 None
@@ -227,10 +223,7 @@ pub(crate) fn module_content(
                 ))
             }
         }
-        ModuleKind::Tray => Some(fill(
-            format,
-            &[("count", &data.tray.len().to_string())],
-        )),
+        ModuleKind::Tray => Some(fill(format, &[("count", &data.tray.len().to_string())])),
         ModuleKind::Bluetooth => {
             let state = match data.bluetooth_on {
                 Some(true) => "ON",

@@ -554,7 +554,11 @@ fn brightness_percent(cache: &mut Option<PathBuf>) -> Option<u32> {
 }
 
 fn read_brightness(path: &Path) -> Option<u32> {
-    let current: u32 = fs::read_to_string(path.join("brightness")).ok()?.trim().parse().ok()?;
+    let current: u32 = fs::read_to_string(path.join("brightness"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
     let max: u32 = fs::read_to_string(path.join("max_brightness"))
         .ok()?
         .trim()

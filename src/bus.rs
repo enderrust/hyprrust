@@ -39,6 +39,8 @@ pub(crate) struct Bus {
     /// Messages read while waiting for a reply, delivered by the next `receive`.
     pub(crate) queued: Vec<Message>,
     pub(crate) serial: u32,
+    /// Our unique bus name (`:1.x`) from the `Hello` reply.
+    pub(crate) unique_name: String,
 }
 
 impl Bus {
@@ -53,6 +55,7 @@ impl Bus {
             start: 0,
             queued: Vec::new(),
             serial: 0,
+            unique_name: String::new(),
         };
         let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
 
@@ -71,7 +74,7 @@ impl Bus {
         }
         bus.send(b"BEGIN\r\n")?;
 
-        bus.request(
+        let hello = bus.request(
             &Call {
                 destination: "org.freedesktop.DBus",
                 path: "/org/freedesktop/DBus",
@@ -82,6 +85,10 @@ impl Bus {
             },
             deadline,
         )?;
+        bus.unique_name = wire::Reader::new(&hello.body, hello.big_endian)
+            .string()
+            .unwrap_or_default()
+            .to_owned();
         Ok(bus)
     }
 
@@ -102,6 +109,12 @@ impl Bus {
             return Err(io::Error::other(name.to_owned()));
         }
         Ok(reply)
+    }
+
+    /// Reserves the next serial for a hand-encoded reply or signal.
+    pub(crate) fn next_serial(&mut self) -> u32 {
+        self.serial = self.serial.wrapping_add(1).max(1);
+        self.serial
     }
 
     pub(crate) fn send(&mut self, bytes: &[u8]) -> io::Result<()> {

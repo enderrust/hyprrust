@@ -143,6 +143,24 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 let index = state.bar_layout.module_at(state.pointer_x, state.pointer_y);
 
                 if let Some(index) = index {
+                    // Tray icons activate their item directly.
+                    if button == BTN_LEFT
+                        && let Some((_, _, _, item)) = state
+                            .bar_layout
+                            .tray_boxes
+                            .iter()
+                            .find(|(module, left, right, _)| {
+                                *module == index
+                                    && state.pointer_x >= *left as f64
+                                    && state.pointer_x <= *right as f64
+                            })
+                            .copied()
+                        && let Some(monitor) = state.dbus_monitor.as_mut()
+                    {
+                        monitor.tray_activate(item, state.pointer_x as i32, state.pointer_y as i32);
+                        return;
+                    }
+
                     let action =
                         state
                             .config
@@ -188,6 +206,37 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 else {
                     return;
                 };
+                // Tray scroll goes to the item under the pointer.
+                if let Some((_, _, _, item)) = state
+                    .bar_layout
+                    .tray_boxes
+                    .iter()
+                    .find(|(module, left, right, _)| {
+                        *module == index
+                            && state.pointer_x >= *left as f64
+                            && state.pointer_x <= *right as f64
+                    })
+                    .copied()
+                    && let Some(monitor) = state.dbus_monitor.as_mut()
+                {
+                    monitor.tray_scroll(item, if value > 0.0 { -1 } else { 1 }, "vertical");
+                    return;
+                }
+                if state
+                    .config
+                    .runtime_modules
+                    .get(index)
+                    .is_some_and(|m| m.kind == config::ModuleKind::Audio)
+                {
+                    if let Some(sender) = state.audio_sender.as_ref() {
+                        let _ = sender.send(crate::audio::AudioCmd::Adjust(if value > 0.0 {
+                            -5
+                        } else {
+                            5
+                        }));
+                    }
+                    return;
+                }
                 let action = state.config.runtime_modules.get(index).and_then(|module| {
                     if value > 0.0 {
                         module.on_scroll_down.as_deref()
@@ -439,27 +488,48 @@ impl Dispatch<wl_buffer::WlBuffer, PanelRole> for State {
     }
 }
 
-/// Reads session-bus traffic and adds newly seen notifications to the count.
+/// Reads session-bus traffic and copies changed snapshots (notifications,
+/// media, tray) into the bar state.
 pub fn pump_session_bus(state: &mut State) {
-    let Some(monitor) = state.dbus_monitor.as_mut() else {
-        return;
+    let snapshot = {
+        let Some(monitor) = state.dbus_monitor.as_mut() else {
+            return;
+        };
+        if !monitor.pump_session() {
+            return;
+        }
+        (
+            monitor.notification_count(),
+            monitor.notif_latest(),
+            monitor.media_snapshot(),
+            monitor.tray_icons(),
+        )
     };
-
-    let count = monitor.pump_session();
-    if count > 0 {
-        state.notifications = state.notifications.saturating_add(count);
-        state.dirty = true;
+    let (count, latest, media, tray) = snapshot;
+    state.notifications = count;
+    state.notif_latest = latest;
+    state.media = media;
+    if tray != state.tray_icons {
+        state.tray_icons = tray;
     }
+    state.dirty = true;
 }
 
-/// Reads system-bus traffic and applies a changed BlueZ snapshot.
+/// Reads system-bus traffic and applies changed BlueZ/network snapshots.
 pub fn pump_system_bus(state: &mut State) {
-    let Some(monitor) = state.dbus_monitor.as_mut() else {
-        return;
+    let network = {
+        let Some(monitor) = state.dbus_monitor.as_mut() else {
+            return;
+        };
+        if !monitor.pump_system() {
+            return;
+        }
+        monitor.network_snapshot()
     };
-
-    if monitor.pump_system() {
-        sync_bluetooth(state);
+    sync_bluetooth(state);
+    if network != state.network {
+        state.network = network;
+        state.dirty = true;
     }
 }
 
@@ -593,6 +663,16 @@ fn run_action(state: &mut State, action: &str, source: Option<usize>) {
         }
         Some(Action::WorkspaceNext) => actions::dispatch_workspace(true),
         Some(Action::WorkspacePrevious) => actions::dispatch_workspace(false),
+        Some(Action::Media(command)) => {
+            if let Some(monitor) = state.dbus_monitor.as_mut() {
+                monitor.media_command(&command);
+            }
+        }
+        Some(Action::Audio(command)) => {
+            if let Some(sender) = state.audio_sender.as_ref() {
+                let _ = sender.send(command);
+            }
+        }
         None => {}
     }
 }

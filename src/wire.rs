@@ -39,6 +39,7 @@ pub(crate) struct Message {
     pub(crate) reply_serial: Option<u32>,
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) sender: Option<String>,
+    pub(crate) path: Option<String>,
     pub(crate) interface: Option<String>,
     pub(crate) member: Option<String>,
     pub(crate) error_name: Option<String>,
@@ -124,6 +125,28 @@ pub(crate) fn body_i32_string(number: i32, value: &str) -> Vec<u8> {
     let mut body = Vec::new();
     put_u32(&mut body, number as u32);
     put_string(&mut body, value);
+    body
+}
+
+/// Body for an `as` string array.
+pub(crate) fn body_string_array(values: &[&str]) -> Vec<u8> {
+    let mut elements = Vec::new();
+    for value in values {
+        put_string(&mut elements, value);
+    }
+    let mut body = Vec::new();
+    put_u32(&mut body, elements.len() as u32);
+    body.extend_from_slice(&elements);
+    body
+}
+
+/// Body for `(s, s, s, s, u)` (`GetServerInformation` reply).
+pub(crate) fn body_strings_u32(values: &[&str], number: u32) -> Vec<u8> {
+    let mut body = Vec::new();
+    for value in values {
+        put_string(&mut body, value);
+    }
+    put_u32(&mut body, number);
     body
 }
 
@@ -238,6 +261,7 @@ pub(crate) fn parse_message(data: &[u8]) -> Option<Message> {
         let code = reader.u8()?;
         let signature = reader.signature()?;
         match (code, signature) {
+            (1, "o") => message.path = Some(reader.string()?.to_owned()),
             (2, "s") => message.interface = Some(reader.string()?.to_owned()),
             (3, "s") => message.member = Some(reader.string()?.to_owned()),
             (4, "s") => message.error_name = Some(reader.string()?.to_owned()),

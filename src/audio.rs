@@ -18,8 +18,6 @@ pub(crate) enum AudioCmd {
 /// module showing `--`.
 pub(crate) fn start(_shared: Arc<Mutex<AudioInfo>>) -> Option<mpsc::Sender<AudioCmd>> {
     let (tx, rx) = mpsc::channel::<AudioCmd>();
-    std::thread::spawn(move || {
-        while rx.recv().is_ok() {}
-    });
+    std::thread::spawn(move || while rx.recv().is_ok() {});
     Some(tx)
 }
