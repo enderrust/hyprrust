@@ -16,15 +16,15 @@ Slice=session.slice
 # read access to /proc and /sys, and its config file. These directives are
 # enforced with seccomp and work in a user manager without extra privileges.
 # Check the result with: systemd-analyze --user security hyprrust.service
-NoNewPrivileges=yes
-RestrictAddressFamilies=AF_UNIX
-MemoryDenyWriteExecute=yes
+#
+# Deliberately NOT set: MemoryDenyWriteExecute, SystemCallFilter,
+# SystemCallArchitectures, RestrictAddressFamilies, RestrictSUIDSGID,
+# NoNewPrivileges. They persist across execve, and hyprrust launches user
+# applications (launcher, module actions) — verified killers of launched
+# apps: NoNewPrivileges, SystemCallArchitectures, RestrictAddressFamilies
+# (AF_UNIX-only breaks every app that opens a TCP socket), SystemCallFilter.
 LockPersonality=yes
 RestrictRealtime=yes
-RestrictSUIDSGID=yes
-SystemCallArchitectures=native
-SystemCallFilter=@system-service
-SystemCallFilter=~@privileged @resources
 
 [Install]
 WantedBy=graphical-session.target

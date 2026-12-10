@@ -625,7 +625,11 @@ pub(crate) fn open_popup(
         match source {
             PopupSource::Calendar => state.calendar_rows = calendar_rows(),
             PopupSource::Control => state.control_rows = control_rows(state),
-            PopupSource::Launcher => state.launcher.refresh(true),
+            PopupSource::Launcher => {
+                state.launcher.refresh(true);
+                // Row 0 is the search header; start on the first entry.
+                state.panel.selected_row = usize::from(state.launcher.rows.len() > 1);
+            }
             _ => {}
         }
     }
@@ -636,8 +640,31 @@ pub(crate) fn open_popup(
         let output_id = bar.id;
         crate::wayland::ensure_panel_output(state, output_id, qh);
     }
+    // The launcher takes exclusive keyboard focus while open so typing
+    // works immediately; every other popup restores OnDemand.
+    let exclusive = matches!(
+        state.config.popup(name).map(|(_, s)| s),
+        Some(PopupSource::Launcher)
+    );
+    set_panel_keyboard_exclusive(state, exclusive);
     resize_panel(state);
     refresh_popup(state, Instant::now(), true);
+}
+
+/// Switches the panel layer between exclusive (launcher typing) and
+/// on-demand keyboard interactivity.
+fn set_panel_keyboard_exclusive(state: &State, exclusive: bool) {
+    let Some(layer) = state.panel.panel_layer.as_ref() else {
+        return;
+    };
+    layer.set_keyboard_interactivity(if exclusive {
+        zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive
+    } else {
+        zwlr_layer_surface_v1::KeyboardInteractivity::OnDemand
+    });
+    if let Some(surface) = state.panel.panel_surface.as_ref() {
+        surface.commit();
+    }
 }
 
 /// Closes the current popup and starts the reveal animation.
@@ -645,6 +672,7 @@ pub(crate) fn close_panel(state: &mut State) {
     if !state.panel.panel_open {
         return;
     }
+    set_panel_keyboard_exclusive(state, false);
     state.panel.panel_open = false;
     state.panel.selected_row = 0;
     state.panel.animation_deadline = Some(Instant::now());

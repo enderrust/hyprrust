@@ -61,9 +61,19 @@ impl LauncherState {
     }
 
     fn rebuild_rows(&mut self) {
-        self.rows = filter_apps(&self.all, &self.query)
-            .iter()
-            .map(|entry| entry.name.clone())
+        // Row 0 is the search header showing the live query; real
+        // entries start at row 1.
+        let header = if self.query.is_empty() {
+            "> type to search".to_string()
+        } else {
+            format!("> {}", self.query)
+        };
+        self.rows = std::iter::once(header)
+            .chain(
+                filter_apps(&self.all, &self.query)
+                    .iter()
+                    .map(|entry| entry.name.clone()),
+            )
             .collect();
     }
 }
@@ -87,22 +97,43 @@ pub(crate) fn type_char(state: &mut State, ch: Option<char>) -> bool {
         }
     }
     launcher.rebuild_rows();
-    state.panel.selected_row = 0;
+    state.panel.selected_row = usize::from(launcher.rows.len() > 1);
     state.panel.panel_dirty = true;
     crate::panel::resize_panel(state);
     true
 }
 
 /// Launches the entry shown at `row` in the current filter, if any.
+/// Row 0 is the search header and never launches.
 pub(crate) fn activate(state: &State, row: usize) -> bool {
-    let Some(entry) = filter_apps(&state.launcher.all, &state.launcher.query)
-        .get(row)
-        .copied()
-    else {
+    let Some(entry) = row.checked_sub(1).and_then(|index| {
+        filter_apps(&state.launcher.all, &state.launcher.query)
+            .get(index)
+            .copied()
+    }) else {
         return false;
     };
     launch(entry);
     true
+}
+
+/// Terminal program for `Terminal=true` entries: `$TERMINAL` (first word
+/// is the program, rest are prefix args), else the first `-e`-capable
+/// terminal found on PATH.
+fn terminal_program() -> (String, Vec<String>) {
+    if let Ok(value) = std::env::var("TERMINAL")
+        && !value.trim().is_empty()
+    {
+        let mut words = value.split_whitespace();
+        let program = words.next().unwrap_or("xterm").to_string();
+        return (program, words.map(str::to_string).collect());
+    }
+    for candidate in ["xterm", "alacritty", "kitty"] {
+        if try_exec_resolves(candidate) {
+            return (candidate.to_string(), Vec::new());
+        }
+    }
+    ("xterm".to_string(), Vec::new())
 }
 
 fn launch(entry: &AppEntry) {
@@ -110,9 +141,9 @@ fn launch(entry: &AppEntry) {
         return;
     };
     let mut command = if entry.terminal {
-        let terminal = std::env::var("TERMINAL").unwrap_or_else(|_| "xterm".to_string());
+        let (terminal, prefix) = terminal_program();
         let mut cmd = std::process::Command::new(terminal);
-        cmd.arg("-e").arg(program).args(args);
+        cmd.args(prefix).arg("-e").arg(program).args(args);
         cmd
     } else {
         let mut cmd = std::process::Command::new(program);
@@ -435,6 +466,21 @@ mod tests {
         assert_eq!(names, vec!["Mail Client", "Zebra Mail", "Other"]);
         assert_eq!(filter_apps(&apps, "").len(), 3);
         assert!(filter_apps(&apps, "nope").is_empty());
+    }
+
+    #[test]
+    fn rows_start_with_search_header() {
+        let mut state = LauncherState {
+            all: vec![entry("kitty", "", ""), entry("Other", "", "")],
+            query: String::new(),
+            ..Default::default()
+        };
+        state.rebuild_rows();
+        assert_eq!(state.rows[0], "> type to search");
+        assert_eq!(state.rows[1], "kitty");
+        state.query = "ki".to_string();
+        state.rebuild_rows();
+        assert_eq!(state.rows, vec!["> ki", "kitty"]);
     }
 
     #[test]

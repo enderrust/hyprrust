@@ -430,6 +430,21 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     }
                 }
 
+                // Hovering a launcher row selects it (highlight follows
+                // the pointer); clicks still hit-test independently.
+                if state.input.pointer_on_panel
+                    && state.panel.panel_open
+                    && matches!(
+                        state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                        Some(crate::config::PopupSource::Launcher)
+                    )
+                    && let Some(row) = crate::panel::panel_row_at(state, surface_x, surface_y)
+                    && state.panel.selected_row != row
+                {
+                    state.panel.selected_row = row;
+                    state.panel.panel_dirty = true;
+                }
+
                 // Motion over the panel must not apply bar-local hit testing.
                 if state.input.pointer_on_bar {
                     let hover_popup = hovered.and_then(|index| {
