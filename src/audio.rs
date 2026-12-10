@@ -442,6 +442,12 @@ unsafe fn run(shared: Arc<Mutex<AudioInfo>>, rx: mpsc::Receiver<AudioCmd>) {
         }
 
         if connected && refresh_needed.load(Ordering::Relaxed) && !server_asked {
+            // Subscription refresh: also re-ask sink/source info, or
+            // external volume/mute changes (fn keys, other apps) never
+            // reach the snapshot — the by-name guards below would
+            // otherwise see the same name and skip.
+            sink_asked_for = None;
+            source_asked_for = None;
             server_asked = true;
             server_asked_at = Some(std::time::Instant::now());
             let slots = Box::new(ServerSlots {

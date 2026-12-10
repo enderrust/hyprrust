@@ -202,6 +202,27 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         };
         surface.set_input_region(input_region);
 
+        // Built-in OSD popups inherit the [panel] title ("BLUETOOTH
+        // DEVICES" by default) unless the user defined their own;
+        // retitle those clones for display.
+        let osd_title = match state.panel.popup_name.as_str() {
+            "volume" => Some("Volume"),
+            "brightness" => Some("Brightness"),
+            _ => None,
+        };
+        let user_defined_osd = state
+            .config
+            .popups
+            .iter()
+            .any(|p| p.name == state.panel.popup_name);
+        let osd_panel = match (osd_title, user_defined_osd) {
+            (Some(title), false) => {
+                let mut p = state.config.panel.clone();
+                p.title = title.to_string();
+                Some(p)
+            }
+            _ => None,
+        };
         let (panel, rows): (&crate::config::PanelConfig, &[String]) =
             match state.config.popup(&state.panel.popup_name) {
                 Some((panel, PopupSource::Exec(_))) => (panel, &state.panel.popup_lines),
@@ -218,6 +239,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
                 }
                 None => (&state.config.panel, [].as_slice()),
             };
+        let panel = osd_panel.as_ref().unwrap_or(panel);
 
         draw_panel(
             buffer.mapping.bytes_mut(),
