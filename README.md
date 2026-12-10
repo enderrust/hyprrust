@@ -36,9 +36,10 @@ it should not wake, poll, or hold memory.
   persistent workspace ranges.
 - Multi-output bars with per-output workspace filtering and integer HiDPI
   scaling; optional `bar.outputs` name filter.
-- Native `brightness` (sysfs), `network` (NetworkManager via D-Bus), and
-  `audio` (libpulse worker, also PipeWire) modules; Hyprland `submap` and
-  `keyboard` layout modules.
+- Native `brightness` (sysfs, scroll to adjust), `network`
+  (NetworkManager via D-Bus), and `audio`/`mic` (libpulse worker, also
+  PipeWire) modules; Hyprland `submap` and `keyboard` layout modules, and
+  an `idle` module toggling the Wayland idle inhibitor.
 - Real notification state (hyprrust can own the notification server name,
   with a monitor-count fallback), MPRIS `media` module with `media:*`
   actions, and a StatusNotifier tray (`tray` module, IconPixmap icons).
@@ -159,8 +160,9 @@ restart because the protocol layer is fixed when the surface is created.
 
 Modules are `[[module]]` blocks. Their file order is render order inside the
 `left`, `center`, and `right` zones. Available types are `workspace`, `window`,
-`clock`, `cpu`, `ram`, `temp`, `storage`, `battery`, `bluetooth`,
-`notifications`, `text`, `separator`, and `custom`. Each accepts its own
+`clock`, `cpu`, `ram`, `temp`, `storage`, `battery`, `brightness`,
+`bluetooth`, `notifications`, `network`, `audio`, `mic`, `media`, `tray`,
+`submap`, `keyboard`, `idle`, `text`, `separator`, and `custom`. Each accepts its own
 `format`, `color`, `size`, `weight`, `max_width`, `gap`, and `hide_if_missing`.
 
 Modules can also style themselves as pills (`background`, `padding_x`,
@@ -302,12 +304,12 @@ client against a private `dbus-daemon`; see `src/dbus.rs`.
 
 ## Current limitations
 
-- Integer HiDPI scaling only; fractional scaling is not implemented.
-- The popup panel surface stays on the first output even when triggered
-  from another output's bar.
-- Tray icons come from `IconPixmap` only (no theme `IconName` lookup or
-  dbusmenu popups yet). Blur behind the bar is a Hyprland layerrule in
-  your Hyprland config, not something hyprrust requests at runtime.
+- Fractional scaling uses `wp_fractional_scale_v1` when the compositor
+  offers it, otherwise integer `wl_output.scale`.
+- Tray menus are a basic dbusmenu fetch (flat visible items, click to
+  activate); nested/submenu layouts are flattened. Blur behind the bar
+  is a Hyprland layerrule in your Hyprland config, not something hyprrust
+  requests at runtime.
 - Notifications: hyprrust becomes the notification server when it can own
   `org.freedesktop.Notifications` (tracked entries with expiry and close
   reasons); if another daemon owns the name it falls back to counting

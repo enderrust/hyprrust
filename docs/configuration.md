@@ -198,6 +198,18 @@ An action is one of:
 - `reload_config` re-reads the config file.
 - `toggle_popup:<name>` opens or closes the named popup.
 - `workspace:next` / `workspace:prev` dispatch through `hyprctl`.
+- `media:play|pause|playpause|stop|next|previous` control the MPRIS player.
+- `audio:up` / `audio:down` / `audio:mute` and `mic:up` / `mic:down` /
+  `mic:mute` adjust volume via the audio worker. Scrolling on `audio`,
+  `mic`, and `brightness` modules adjusts them natively.
+- `brightness:up` / `brightness:down` adjust backlight via sysfs.
+- `idle:toggle` toggles the Wayland idle inhibitor (also the default
+  left-click behavior of the `idle` module).
+
+Built-in module types include `brightness`, `network`, `audio`, `mic`,
+`media`, `tray`, `submap`, `keyboard`, and `idle` alongside the original
+set. A popup can use `source = "notifications"` to list live notification
+entries (click dismisses); right-clicking a `tray` icon opens its menu.
 
 ```toml
 [[module]]

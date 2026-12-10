@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Added
+- Fractional HiDPI scaling via `wp_fractional_scale_v1` + viewporter when
+  advertised (integer `wl_output.scale` otherwise).
+- Popup panel now binds to the trigger module's output.
+- `mic` audio-source module, `idle` inhibitor module, and brightness
+  adjustment on scroll / via `brightness:up|down` actions.
+- Notification actions: `ActionInvoked` for the default action on
+  click-dismiss, plus a `source = "notifications"` popup list.
+- Tray `IconName` PNG fallback and dbusmenu context menus
+  (right-click a tray icon).
+
 ## [0.2.0] - 2026-12-10
 
 ### Added
