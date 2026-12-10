@@ -203,7 +203,12 @@ An action is one of:
 - `audio:up` / `audio:down` / `audio:mute` and `mic:up` / `mic:down` /
   `mic:mute` adjust volume via the audio worker. Scrolling on `audio`,
   `mic`, and `brightness` modules adjusts them natively.
-- `brightness:up` / `brightness:down` adjust backlight via sysfs.
+- `brightness:up` / `brightness:down` adjust backlight via sysfs, falling
+  back to logind `SetBrightness` when the sysfs file is not writable. If
+  neither works (typical with a systemd user service, which is outside any
+  logind session scope), install `packaging/90-hyprrust-backlight.rules`
+  to `/etc/udev/rules.d/` once and reload udev rules — the seat user then
+  gets write access through the ACL.
 - `idle:toggle` toggles the Wayland idle inhibitor (also the default
   left-click behavior of the `idle` module).
 

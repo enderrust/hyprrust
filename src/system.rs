@@ -42,6 +42,8 @@ pub(crate) struct SystemBus {
     nm_devices: Vec<String>,
     device_info: std::collections::HashMap<String, NmDevice>,
     ap_info: std::collections::HashMap<String, (String, u8)>,
+    /// Cached logind session object path (for SetBrightness).
+    login_session: Option<String>,
     pub(crate) network: crate::metrics::NetworkInfo,
 }
 
@@ -55,6 +57,7 @@ impl SystemBus {
             nm_devices: Vec::new(),
             device_info: std::collections::HashMap::new(),
             ap_info: std::collections::HashMap::new(),
+            login_session: None,
             network: crate::metrics::NetworkInfo::default(),
         }
     }
@@ -151,6 +154,59 @@ impl SystemBus {
             signature: "ssv",
             body: wire::body_set_bool(interface, property, value),
         });
+    }
+
+    /// Sets backlight via logind (`Session.SetBrightness`), for when the
+    /// sysfs file is not user-writable (the common distro default).
+    pub(crate) fn set_backlight(&mut self, device: &str, raw: u32) {
+        let Some(path) = self.login_session_path() else {
+            return;
+        };
+        let mut body = wire::body_string("backlight");
+        body.extend(wire::body_string(device));
+        body.extend(wire::body_u32(raw));
+        let _ = self.bus.call(&Call {
+            destination: "org.freedesktop.login1",
+            path: &path,
+            interface: "org.freedesktop.login1.Session",
+            member: "SetBrightness",
+            signature: "ssu",
+            body,
+        });
+    }
+
+    /// Logind session object path: from $XDG_SESSION_ID when present,
+    /// else resolved once via `GetSessionByPID` (user services don't
+    /// always inherit the session id env var).
+    fn login_session_path(&mut self) -> Option<String> {
+        if let Some(path) = &self.login_session {
+            return Some(path.clone());
+        }
+        let path = match std::env::var("XDG_SESSION_ID") {
+            Ok(id) if !id.is_empty() => format!("/org/freedesktop/login1/session/{id}"),
+            _ => match self.bus.request(
+                &Call {
+                    destination: "org.freedesktop.login1",
+                    path: "/org/freedesktop/login1",
+                    interface: "org.freedesktop.login1.Manager",
+                    member: "GetSessionByPID",
+                    signature: "u",
+                    body: wire::body_u32(std::process::id()),
+                },
+                Instant::now() + HANDSHAKE_TIMEOUT,
+            ) {
+                Ok(reply) => {
+                    let mut reader = Reader::new(&reply.body, reply.big_endian);
+                    reader.string()?.to_owned()
+                }
+                // User services run under user@<uid>.service, outside any
+                // session scope, so GetSessionByPID misses them. Scan
+                // logind's session files for our user's active session.
+                Err(_) => scan_active_session()?,
+            },
+        };
+        self.login_session = Some(path.clone());
+        Some(path)
     }
 
     fn request_network_refresh(&mut self) {
@@ -354,6 +410,35 @@ fn device_from_dict(
         }
     }
     dev
+}
+
+/// Finds the user's active logind session path by scanning
+/// `/run/systemd/sessions/*` (ID=/USERNAME=/STATE= files).
+fn scan_active_session() -> Option<String> {
+    let user = std::env::var("USER").ok()?;
+    let mut fallback: Option<String> = None;
+    for entry in std::fs::read_dir("/run/systemd/sessions").ok()?.flatten() {
+        let Ok(text) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let field = |key: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(key))
+                .map(str::trim)
+        };
+        if field("USER=") != Some(user.as_str()) {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let Some(id) = file_name.to_str() else {
+            continue;
+        };
+        if field("STATE=") == Some("active") {
+            return Some(format!("/org/freedesktop/login1/session/{id}"));
+        }
+        fallback = Some(format!("/org/freedesktop/login1/session/{id}"));
+    }
+    fallback
 }
 
 fn nm_getall<'a>(path: &'a str, interface: &'a str) -> Call<'a> {

@@ -1,0 +1,5 @@
+# Let the seat user write backlight brightness directly (sysfs), so
+# hyprrust's brightness actions/OSD work from a user service.
+# Install once: sudo install -Dm644 90-hyprrust-backlight.rules /etc/udev/rules.d/
+# then: sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=backlight
+SUBSYSTEM=="backlight", TAG+="uaccess"

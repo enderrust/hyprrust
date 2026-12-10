@@ -339,6 +339,14 @@ impl DbusMonitor {
         }
     }
 
+    /// Sets backlight brightness via logind (fallback when sysfs is not
+    /// user-writable).
+    pub(crate) fn set_backlight(&mut self, device: &str, raw: u32) {
+        if let Some(system) = self.system.as_mut() {
+            system.set_backlight(device, raw);
+        }
+    }
+
     pub(crate) fn pump_system(&mut self) -> bool {
         let Some(mut system) = self.system.take() else {
             return false;

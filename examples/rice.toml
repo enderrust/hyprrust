@@ -117,7 +117,9 @@ format = "%H"
 size = 19
 weight = 600
 color = "$text"
-popup = "dashboard"
+popup = "calendar"
+popup_hover = true
+on_click = "toggle_popup:dashboard"
 
 [[module.modules]]
 type = "clock"
@@ -125,7 +127,9 @@ format = "%M"
 size = 19
 weight = 600
 color = "$muted"
-popup = "dashboard"
+popup = "calendar"
+popup_hover = true
+on_click = "toggle_popup:dashboard"
 
 [[module.modules]]
 type = "battery"
@@ -177,8 +181,9 @@ border_width = 0
 
 [[popup]]
 name = "dashboard"
-source = "exec:~/.config/hyprrust/dashboard.sh"
-title = "DASHBOARD"
+source = "control"
+title = "Dashboard"
+max_rows = 12
 empty = "No data"
 format = "{name}"
 background = "#0a0a0af2"
@@ -216,7 +221,26 @@ muted_color = "$muted"
 name = "media"
 source = "media"
 title = "Media"
+max_rows = 10
 empty = "No media"
+background = "#0a0a0af2"
+border_color = "$border"
+border_width = 1
+radius = 16
+shadow_size = 18
+shadow_color = "#00000090"
+shadow_offset_y = 6
+padding_x = 16
+padding_y = 12
+title_color = "$muted"
+item_color = "$text"
+muted_color = "$muted"
+
+[[popup]]
+name = "calendar"
+source = "calendar"
+title = "Calendar"
+max_rows = 10
 background = "#0a0a0af2"
 border_color = "$border"
 border_width = 1

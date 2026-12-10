@@ -360,7 +360,17 @@ pub fn run(
             }
 
             state.metrics_tick = state.metrics_tick.wrapping_add(1);
-            let needs = MetricNeeds::from_modules(&state.config.runtime_modules);
+            let mut needs = MetricNeeds::from_modules(&state.config.runtime_modules);
+            // The control-center popup and brightness OSD read the
+            // brightness metric even without a brightness module.
+            if state
+                .config
+                .popups
+                .iter()
+                .any(|p| matches!(p.source.trim(), "control" | "brightness"))
+            {
+                needs.include_brightness();
+            }
             let seg = Instant::now();
             let updated_metrics = sample_metrics(
                 &mut state.cpu_prev,

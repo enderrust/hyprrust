@@ -301,6 +301,10 @@ mod graph_history_tests {
 }
 
 impl MetricNeeds {
+    pub(crate) fn include_brightness(&mut self) {
+        self.brightness = true;
+    }
+
     pub(crate) fn from_modules(modules: &[ModuleConfig]) -> Self {
         use MetricKind::*;
         let mut needs = Self::default();
@@ -662,6 +666,26 @@ fn read_brightness(path: &Path) -> Option<u32> {
         return None;
     }
     Some(((current as u64 * 100 + max as u64 / 2) / max as u64).min(100) as u32)
+}
+
+/// Current backlight state: (device name, current raw, max raw).
+pub(crate) fn backlight_state(paths: &mut MetricPaths) -> Option<(String, u32, u32)> {
+    let path = resolve_backlight(paths, None)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let current: u32 = fs::read_to_string(path.join("brightness"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    let max: u32 = fs::read_to_string(path.join("max_brightness"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    Some((name, current, max))
 }
 
 /// Adjusts backlight brightness by `delta` percent (writes sysfs when
