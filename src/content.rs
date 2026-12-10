@@ -253,6 +253,7 @@ pub(crate) fn module_content(
                 ("interface", data.network.interface.as_str()),
                 ("ssid", data.network.ssid.as_str()),
                 ("strength", &data.network.strength.to_string()),
+                ("vpn", if data.network.vpn { "true" } else { "false" }),
             ],
         )),
         ModuleKind::Audio => {
@@ -431,6 +432,10 @@ fn source_content(
                 ));
             }
             if source.starts_with("network.") {
+                // VPN lock indicator: only exists while a VPN is active.
+                if source == "network.vpn" && module.hide_if_missing && !data.network.vpn {
+                    return None;
+                }
                 return Some(fill(
                     format,
                     &[
@@ -438,6 +443,8 @@ fn source_content(
                         ("interface", data.network.interface.as_str()),
                         ("ssid", data.network.ssid.as_str()),
                         ("strength", &data.network.strength.to_string()),
+                        ("vpn", if data.network.vpn { "true" } else { "false" }),
+                        ("vpn", if data.network.vpn { "true" } else { "false" }),
                     ],
                 ));
             }

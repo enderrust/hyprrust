@@ -285,6 +285,15 @@ impl SystemBus {
     }
 
     fn recompute_network(&mut self) {
+        // VPN = any activated TUN (16) / WireGuard (29) device.
+        // Mullvad-style tunnels report Vpn=false in NM, so device
+        // type is the reliable signal (plugin VPNs show up as TUN
+        // devices too).
+        let tunnel_active = self
+            .device_info
+            .values()
+            .any(|d| (d.dtype == 16 || d.dtype == 29) && d.state == 100);
+        let vpn = tunnel_active;
         // Prefer an activated wifi device, then any activated device, then
         // the first wifi/ethernet device we know about.
         let mut best: Option<(&NmDevice, Option<&(String, u8)>)> = None;
@@ -312,8 +321,12 @@ impl SystemBus {
                 interface: dev.interface.clone(),
                 ssid: ap.map(|(s, _)| s.clone()).unwrap_or_default(),
                 strength: ap.map(|(_, v)| *v).unwrap_or(0),
+                vpn,
             },
-            None => crate::metrics::NetworkInfo::default(),
+            None => crate::metrics::NetworkInfo {
+                vpn,
+                ..Default::default()
+            },
         };
     }
 }
