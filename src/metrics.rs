@@ -146,6 +146,8 @@ pub(crate) struct NetworkInfo {
     pub(crate) interface: String,
     pub(crate) ssid: String,
     pub(crate) strength: u8,
+    /// Whether a VPN connection is active (NetworkManager).
+    pub(crate) vpn: bool,
 }
 
 /// Audio snapshot from the PulseAudio-protocol worker.
