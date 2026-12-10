@@ -1,0 +1,8 @@
+# Blank widget: one row per line. Delete rows you do not need.
+# Bindings: sys.cpu sys.ram sys.temp sys.storage sys.battery
+#   sys.brightness sys.gpu sys.cpu_freq wm.workspace wm.title wm.class
+#   clock audio.volume mic.volume network.ssid bluetooth.state
+#   media.title notifications.count privacy.state exec:<command> static:<text>
+
+[[row]]
+text = "Hello from my widget"

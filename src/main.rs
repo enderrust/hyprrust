@@ -37,6 +37,7 @@ mod state;
 mod system;
 mod text;
 mod wayland;
+mod widget;
 mod wire;
 
 use std::{error::Error, io, time::Instant};
@@ -55,6 +56,65 @@ use crate::{
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
+    // CLI subcommands that do not need a Wayland connection.
+    {
+        let args: Vec<String> = std::env::args().collect();
+        match args.get(1).map(|s| s.as_str()) {
+            Some("check") => {
+                let path = args
+                    .get(2)
+                    .map(std::path::PathBuf::from)
+                    .or_else(crate::config::config_path)
+                    .unwrap_or_else(|| std::path::PathBuf::from("config.toml"));
+                return match crate::config::Config::load_from(&path) {
+                    Ok(_) => {
+                        println!("OK {}", path.display());
+                        Ok(())
+                    }
+                    Err(error) => {
+                        eprintln!("{error}");
+                        std::process::exit(1);
+                    }
+                };
+            }
+            Some("widget") if args.get(2).map(|s| s.as_str()) == Some("init") => {
+                let (kind, dest) = (args.get(3).map(|s| s.as_str()), args.get(4));
+                let (kind, dest) = match (kind, dest) {
+                    (Some(k), Some(d)) => (k, d),
+                    _ => {
+                        eprintln!("usage: hyprrust widget init <blank|scaffold|prebuilt> <path>");
+                        std::process::exit(2);
+                    }
+                };
+                let content = match kind {
+                    "blank" => include_str!("../examples/widgets/blank.toml"),
+                    "scaffold" => include_str!("../examples/widgets/scaffold.toml"),
+                    "prebuilt" => include_str!("../examples/widgets/prebuilt.toml"),
+                    other => {
+                        eprintln!("unknown widget template: {other}");
+                        std::process::exit(2);
+                    }
+                };
+                std::fs::write(dest, content)?;
+                println!("wrote {dest}");
+                return Ok(());
+            }
+            Some("--preview") => {
+                let Some(out) = args.get(2) else {
+                    eprintln!("usage: hyprrust --preview <out.png> [config]");
+                    std::process::exit(2);
+                };
+                let cfg = args
+                    .get(3)
+                    .map(std::path::PathBuf::from)
+                    .or_else(crate::config::config_path)
+                    .unwrap_or_else(|| std::path::PathBuf::from("config.toml"));
+                return crate::widget::preview(&cfg, std::path::Path::new(out));
+            }
+            _ => {}
+        }
+    }
+
     install_signal_handlers();
 
     let (config_path, config, config_error, config_mtime) = config::load_startup();

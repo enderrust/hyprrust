@@ -433,3 +433,29 @@ into glyph coverage.
   container. One named popup is open at a time.
 - Unknown keys and module types are rejected, so a typo cannot silently change
   the bar.
+
+## Widget files
+
+A module can load a declarative widget file with `widget = "path.toml"`
+(relative to the config file's directory). The host module becomes a
+styled group pill; each `[[row]]` becomes a module inside it, reusing all
+bindings (`sys.*`, `wm.*`, `clock`, `audio.*`, `mic.*`, `network.*`,
+`media.*`, `notifications.*`, `bluetooth.state`, `privacy.*`, `exec:`,
+`static:`), formats, state rules, and actions. Widget files share the
+config's `[vars]` (their own `[vars]` wins on conflicts).
+
+```toml
+[[module]]
+zone = "right"
+type = "group"
+widget = "widgets/system.toml"
+background = "#17211b"
+radius = 12
+```
+
+Starter templates live in `examples/widgets/` (`blank`, `scaffold`,
+`prebuilt`). CLI helpers:
+
+- `hyprrust widget init <blank|scaffold|prebuilt> <path>` — copy a template.
+- `hyprrust check [config]` — validate config + widgets without Wayland.
+- `hyprrust --preview <out.png> [config]` — render the bar offscreen to PNG.
