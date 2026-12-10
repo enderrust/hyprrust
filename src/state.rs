@@ -137,6 +137,9 @@ pub(crate) struct State {
     pub(crate) histories: Vec<std::collections::VecDeque<u8>>,
     /// Signature of all configured clock formats, used to detect changes.
     pub(crate) clock: String,
+    /// Formatted clock strings by format pattern, refreshed on the tick so
+    /// redraws between ticks do not re-run strftime.
+    pub(crate) clock_cache: std::collections::HashMap<String, String>,
     pub(crate) metrics: SystemMetrics,
     /// Tick counter that paces slow metric reads.
     pub(crate) metrics_tick: u64,
@@ -224,6 +227,15 @@ impl State {
             .iter()
             .find(|(m, left, right, _)| *m == module && x >= *left as f64 && x <= *right as f64)
             .map(|(_, _, _, item)| *item)
+    }
+
+    /// Scale of the output the (single) panel surface lives on: the first bar's.
+    pub(crate) fn panel_scale(&self) -> u32 {
+        self.bars
+            .first()
+            .map(|b| self.output_scale(b.id).max(1) as u32)
+            .or_else(|| self.outputs.first().map(|o| o.scale.max(1) as u32))
+            .unwrap_or(1)
     }
 
     pub(crate) fn output_scale(&self, id: u32) -> i32 {

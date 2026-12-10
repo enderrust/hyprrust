@@ -73,6 +73,7 @@ fn run(shared: Arc<Mutex<AudioInfo>>, rx: mpsc::Receiver<AudioCmd>) {
     };
     let mut connected = false;
     let mut server_asked = false;
+    let mut server_asked_at: Option<std::time::Instant> = None;
     let mut sink_asked_for: Option<String> = None;
 
     loop {
@@ -122,8 +123,21 @@ fn run(shared: Arc<Mutex<AudioInfo>>, rx: mpsc::Receiver<AudioCmd>) {
             }
         }
 
+        // Retry the server-info query if it produced no sink name within
+        // 2 s (empty name, lost reply) instead of latching forever.
+        if server_asked
+            && server_asked_at.is_some_and(|at| at.elapsed() > std::time::Duration::from_secs(2))
+            && sink_name.lock().map(|g| g.is_none()).unwrap_or(false)
+        {
+            server_asked = false;
+            server_asked_at = None;
+            sink_asked_for = None;
+            refresh_needed.store(true, Ordering::Relaxed);
+        }
+
         if connected && refresh_needed.load(Ordering::Relaxed) && !server_asked {
             server_asked = true;
+            server_asked_at = Some(std::time::Instant::now());
             let slot = sink_name.clone();
             let _ = context.introspect().get_server_info(move |info| {
                 if let Ok(mut guard) = slot.lock() {
@@ -176,11 +190,15 @@ fn run(shared: Arc<Mutex<AudioInfo>>, rx: mpsc::Receiver<AudioCmd>) {
             refresh_needed.store(false, Ordering::Relaxed);
         }
 
-        match mainloop.iterate(false) {
-            libpulse_binding::mainloop::standard::IterateResult::Success(_) => {}
-            libpulse_binding::mainloop::standard::IterateResult::Quit(_) => return,
-            libpulse_binding::mainloop::standard::IterateResult::Err(_) => return,
+        // Block in poll with a 250 ms timeout: pulse events wake us
+        // immediately, commands are applied within one timeout at worst.
+        // (iterate(false) + sleep polling burned ~50 wakeups/sec.)
+        match mainloop.prepare(Some(libpulse_binding::time::MicroSeconds(250_000))) {
+            Ok(()) => {
+                let _ = mainloop.poll();
+                let _ = mainloop.dispatch();
+            }
+            Err(_) => return,
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }

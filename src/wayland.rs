@@ -473,10 +473,12 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, PanelRole> for State {
                     return;
                 }
 
+                let scale = state.panel_scale();
+                let (bw, bh) = (width.saturating_mul(scale), height.saturating_mul(scale));
                 let needs_buffer = state
                     .panel_buffer
                     .as_ref()
-                    .is_none_or(|buffer| buffer.width != width || buffer.height != height);
+                    .is_none_or(|buffer| buffer.width != bw || buffer.height != bh);
 
                 if needs_buffer {
                     // Hyprland sends an initial full-size configure before the
@@ -487,7 +489,7 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, PanelRole> for State {
 
                     // `create_buffer` borrows `state` immutably; the take above
                     // released the mutable borrow of the buffer field.
-                    match create_buffer(state, width, height, qh, PanelRole) {
+                    match create_buffer(state, bw, bh, qh, PanelRole) {
                         Ok(buffer) => {
                             state.panel_buffer = Some(buffer);
                             state.panel_released = true;

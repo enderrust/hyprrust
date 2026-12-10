@@ -8,13 +8,17 @@ use crate::{
 };
 
 /// Resolves an icon prefix, including fixed level ramps and `{value}`.
-pub(crate) fn resolve_icon(module: &ModuleConfig, data: &BarData<'_>) -> Option<String> {
+pub(crate) fn resolve_icon(
+    module: &ModuleConfig,
+    _data: &BarData<'_>,
+    value: Option<u32>,
+) -> Option<String> {
     if let Some(levels) = module
         .icon_levels
         .as_ref()
         .filter(|levels| !levels.is_empty())
     {
-        let level = metric_value(module, data)
+        let level = value
             .map(|value| (value / 10) as usize)
             .unwrap_or(0)
             .min(levels.len() - 1);
@@ -22,9 +26,7 @@ pub(crate) fn resolve_icon(module: &ModuleConfig, data: &BarData<'_>) -> Option<
     }
 
     let icon = module.icon.as_deref()?;
-    let value = metric_value(module, data)
-        .map(|value| value.to_string())
-        .unwrap_or_default();
+    let value = value.map(|value| value.to_string()).unwrap_or_default();
     Some(fill(icon, &[("value", &value)]))
 }
 
@@ -160,7 +162,12 @@ pub(crate) fn module_content(
                     .to_string(),
             )
         }
-        ModuleKind::Clock => Some(crate::metrics::format_clock(format)),
+        ModuleKind::Clock => Some(
+            data.clock_cache
+                .get(format)
+                .cloned()
+                .unwrap_or_else(|| crate::metrics::format_clock(format)),
+        ),
         ModuleKind::Cpu => metric(format, data.metrics.cpu, module.hide_if_missing),
         ModuleKind::Ram => metric(format, data.metrics.ram, module.hide_if_missing),
         ModuleKind::Temp => metric(format, data.metrics.temp, module.hide_if_missing),

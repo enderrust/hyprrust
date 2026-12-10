@@ -165,7 +165,8 @@ pub(crate) struct TrayIcon {
     pub(crate) title: String,
     pub(crate) width: u32,
     pub(crate) height: u32,
-    pub(crate) rgba: Vec<u8>,
+    /// Shared so snapshots/frames clone the pointer, not the pixels.
+    pub(crate) rgba: std::rc::Rc<Vec<u8>>,
 }
 
 /// Metrics that configured modules actually display.

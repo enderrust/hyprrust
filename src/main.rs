@@ -28,6 +28,7 @@ mod metrics;
 mod panel;
 mod render;
 mod runtime;
+mod session;
 mod shm;
 mod state;
 mod text;
@@ -144,6 +145,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         },
         histories,
         clock,
+        clock_cache: Default::default(),
         metrics: initial_metrics,
         metrics_tick: 0,
         tick_interval: event_tick,
