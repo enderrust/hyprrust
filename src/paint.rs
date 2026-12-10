@@ -234,6 +234,7 @@ pub(crate) fn blend_pixel(
 /// Draws a circular progress ring: a faint full track plus a filled arc
 /// starting at 12 o'clock sweeping clockwise by `fraction` of the circle.
 /// Like quickshell's circular resource indicators (icon sits in the middle).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_arc_ring(
     pixels: &mut [u8],
     buffer_width: u32,
