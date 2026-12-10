@@ -442,36 +442,38 @@ pub(crate) fn draw_run(
     };
 
     if run.render == RenderKind::Circle && run.icon_width > 0 {
-        // Ring around the icon (drawn first, icon sits in the middle).
-        // Radius is clamped to the run box so the ring never peaks
-        // outside its pill on either axis.
-        let glyph_w = run.icon_width.saturating_sub(4);
-        let cx = text_x.saturating_add(glyph_w / 2) as i32;
-        let cy = pill_y.saturating_add(run.height / 2) as i32;
-        let want = (run.style.size * 0.85).ceil() as i32;
-        let fit = [
-            cx - run.x as i32,
-            (run.x + run.width) as i32 - cx,
-            cy - pill_y as i32,
-            (pill_y + run.height) as i32 - cy,
-        ]
-        .into_iter()
-        .min()
-        .unwrap_or(0)
-        .max(0);
-        let radius = want.min(fit);
+        // Ring around the icon's ink box (drawn first, icon in the middle).
+        // Center/radius come from the rasterized glyph itself, not its
+        // advance box — nerd-font icons ink wider than their advance.
         let thickness = ((line_height / 6).max(2)) as i32;
-        crate::paint::draw_arc_ring(
-            pixels,
-            width,
-            height,
-            cx,
-            cy,
-            radius,
-            thickness,
-            run.fraction.unwrap_or(0.0),
-            color,
-        );
+        if let Some(icon_text) = run.icon.as_deref().filter(|i| !i.is_empty())
+            && let Some((cx, cy, half_diag)) =
+                text.glyph_ink_center(icon_text, run.style, run.family.as_deref(), text_x, text_y)
+        {
+            // Clamp to the run box so the ring never peaks outside.
+            let fit = [
+                cx - run.x as i32,
+                (run.x + run.width) as i32 - cx,
+                cy - pill_y as i32,
+                (pill_y + run.height) as i32 - cy,
+            ]
+            .into_iter()
+            .min()
+            .unwrap_or(0)
+            .max(0);
+            let radius = (half_diag + thickness + 1).min(fit);
+            crate::paint::draw_arc_ring(
+                pixels,
+                width,
+                height,
+                cx,
+                cy,
+                radius,
+                thickness,
+                run.fraction.unwrap_or(0.0),
+                color,
+            );
+        }
     }
 
     if let Some(icon) = run.icon.as_deref().filter(|icon| !icon.is_empty()) {
@@ -791,7 +793,7 @@ fn build_run(
         .max(spx(module.bar_height.unwrap_or(0), scale));
     // Circle rows need room for the ring around the icon.
     let height = if render == RenderKind::Circle {
-        height.max((style.size * 1.8).ceil() as u32)
+        height.max((style.size * 2.4).ceil() as u32)
     } else {
         height
     };
