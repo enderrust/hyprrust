@@ -5,6 +5,7 @@
 use std::time::{Duration, Instant};
 
 use crate::{
+    bus::HANDSHAKE_TIMEOUT,
     dbus::{
         DbusMonitor, MediaPlayer, NotifEntry, SessionPending, TrayEntry, cap_device_label,
         parse_dict_message,
@@ -220,6 +221,45 @@ impl DbusMonitor {
         false
     }
 
+    /// Enumerates MPRIS players already on the bus (startup/reconnect),
+    /// so players that never emit a change signal still show up.
+    pub(crate) fn enumerate_players(&mut self) {
+        let names = {
+            let Some(bus) = self.session.as_mut() else {
+                return;
+            };
+            let reply = bus.request(
+                &Call {
+                    destination: "org.freedesktop.DBus",
+                    path: "/org/freedesktop/DBus",
+                    interface: "org.freedesktop.DBus",
+                    member: "ListNames",
+                    signature: "",
+                    body: Vec::new(),
+                },
+                Instant::now() + HANDSHAKE_TIMEOUT,
+            );
+            let Ok(reply) = reply else {
+                return;
+            };
+            let mut reader = Reader::new(&reply.body, reply.big_endian);
+            let Some(names) = reader.array_strings() else {
+                return;
+            };
+            names
+                .into_iter()
+                .filter(|name| {
+                    name.starts_with("org.mpris.MediaPlayer2.")
+                        && *name != "org.mpris.MediaPlayer2.playerctld"
+                })
+                .map(str::to_owned)
+                .collect::<Vec<String>>()
+        };
+        for name in names {
+            self.request_media_refresh(&name);
+        }
+    }
+
     fn request_media_refresh(&mut self, service: &str) -> bool {
         if !self.media_players.iter().any(|p| p.service == service) {
             self.media_players.push(MediaPlayer {
@@ -290,14 +330,12 @@ impl DbusMonitor {
         if message.kind != wire::METHOD_RETURN {
             return false;
         }
-        let Some(dict) = parse_dict_message(message) else {
-            return false;
-        };
+        let dict = parse_dict_message(message);
         let Some(player) = self.media_players.iter_mut().find(|p| p.service == service) else {
             return false;
         };
         let before = player.info.clone();
-        for (key, value) in &dict {
+        for (key, value) in dict.as_deref().unwrap_or(&[]) {
             match (key.as_str(), value) {
                 ("PlaybackStatus", Basic::Text(v)) => {
                     player.info.status = (*v).to_owned();
@@ -741,6 +779,34 @@ fn parse_notify(reader: &mut Reader<'_>) -> Option<NotifyParsed> {
 /// outer `a{sv}` reader surfaces `Metadata` as `Other` (its value is a
 /// nested `a{sa{sv}}`), so walk the dictionary manually and parse that one
 /// entry with a nested dictionary read.
+/// Rows for the `source = "media"` hover popup: title, artist, and a
+/// status line (quickshell's media hover card).
+pub(crate) fn media_popup_rows(media: &crate::metrics::MediaInfo) -> Vec<String> {
+    if media.title.is_empty() && media.status.is_empty() {
+        return vec!["No media".to_owned()];
+    }
+    let mut rows = vec![media.title.clone()];
+    if !media.artist.is_empty() {
+        rows.push(media.artist.clone());
+    }
+    let mut status = match media.status.as_str() {
+        "playing" => "Playing".to_owned(),
+        "paused" => "Paused".to_owned(),
+        "stopped" => "Stopped".to_owned(),
+        other => other.to_owned(),
+    };
+    if !media.player.is_empty() && !media.player.starts_with(':') {
+        status.push_str(" · ");
+        status.push_str(&media.player);
+    }
+    if media.length > 0.0 {
+        let pct = (media.position / media.length * 100.0).round() as i64;
+        status.push_str(&format!(" · {pct}%"));
+    }
+    rows.push(status);
+    rows
+}
+
 fn parse_metadata(body: &[u8], big_endian: bool) -> Option<(String, String, f64)> {
     let mut reader = wire::Reader::new(body, big_endian);
     reader.align(8)?;
@@ -761,8 +827,14 @@ fn parse_metadata(body: &[u8], big_endian: bool) -> Option<(String, String, f64)
                     ("xesam:title", Basic::Texts(texts)) => {
                         title = texts.first().copied().unwrap_or_default().to_owned();
                     }
+                    ("xesam:title", Basic::Text(v)) => {
+                        title = (*v).to_owned();
+                    }
                     ("xesam:artist", Basic::Texts(texts)) => {
                         artist = texts.first().copied().unwrap_or_default().to_owned();
+                    }
+                    ("xesam:artist", Basic::Text(v)) => {
+                        artist = (*v).to_owned();
                     }
                     ("mpris:length", Basic::Long(micros)) => {
                         length = (*micros).max(0) as f64 / 1_000_000.0;
@@ -1031,10 +1103,12 @@ mod tests {
         outer.extend_from_slice(&[0u8; 4]);
         pad(&mut outer, 8);
         let inner_start = outer.len();
-        for (k, vals) in [
-            ("xesam:title", vec!["My Song"]),
-            ("xesam:artist", vec!["The Band"]),
-        ] {
+        // xesam:title is a plain string per spec (some players send `as`).
+        pad(&mut outer, 8);
+        put_str(&mut outer, "xesam:title");
+        put_sig(&mut outer, "s");
+        put_str(&mut outer, "My Song");
+        for (k, vals) in [("xesam:artist", vec!["The Band"])] {
             pad(&mut outer, 8);
             put_str(&mut outer, k);
             put_sig(&mut outer, "as");

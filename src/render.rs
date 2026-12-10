@@ -195,6 +195,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
                 Some((panel, PopupSource::Static(lines))) => (panel, lines),
                 Some((panel, PopupSource::Bluetooth)) => (panel, &state.bluetooth_devices),
                 Some((panel, PopupSource::Notifications)) => (panel, &state.notif_rows),
+                Some((panel, PopupSource::Media)) => (panel, &state.media_rows),
                 None if state.panel.popup_name == "__tray_menu" => {
                     (&state.config.panel, &state.tray_menu_rows)
                 }

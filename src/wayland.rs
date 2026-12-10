@@ -816,6 +816,7 @@ pub fn pump_session_bus(state: &mut State, qh: &QueueHandle<State>) {
     state.notif_latest = latest;
     state.notif_rows = rows;
     state.media = media;
+    state.media_rows = crate::session::media_popup_rows(&state.media);
     if tray != state.tray_icons {
         state.tray_icons = tray;
     }

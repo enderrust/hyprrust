@@ -489,7 +489,19 @@ impl<'a> Reader<'a> {
 
     /// Reads one `a{sv}` dictionary at the cursor.
     pub(crate) fn dict(&mut self) -> Option<Vec<(String, Basic<'a>)>> {
-        self.align(8)?;
+        // Spec senders 8-align the array length field; godbus writes it
+        // at 4-alignment with no pre-padding. Try spec first, then the
+        // godbus layout, restoring the cursor between attempts.
+        let save = self.pos;
+        if let Some(v) = self.dict_aligned(8) {
+            return Some(v);
+        }
+        self.pos = save;
+        self.dict_aligned(4)
+    }
+
+    fn dict_aligned(&mut self, pre_align: usize) -> Option<Vec<(String, Basic<'a>)>> {
+        self.align(pre_align)?;
         let len = self.u32()? as usize;
         let end = self.pos.checked_add(len)?;
         let mut out = Vec::new();
@@ -502,7 +514,20 @@ impl<'a> Reader<'a> {
                 return None;
             }
         }
-        (self.pos == end).then_some(out)
+        // Some senders (godbus) write the array length excluding the
+        // padding after the length field, so the walk can overshoot
+        // the computed end by up to 7 bytes. Accept that; truncated
+        // entries already failed via `?` above.
+        (self.pos >= end && self.pos <= end + 7).then_some(out)
+    }
+
+    fn peek_u32(&self, at: usize) -> Option<u32> {
+        let bytes: [u8; 4] = self.data.get(at..at + 4)?.try_into().ok()?;
+        Some(if self.big_endian {
+            u32::from_be_bytes(bytes)
+        } else {
+            u32::from_le_bytes(bytes)
+        })
     }
 
     /// Reads a string or object path.
@@ -564,9 +589,34 @@ impl<'a> Reader<'a> {
                 self.skip(inner.as_bytes())?;
             }
             b'a' => {
-                let len = self.u32()? as usize;
-                self.align(alignment(*signature.get(1)?))?;
-                self.take(len)?;
+                // Two array layouts exist in the wild: spec (padding to
+                // element alignment before the length field, length
+                // includes the padding after it) and godbus (length at
+                // 4-alignment, length excludes padding). Spec padding
+                // reads as a zero length at the 4-aligned spot.
+                let elem_align = alignment(*signature.get(1)?);
+                let align_up = |p: usize, a: usize| p + (a - p % a) % a;
+                let len_at = align_up(self.pos, 4);
+                let eight_at = align_up(self.pos, elem_align);
+                let cur = self.peek_u32(len_at);
+                let spec = if eight_at != len_at {
+                    self.peek_u32(eight_at)
+                } else {
+                    None
+                };
+                if matches!((cur, spec), (Some(0), Some(n)) if n > 0) {
+                    self.pos = eight_at;
+                    let n = self.u32()? as usize;
+                    let after_len = self.pos;
+                    self.align(elem_align)?;
+                    let pad_after = self.pos - after_len;
+                    self.take(n.checked_sub(pad_after)?)?;
+                } else {
+                    self.pos = len_at;
+                    let len = self.u32()? as usize;
+                    self.align(elem_align)?;
+                    self.take(len)?;
+                }
             }
             b'(' | b'{' => {
                 self.align(8)?;
@@ -720,6 +770,93 @@ mod tests {
     }
 
     #[test]
+    fn dict_parses_mpris_getall_shape() {
+        fn put_sig(buf: &mut Vec<u8>, s: &str) {
+            buf.push(s.len() as u8);
+            buf.extend_from_slice(s.as_bytes());
+            buf.push(0);
+        }
+        fn put_i64(buf: &mut Vec<u8>, v: i64) {
+            pad(buf, 8);
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        fn put_f64(buf: &mut Vec<u8>, v: f64) {
+            pad(buf, 8);
+            buf.extend_from_slice(&v.to_bits().to_le_bytes());
+        }
+        let mut buf: Vec<u8> = Vec::new();
+        pad(&mut buf, 8);
+        let len_at = buf.len();
+        buf.extend_from_slice(&[0u8; 4]);
+        pad(&mut buf, 8);
+        let start = buf.len();
+        let entry = |buf: &mut Vec<u8>| pad(buf, 8);
+        entry(&mut buf);
+        put_string(&mut buf, "MinimumRate");
+        put_sig(&mut buf, "d");
+        put_f64(&mut buf, 1.0);
+        entry(&mut buf);
+        put_string(&mut buf, "CanGoNext");
+        put_sig(&mut buf, "b");
+        put_u32(&mut buf, 1);
+        entry(&mut buf);
+        put_string(&mut buf, "Position");
+        put_sig(&mut buf, "x");
+        put_i64(&mut buf, 0);
+        entry(&mut buf);
+        put_string(&mut buf, "PlaybackStatus");
+        put_sig(&mut buf, "s");
+        put_string(&mut buf, "Playing");
+        entry(&mut buf);
+        put_string(&mut buf, "Volume");
+        put_sig(&mut buf, "d");
+        put_f64(&mut buf, 1.0);
+        // Metadata a{sv}
+        entry(&mut buf);
+        put_string(&mut buf, "Metadata");
+        put_sig(&mut buf, "a{sv}");
+        let inner_len_at = buf.len();
+        buf.extend_from_slice(&[0u8; 4]);
+        pad(&mut buf, 8);
+        let inner_start = buf.len();
+        entry(&mut buf);
+        put_string(&mut buf, "xesam:artist");
+        put_sig(&mut buf, "as");
+        let mut els = Vec::new();
+        put_string(&mut els, "user546960697");
+        put_u32(&mut buf, els.len() as u32);
+        buf.extend_from_slice(&els);
+        entry(&mut buf);
+        put_string(&mut buf, "mpris:length");
+        put_sig(&mut buf, "x");
+        put_i64(&mut buf, 169_000_000);
+        entry(&mut buf);
+        put_string(&mut buf, "mpris:trackid");
+        put_sig(&mut buf, "o");
+        put_string(&mut buf, "/");
+        entry(&mut buf);
+        put_string(&mut buf, "xesam:title");
+        put_sig(&mut buf, "s");
+        put_string(&mut buf, "My Song");
+        let inner_len = (buf.len() - (inner_len_at + 4)) as u32;
+        buf[inner_len_at..inner_len_at + 4].copy_from_slice(&inner_len.to_le_bytes());
+        let _ = inner_start;
+        let total_len = (buf.len() - (len_at + 4)) as u32;
+        let _ = start;
+        buf[len_at..len_at + 4].copy_from_slice(&total_len.to_le_bytes());
+
+        let mut r = Reader::new(&buf, false);
+        let dict = r
+            .dict()
+            .expect("goosemusic-shaped GetAll dict should parse");
+        let get = |key: &str| dict.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        assert_eq!(get("PlaybackStatus"), Some(&Basic::Text("Playing")));
+        assert!(matches!(get("Position"), Some(Basic::Long(0))));
+        assert!(matches!(get("Metadata"), Some(Basic::Other)));
+        assert!(matches!(get("MinimumRate"), Some(Basic::Double(v)) if *v == 1.0));
+    }
+
+    #[test]
     fn skip_walks_nested_types() {
         // a{sv} with one entry: "k" => variant(u32 5), then a trailing u32 7.
         let mut data = Vec::new();
@@ -734,6 +871,31 @@ mod tests {
         put_u32(&mut data, 7);
 
         let mut reader = Reader::new(&data, false);
+        reader.skip(b"a{sv}").unwrap();
+        assert_eq!(reader.u32(), Some(7));
+    }
+
+    #[test]
+    fn skip_walks_spec_style_array() {
+        // Spec style: pad to 8 before the length field; length counts
+        // the padding after the length field too.
+        let mut data = Vec::new();
+        put_u32(&mut data, 99); // prefix so the array starts at offset 4
+        let mut entries = Vec::new();
+        pad(&mut entries, 8);
+        put_string(&mut entries, "k");
+        entries.extend_from_slice(&[1, b'u', 0]);
+        put_u32(&mut entries, 5);
+        pad(&mut data, 8); // padding before the length field
+        // length = pad-after-length bytes + entries
+        let after_len_pad = (8 - (data.len() + 4) % 8) % 8;
+        put_u32(&mut data, (after_len_pad + entries.len()) as u32);
+        pad(&mut data, 8);
+        data.extend_from_slice(&entries);
+        put_u32(&mut data, 7);
+
+        let mut reader = Reader::new(&data, false);
+        reader.take(4).unwrap(); // skip the prefix, array starts at 4
         reader.skip(b"a{sv}").unwrap();
         assert_eq!(reader.u32(), Some(7));
     }
