@@ -305,7 +305,7 @@ pub(crate) fn draw_run(
         return;
     }
 
-    if run.groups.is_empty() {
+    if run.groups.is_empty() || (run.kind == ModuleKind::Workspace && run.background.a > 0) {
         let background = if run.hovered {
             run.hover_background.unwrap_or(run.background)
         } else {
