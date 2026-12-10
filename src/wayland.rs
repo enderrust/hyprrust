@@ -633,7 +633,7 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, BarRole> for State {
                     return;
                 }
 
-                let scale = state.bar_scale(role.id);
+                let scale = state.bar_scale(role.id) * state.bar_supersample(role.id);
                 let (bw, bh) = (
                     (width as f32 * scale).round().max(1.0) as u32,
                     (height as f32 * scale).round().max(1.0) as u32,
@@ -1098,9 +1098,10 @@ pub(crate) fn apply_bar_geometry(state: &mut State) {
             .as_ref()
             .map(|c| c.bar.clone())
             .unwrap_or_else(|| config.bar.clone());
+        let ss = state.bar_supersample(state.bars[idx].id);
         let (want_w, want_h) = (
-            (bar_cfg.width as f32 * scale).round() as u32,
-            (bar_cfg.height as f32 * scale).round() as u32,
+            (bar_cfg.width as f32 * scale * ss).round() as u32,
+            (bar_cfg.height as f32 * scale * ss).round() as u32,
         );
         let (top, right, bottom, left) = bar_margins(&crate::config::Config {
             bar: bar_cfg.clone(),

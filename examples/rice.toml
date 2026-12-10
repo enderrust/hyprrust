@@ -22,6 +22,7 @@ gap = 6
 radius = 0
 layer = "overlay"
 exclusive_zone = 48
+supersample = 2
 background = "#00000000"
 border_width = 0
 border_color = "#00000000"
@@ -96,6 +97,12 @@ radius = 0
 border_width = 0
 
 [[module.modules]]
+type = "separator"
+width = 20
+height = 1
+color = "$border"
+
+[[module.modules]]
 type = "group"
 widget = "widgets/media.toml"
 background = "#00000000"
@@ -121,6 +128,20 @@ color = "$muted"
 popup = "dashboard"
 
 [[module.modules]]
+type = "battery"
+hide_if_missing = true
+render = "bar"
+width = 34
+icon_levels = ["\uf244", "\uf244", "\uf243", "\uf243", "\uf242", "\uf242", "\uf242", "\uf241", "\uf241", "\uf240", "\uf240"]
+icon_color = "$text"
+color = "$text"
+format = " "
+
+[[module.modules.state]]
+when = "value < 20"
+color = "$error"
+
+[[module.modules]]
 type = "submap"
 format = " {submap} "
 color = "$on_primary"
@@ -136,11 +157,14 @@ type = "group"
 background = "$layer1"
 border_color = "$border"
 border_width = 1
-radius = 12
+radius = 999
 padding_x = 5
 padding_y = 8
 inner_gap = 10
 gap = 4
+
+[[module.modules]]
+type = "tray"
 
 [[module.modules]]
 type = "group"
@@ -150,56 +174,6 @@ padding_x = 0
 padding_y = 0
 radius = 0
 border_width = 0
-
-
-
-
-
-[[module]]
-zone = "right"
-type = "group"
-background = "$layer1"
-border_color = "$border"
-border_width = 1
-radius = 12
-padding_x = 5
-padding_y = 8
-inner_gap = 10
-gap = 4
-
-[[module.modules]]
-type = "battery"
-hide_if_missing = true
-render = "bar"
-width = 34
-icon_levels = ["\uf244", "\uf244", "\uf243", "\uf243", "\uf242", "\uf242", "\uf242", "\uf241", "\uf241", "\uf240", "\uf240"]
-icon_color = "$text"
-color = "$text"
-format = " "
-
-[[module.modules.state]]
-when = "value < 20"
-color = "$error"
-
-[[module.modules]]
-type = "notifications"
-family = "JetBrainsMono Nerd Font"
-icon = "\uf0f3"
-format = "{count}"
-size = 15
-color = "$text"
-icon_color = "$text"
-popup = "alerts"
-
-[[module.modules]]
-type = "keyboard"
-format = "{layout}"
-uppercase = true
-max_chars = 2
-color = "$muted"
-
-[[module.modules]]
-type = "tray"
 
 [[popup]]
 name = "dashboard"

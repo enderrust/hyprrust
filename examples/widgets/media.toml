@@ -1,20 +1,18 @@
-# Media widget (inspired by quickshell ii Media): title + artist rows.
-# Hidden when nothing is playing. Click toggles play/pause.
+# Media widget (copied from quickshell ii VerticalMedia): a circular
+# progress ring showing playback position, music-note icon in the
+# middle. No title text in the bar. Left/middle click toggles
+# play/pause, right click skips to next track.
 
 [[row]]
 source = "media.title"
+render = "circle"
+height = 40
 icon = "\uf001"
-icon_color = "$text"
+icon_color = "$muted"
+size = 15
 family = "JetBrainsMono Nerd Font"
-format = "{title}"
-max_width = 220
+format = " "
 color = "$text"
-hide_if_missing = true
 on_click = "media:playpause"
-
-[[row]]
-source = "media.artist"
-format = "{artist}"
-color = "$muted"
-hide_if_missing = true
-on_click = "media:playpause"
+on_middle_click = "media:playpause"
+on_right_click = "media:next"

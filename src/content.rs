@@ -316,6 +316,7 @@ pub(crate) fn module_content(
             };
             Some(fill(format, &[("state", state)]))
         }
+        ModuleKind::Notifications if module.hide_if_missing && data.notifications == 0 => None,
         ModuleKind::Notifications => Some(fill(
             format,
             &[
@@ -368,6 +369,10 @@ fn source_content(
                 );
             }
             if source.starts_with("audio.") {
+                // QS-style muted indicator: only exists while muted.
+                if source == "audio.muted" && module.hide_if_missing && !data.audio.muted {
+                    return None;
+                }
                 return Some(fill(
                     format,
                     &[
@@ -388,6 +393,9 @@ fn source_content(
                 ));
             }
             if source.starts_with("mic.") {
+                if source == "mic.muted" && module.hide_if_missing && !data.audio.source_muted {
+                    return None;
+                }
                 return Some(fill(
                     format,
                     &[
@@ -432,7 +440,13 @@ fn source_content(
                     ],
                 ));
             }
+            if source == "keyboard.layout" {
+                return Some(fill(format, &[("layout", &transform(module, data.layout))]));
+            }
             if source.starts_with("notifications.") {
+                if module.hide_if_missing && data.notifications == 0 {
+                    return None;
+                }
                 return Some(fill(
                     format,
                     &[

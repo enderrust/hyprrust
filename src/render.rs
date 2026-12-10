@@ -60,7 +60,8 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         if !plan.draw_bar {
             continue;
         }
-        let scale = state.bar_scale(out_id);
+        let supersample = state.bar_supersample(out_id);
+        let scale = state.bar_scale(out_id) * supersample;
         let Some(surface) = state.bars[idx].surface.clone() else {
             continue;
         };
@@ -108,6 +109,27 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             scale,
             vertical,
         );
+        // Hitboxes were recorded in (possibly supersampled) buffer
+        // pixels; normalize them back to the unsupersampled scale so
+        // pointer hit-testing and panel anchoring are unchanged.
+        let mut layout = layout;
+        if supersample > 1.0 {
+            let norm = |v: u32| (v as f32 / supersample).round() as u32;
+            for (_, l, t, r, b) in &mut layout.module_boxes {
+                *l = norm(*l);
+                *t = norm(*t);
+                *r = norm(*r);
+                *b = norm(*b);
+            }
+            for (_, l, r, _) in &mut layout.tray_boxes {
+                *l = norm(*l);
+                *r = norm(*r);
+            }
+            for (l, r) in &mut layout.bluetooth_boxes {
+                *l = norm(*l);
+                *r = norm(*r);
+            }
+        }
         if let Some(vp) = viewport.as_ref() {
             vp.set_source(0.0, 0.0, buffer.width as f64, buffer.height as f64);
             vp.set_destination(logical.0 as i32, logical.1 as i32);

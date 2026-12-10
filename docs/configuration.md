@@ -45,6 +45,7 @@ The file is checked once per second while the bar runs.
 | `background` | color | `#1b1f25` | Bar fill |
 | `border_width` | integer | `0` | Border thickness |
 | `border_color` | color | `#00000000` | Border color |
+| `supersample` | integer (1–4) | `1` | Rasterize bar buffers at this multiple of the output scale; the compositor downscales, which smooths edges on 1x displays. Costs more per redraw, nothing at idle |
 
 The tested Hyprland version needs `overlay` for the bar to receive pointer
 input.
@@ -440,8 +441,11 @@ A module can load a declarative widget file with `widget = "path.toml"`
 (relative to the config file's directory). The host module becomes a
 styled group pill; each `[[row]]` becomes a module inside it, reusing all
 bindings (`sys.*`, `wm.*`, `clock`, `audio.*`, `mic.*`, `network.*`,
-`media.*`, `notifications.*`, `bluetooth.state`, `privacy.*`, `exec:`,
-`static:`), formats, state rules, and actions. Widget files share the
+`media.*`, `notifications.*`, `keyboard.layout`, `bluetooth.state`,
+`privacy.*`, `exec:`, `static:`), formats, state rules, and actions.
+With `hide_if_missing`, `audio.muted` / `mic.muted` rows only render
+while muted, and `notifications.*` rows only while the count is
+non-zero (the quickshell-style indicator behavior). Widget files share the
 config's `[vars]` (their own `[vars]` wins on conflicts).
 
 ```toml

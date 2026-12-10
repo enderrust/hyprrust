@@ -212,6 +212,11 @@ pub struct BarConfig {
     pub background: Color,
     pub border_width: u32,
     pub border_color: Color,
+    /// Rasterize bar buffers at this multiple of the output scale and
+    /// let the compositor downscale (supersampling). 1 (default) is
+    /// native resolution; 2 looks noticeably smoother on 1x displays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersample: Option<u32>,
 }
 
 impl Default for BarConfig {
@@ -232,6 +237,7 @@ impl Default for BarConfig {
             background: Color::new(27, 31, 37, 255),
             border_width: 0,
             border_color: Color::new(0, 0, 0, 0),
+            supersample: None,
         }
     }
 }

@@ -824,7 +824,13 @@ fn build_run(
         .and_then(|index| data.histories.get(index))
         .cloned()
         .unwrap_or_default();
-    let fraction = value.map(|value| (value as f32 / 100.0).clamp(0.0, 1.0));
+    // Media circles show playback progress (quickshell VerticalMedia);
+    // metrics use their 0-100 value.
+    let fraction = if module.kind == ModuleKind::Media && data.media.length > 0.0 {
+        Some((data.media.position / data.media.length).clamp(0.0, 1.0) as f32)
+    } else {
+        value.map(|value| (value as f32 / 100.0).clamp(0.0, 1.0))
+    };
 
     let mut run = base_run(module, style, gap, index);
     run.text = content;
