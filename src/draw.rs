@@ -38,6 +38,8 @@ pub(crate) struct BarLayout {
     pub(crate) bluetooth_boxes: Vec<(u32, u32)>,
     /// One box per rendered run: module, left, top, right, bottom.
     pub(crate) module_boxes: Vec<(usize, u32, u32, u32, u32)>,
+    /// One entry per tray icon: module, left, right, tray item index.
+    pub(crate) tray_boxes: Vec<(usize, u32, u32, usize)>,
 }
 
 impl BarLayout {
@@ -118,6 +120,8 @@ pub(crate) struct Run {
     pub(crate) history: std::collections::VecDeque<u8>,
     /// Enclosing group ids, outermost first. Empty for a top-level module.
     pub(crate) groups: Vec<u32>,
+    pub(crate) tray_index: Option<usize>,
+    pub(crate) tray_image: Option<(u32, u32, std::rc::Rc<Vec<u8>>)>,
 }
 
 /// Paints the bar and returns the positions of interactive modules.
@@ -534,6 +538,23 @@ fn draw_run(
         );
     }
 
+    if let (Some(item), Some((src_w, src_h, rgba))) = (run.tray_index, run.tray_image.as_ref()) {
+        draw_image(
+            pixels, width, height, run.x, pill_y, run.width, run.height, *src_w, *src_h, rgba,
+        );
+        layout.module_boxes.push((
+            run.module,
+            run.x,
+            pill_y,
+            run.x.saturating_add(run.width),
+            pill_y.saturating_add(run.height),
+        ));
+        layout
+            .tray_boxes
+            .push((run.module, run.x, run.x.saturating_add(run.width), item));
+        return;
+    }
+
     let line_height = run.style.line_height.ceil() as u32;
     let text_y = height.saturating_sub(line_height) / 2;
     let color = if run.hovered {
@@ -805,7 +826,13 @@ fn measure_module(
             fraction: None,
             history: std::collections::VecDeque::new(),
             groups: module.group_stack.clone(),
+            tray_index: None,
+            tray_image: None,
         }]);
+    }
+
+    if module.kind == ModuleKind::Tray {
+        return tray_runs(module, data, index, style, gap);
     }
 
     if module.workspace_pills() {
@@ -918,9 +945,114 @@ fn build_run(
         fraction,
         history,
         groups: module.group_stack.clone(),
+        tray_index: None,
+        tray_image: None,
     };
     apply_state_rules(module, &mut run, value, named);
     run
+}
+
+/// One square run per tray icon, sized to the line height.
+fn tray_runs(
+    module: &ModuleConfig,
+    data: &BarData<'_>,
+    index: usize,
+    style: TextStyle,
+    gap: u32,
+) -> Option<Vec<Run>> {
+    if data.tray.is_empty() {
+        return None;
+    }
+    let size = (style.line_height.ceil() as u32).max(8);
+    let runs = data
+        .tray
+        .iter()
+        .enumerate()
+        .map(|(item, icon)| Run {
+            text: icon.title.clone(),
+            color: module.text_color(),
+            style,
+            kind: module.kind,
+            gap,
+            width: size,
+            content_width: size,
+            height: size,
+            x: 0,
+            family: None,
+            module: index,
+            background: Color::new(0, 0, 0, 0),
+            hover_background: None,
+            hover_color: None,
+            border_width: 0,
+            border_color: Color::new(0, 0, 0, 0),
+            radius: 0,
+            padding_x: 0,
+            padding_y: 0,
+            icon: None,
+            icon_color: module.text_color(),
+            icon_width: 0,
+            hovered: data.hovered_module == Some(index),
+            render: RenderKind::Label,
+            fraction: None,
+            history: std::collections::VecDeque::new(),
+            groups: module.group_stack.clone(),
+            tray_index: Some(item),
+            tray_image: Some((
+                icon.width.max(1),
+                icon.height.max(1),
+                std::rc::Rc::new(icon.rgba.clone()),
+            )),
+        })
+        .collect();
+    Some(runs)
+}
+
+/// Draws an RGBA pixmap into a box with nearest-neighbor scaling,
+/// un-premultiplying alpha approximately (SNI pixmaps are premultiplied).
+fn draw_image(
+    pixels: &mut [u8],
+    buffer_width: u32,
+    buffer_height: u32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    src_w: u32,
+    src_h: u32,
+    rgba: &[u8],
+) {
+    if w == 0 || h == 0 || src_w == 0 || src_h == 0 {
+        return;
+    }
+    for dy in 0..h {
+        let sy = ((dy as u64 * src_h as u64) / h as u64) as u32;
+        for dx in 0..w {
+            let sx = ((dx as u64 * src_w as u64) / w as u64) as u32;
+            let off = ((sy * src_w + sx) * 4) as usize;
+            let Some(px) = rgba.get(off..off + 4) else {
+                continue;
+            };
+            let a = px[3] as u32;
+            if a == 0 {
+                continue;
+            }
+            let un = |c: u8| -> u8 {
+                if a == 255 {
+                    c
+                } else {
+                    ((c as u32 * 255) / a).min(255) as u8
+                }
+            };
+            blend_pixel(
+                pixels,
+                buffer_width,
+                buffer_height,
+                (x + dx) as i32,
+                (y + dy) as i32,
+                Color::new(un(px[0]), un(px[1]), un(px[2]), px[3]),
+            );
+        }
+    }
 }
 
 /// Renders one pill per workspace with state-aware colors.
@@ -1386,6 +1518,8 @@ mod tests {
             fraction: None,
             history: std::collections::VecDeque::new(),
             groups: Vec::new(),
+            tray_index: None,
+            tray_image: None,
         }
     }
 

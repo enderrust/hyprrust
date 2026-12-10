@@ -17,6 +17,10 @@ pub(crate) enum Action {
     TogglePopup(String),
     WorkspaceNext,
     WorkspacePrevious,
+    /// MPRIS player control (`playpause`, `next`, `previous`, `stop`, …).
+    Media(String),
+    /// Audio volume/mute control handled by the PulseAudio worker.
+    Audio(crate::audio::AudioCmd),
 }
 
 /// Parses `exec:...`, `reload_config`, `toggle_popup:bluetooth`, and
@@ -31,12 +35,20 @@ pub(crate) fn parse(action: &str) -> Option<Action> {
         return Some(Action::Shell(command.trim().to_string()));
     }
 
+    if let Some(command) = action.strip_prefix("media:") {
+        let command = command.trim();
+        return (!command.is_empty()).then(|| Action::Media(command.to_string()));
+    }
+
     if let Some(name) = action.strip_prefix("toggle_popup:") {
         let name = name.trim();
         return (!name.is_empty()).then(|| Action::TogglePopup(name.to_string()));
     }
 
     match action {
+        "audio:up" | "volume:up" => Some(Action::Audio(crate::audio::AudioCmd::Adjust(5))),
+        "audio:down" | "volume:down" => Some(Action::Audio(crate::audio::AudioCmd::Adjust(-5))),
+        "audio:mute" | "volume:mute" => Some(Action::Audio(crate::audio::AudioCmd::ToggleMute)),
         "reload_config" => Some(Action::Reload),
         "workspace:next" => Some(Action::WorkspaceNext),
         "workspace:prev" => Some(Action::WorkspacePrevious),

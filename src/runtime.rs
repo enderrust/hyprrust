@@ -396,9 +396,17 @@ pub fn run(
         let timeout_ms = timeout.as_millis().min(i32::MAX as u128) as i32;
 
         let wayland_fd = conn.as_fd().as_raw_fd();
-        let (session_fd, system_fd) = state.dbus_monitor.as_ref().map_or((None, None), |monitor| {
-            (monitor.session_fd(), monitor.system_fd())
-        });
+        let (session_fd, system_fd, monitor_fd) =
+            state
+                .dbus_monitor
+                .as_ref()
+                .map_or((None, None, None), |monitor| {
+                    (
+                        monitor.session_fd(),
+                        monitor.system_fd(),
+                        monitor.session_monitor_fd(),
+                    )
+                });
 
         // Wayland, session bus, system bus, Hyprland events. poll() ignores
         // entries whose fd is negative, so a missing socket drops out.
@@ -420,6 +428,11 @@ pub fn run(
             },
             libc::pollfd {
                 fd: state.workspace.monitor.fd().unwrap_or(-1),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: monitor_fd.unwrap_or(-1),
                 events: libc::POLLIN,
                 revents: 0,
             },
@@ -452,7 +465,7 @@ pub fn run(
 
             // Any event on a bus socket, including HUP and ERR, goes to the
             // pump: its read reports EOF or the error and closes that bus.
-            if fds[1].revents != 0 {
+            if fds[1].revents != 0 || fds[4].revents != 0 {
                 pump_session_bus(state);
             }
 
