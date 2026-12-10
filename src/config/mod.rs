@@ -81,6 +81,9 @@ pub struct StateRule {
     pub color: Option<Color>,
     pub background: Option<Color>,
     pub border_color: Option<Color>,
+    /// Icon glyph to swap in while the rule matches (e.g. network
+    /// wifi/ethernet/disconnected icons).
+    pub icon: Option<String>,
 }
 
 /// Panel side relative to the bar.

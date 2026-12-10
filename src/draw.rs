@@ -816,9 +816,27 @@ fn build_run(
         height
     };
 
-    let named = match module.kind {
-        ModuleKind::Bluetooth => data.bluetooth_on.map(|on| if on { "on" } else { "off" }),
-        _ => None,
+    // Named values for state-rule predicates (icon swaps etc.).
+    let strength = data.network.strength.to_string();
+    let named_values: Vec<(&str, &str)> = match module.kind {
+        ModuleKind::Bluetooth => match data.bluetooth_on {
+            Some(true) => vec![("state", "on")],
+            Some(false) => vec![("state", "off")],
+            None => Vec::new(),
+        },
+        ModuleKind::Network => vec![
+            ("state", data.network.state.as_str()),
+            ("interface", data.network.interface.as_str()),
+            ("ssid", data.network.ssid.as_str()),
+            ("strength", strength.as_str()),
+        ],
+        ModuleKind::Media => vec![
+            ("state", data.media.status.as_str()),
+            ("title", data.media.title.as_str()),
+            ("artist", data.media.artist.as_str()),
+            ("player", data.media.player.as_str()),
+        ],
+        _ => Vec::new(),
     };
     let history = metric_index(module)
         .and_then(|index| data.histories.get(index))
@@ -847,14 +865,24 @@ fn build_run(
     run.radius = module.radius.unwrap_or(0);
     run.padding_x = padding_x;
     run.padding_y = padding_y;
-    run.icon = icon;
+    run.icon = icon.clone();
     run.icon_color = module.icon_color.unwrap_or(color);
     run.icon_width = icon_width;
     run.hovered = data.hovered_module == Some(index);
     run.render = render;
     run.fraction = fraction;
     run.history = history;
-    apply_state_rules(module, &mut run, value, named);
+    apply_state_rules(module, &mut run, value, &named_values);
+    // A state rule may have swapped the icon; re-measure so centering
+    // and spacing follow the glyph actually drawn.
+    if run.icon != icon {
+        run.icon_width = run
+            .icon
+            .as_deref()
+            .filter(|icon| !icon.is_empty())
+            .map(|icon| text.measure(icon, style, module.family.as_deref()) + 4)
+            .unwrap_or(0);
+    }
     run
 }
 
