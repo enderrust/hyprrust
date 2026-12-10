@@ -230,3 +230,46 @@ pub(crate) fn blend_pixel(
     }
     pixels[offset + 3] = (alpha + (pixels[offset + 3] as u32 * inverse + 127) / 255).min(255) as u8;
 }
+
+/// Draws a circular progress ring: a faint full track plus a filled arc
+/// starting at 12 o'clock sweeping clockwise by `fraction` of the circle.
+/// Like quickshell's circular resource indicators (icon sits in the middle).
+pub(crate) fn draw_arc_ring(
+    pixels: &mut [u8],
+    buffer_width: u32,
+    buffer_height: u32,
+    cx: i32,
+    cy: i32,
+    radius: i32,
+    thickness: i32,
+    fraction: f32,
+    color: Color,
+) {
+    if radius <= 0 || thickness <= 0 {
+        return;
+    }
+    let frac = fraction.clamp(0.0, 1.0);
+    let track = Color::new(color.r, color.g, color.b, 48);
+    for dy in -radius..=radius {
+        for dx in -radius..=radius {
+            let dist = ((dx * dx + dy * dy) as f32).sqrt();
+            if dist > radius as f32 || dist < (radius - thickness) as f32 {
+                continue;
+            }
+            // Angle clockwise from 12 o'clock, in [0, 2pi).
+            let mut angle = (dy as f32).atan2(dx as f32) + std::f32::consts::FRAC_PI_2;
+            if angle < 0.0 {
+                angle += std::f32::consts::TAU;
+            }
+            let on = angle <= frac * std::f32::consts::TAU;
+            blend_pixel(
+                pixels,
+                buffer_width,
+                buffer_height,
+                cx + dx,
+                cy + dy,
+                if on { color } else { track },
+            );
+        }
+    }
+}

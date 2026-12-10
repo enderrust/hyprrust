@@ -430,7 +430,7 @@ pub(crate) fn draw_run(
         run.color
     };
     let mut text_x = if vertical {
-        let label_w = if run.render == RenderKind::Label {
+        let label_w = if matches!(run.render, RenderKind::Label | RenderKind::Circle) {
             run.content_width
         } else {
             0
@@ -440,6 +440,26 @@ pub(crate) fn draw_run(
     } else {
         run.x.saturating_add(run.padding_x)
     };
+
+    if run.render == RenderKind::Circle && run.icon_width > 0 {
+        // Ring around the icon (drawn first, icon sits in the middle).
+        let glyph_w = run.icon_width.saturating_sub(4);
+        let cx = text_x.saturating_add(glyph_w / 2) as i32;
+        let cy = text_y.saturating_add(line_height / 2) as i32;
+        let radius = (glyph_w.max(line_height) as f32 * 0.72).round() as i32;
+        let thickness = ((line_height / 6).max(2)) as i32;
+        crate::paint::draw_arc_ring(
+            pixels,
+            width,
+            height,
+            cx,
+            cy,
+            radius,
+            thickness,
+            run.fraction.unwrap_or(0.0),
+            color,
+        );
+    }
 
     if let Some(icon) = run.icon.as_deref().filter(|icon| !icon.is_empty()) {
         text.draw(
@@ -494,7 +514,7 @@ fn draw_value(
     color: Color,
     vertical: bool,
 ) {
-    if vertical && run.render != RenderKind::Label {
+    if vertical && !matches!(run.render, RenderKind::Label | RenderKind::Circle) {
         let area_x = run.x.saturating_add(run.padding_x);
         let area_y = run.y.saturating_add(run.padding_y);
         let area_w = run.width.saturating_sub(2 * run.padding_x);
@@ -558,7 +578,7 @@ fn draw_value(
                     );
                 }
             }
-            RenderKind::Label => unreachable!(),
+            RenderKind::Label | RenderKind::Circle => unreachable!(),
         }
         return;
     }
@@ -632,7 +652,7 @@ fn draw_value(
                 );
             }
         }
-        RenderKind::Label => {
+        RenderKind::Label | RenderKind::Circle => {
             text.draw(
                 pixels,
                 width,
@@ -746,6 +766,7 @@ fn build_run(
     let graph_width = match render {
         RenderKind::Label => 0,
         RenderKind::Bar | RenderKind::Graph => spx(module.width.unwrap_or(80), scale),
+        RenderKind::Circle => 0,
     };
     let width = content_width
         .max(graph_width)
@@ -1344,5 +1365,78 @@ mod tests {
         blend_pixel(&mut pixels, 2, 1, -1, 0, Color::new(255, 0, 0, 255));
         blend_pixel(&mut pixels, 2, 1, 2, 0, Color::new(255, 0, 0, 255));
         assert_eq!(pixels[4..8], [10, 20, 30, 255]);
+    }
+}
+
+#[cfg(test)]
+mod vertical_widget_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn vertical_nested_widget_rows_all_draw() {
+        let dir = std::env::temp_dir().join(format!("hyprrust-vtest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("w.toml"),
+            "[[row]]\nsource=\"sys.cpu\"\nformat=\"{value}%\"\n\n[[row]]\nsource=\"sys.ram\"\nformat=\"{value}%\"\n\n[[row]]\nsource=\"sys.temp\"\nformat=\"{value}\"\n\n[[row]]\nsource=\"sys.storage\"\nformat=\"{value}%\"\n",
+        )
+        .unwrap();
+        let cfg_path = dir.join("c.toml");
+        std::fs::write(
+            &cfg_path,
+            "[bar]\nwidth=48\nheight=400\nposition=\"left\"\n[[module]]\nzone=\"center\"\ntype=\"group\"\nbackground=\"#111111\"\n[[module.modules]]\ntype=\"group\"\nwidget=\"w.toml\"\nbackground=\"#00000000\"\n[[module.modules]]\ntype=\"clock\"\nformat=\"%H\"\n",
+        )
+        .unwrap();
+        let config = crate::config::Config::load_from(&cfg_path).unwrap();
+        let mut text = TextRenderer::new(&config.font);
+        let histories = vec![std::collections::VecDeque::new(); 8];
+        let custom = vec![String::new(); config.runtime_modules.len()];
+        let occupied: Vec<String> = vec!["1".into()];
+        let network = crate::metrics::NetworkInfo::default();
+        let media = crate::metrics::MediaInfo::default();
+        let active_by_monitor: HashMap<String, String> = HashMap::new();
+        let occupied_by_monitor: HashMap<String, Vec<String>> = HashMap::new();
+        let clock_cache: HashMap<String, String> = HashMap::new();
+        let data = BarData {
+            workspace: "1",
+            window_title: "",
+            window_class: "",
+            metrics: crate::metrics::SystemMetrics {
+                cpu: Some(10),
+                ram: Some(20),
+                temp: Some(30),
+                storage: Some(40),
+                battery: None,
+                brightness: None,
+                gpu: None,
+                cpu_freq: None,
+                privacy_camera: false,
+            },
+            bluetooth_on: Some(true),
+            notifications: 0,
+            submap: "",
+            layout: "",
+            network: &network,
+            audio: Default::default(),
+            media: &media,
+            notif_latest: "",
+            tray: &[],
+            occupied: &occupied,
+            urgent: &[],
+            custom: &custom,
+            histories: &histories,
+            hovered_module: None,
+            monitor: "",
+            active_by_monitor: &active_by_monitor,
+            occupied_by_monitor: &occupied_by_monitor,
+            clock_cache: &clock_cache,
+            idle_active: false,
+        };
+        let mut buf = vec![0u8; 48 * 400 * 4];
+        let layout = draw_bar(&mut buf, 48, 400, &mut text, &config, &data, None, 1.0, true);
+        eprintln!("modules={} boxes={:?}", config.runtime_modules.len(), layout.module_boxes.iter().map(|(m,_,y,_,_)| (*m,*y)).collect::<Vec<_>>());
+        assert!(layout.module_boxes.len() >= 5, "expected widget rows + clock boxed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

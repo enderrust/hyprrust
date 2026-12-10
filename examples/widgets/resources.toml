@@ -3,12 +3,11 @@
 
 [[row]]
 source = "sys.cpu"
-render = "bar"
-width = 30
+render = "circle"
 icon = "\uf2db"
 icon_color = "$muted"
 family = "JetBrainsMono Nerd Font"
-format = " "
+format = "{value}%"
 color = "$muted"
 
 [[row.state]]
@@ -17,6 +16,7 @@ color = "$error"
 
 [[row]]
 source = "sys.ram"
+render = "circle"
 icon = "\uf0e4"
 icon_color = "$muted"
 family = "JetBrainsMono Nerd Font"
@@ -25,6 +25,7 @@ color = "$text"
 
 [[row]]
 source = "sys.temp"
+render = "circle"
 icon = "\uf2c8"
 icon_color = "$text"
 family = "JetBrainsMono Nerd Font"
@@ -33,6 +34,7 @@ color = "$muted"
 
 [[row]]
 source = "sys.storage"
+render = "circle"
 icon = "\uf1c0"
 icon_color = "$muted"
 family = "JetBrainsMono Nerd Font"
