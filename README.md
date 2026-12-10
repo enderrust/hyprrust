@@ -36,7 +36,7 @@ it should not wake, poll, or hold memory.
   persistent workspace ranges.
 - Multi-output bars with per-output workspace filtering and integer HiDPI
   scaling; optional `bar.outputs` name filter.
-- Native `brightness` (sysfs, scroll to adjust), `network`
+- Native `brightness` (sysfs, scroll to adjust; optional `device =`), `network`
   (NetworkManager via D-Bus), and `audio`/`mic` (libpulse worker, also
   PipeWire) modules; Hyprland `submap` and `keyboard` layout modules, and
   an `idle` module toggling the Wayland idle inhibitor.
@@ -162,7 +162,8 @@ Modules are `[[module]]` blocks. Their file order is render order inside the
 `left`, `center`, and `right` zones. Available types are `workspace`, `window`,
 `clock`, `cpu`, `ram`, `temp`, `storage`, `battery`, `brightness`,
 `bluetooth`, `notifications`, `network`, `audio`, `mic`, `media`, `tray`,
-`submap`, `keyboard`, `idle`, `text`, `separator`, and `custom`. Each accepts its own
+`submap`, `keyboard`, `idle`, `privacy`, `gpu`, `cpufreq`, `text`,
+`separator`, and `custom`. Each accepts its own
 `format`, `color`, `size`, `weight`, `max_width`, `gap`, and `hide_if_missing`.
 
 Modules can also style themselves as pills (`background`, `padding_x`,
@@ -304,10 +305,8 @@ client against a private `dbus-daemon`; see `src/dbus.rs`.
 
 ## Current limitations
 
-- Fractional scaling uses `wp_fractional_scale_v1` when the compositor
-  offers it, otherwise integer `wl_output.scale`.
-- Tray menus are a basic dbusmenu fetch (flat visible items, click to
-  activate); nested/submenu layouts are flattened. Blur behind the bar
+- Tray menus fetch dbusmenu layouts with submenu navigation (flattened
+  to 3 levels). Blur behind the bar
   is a Hyprland layerrule in your Hyprland config, not something hyprrust
   requests at runtime.
 - Notifications: hyprrust becomes the notification server when it can own

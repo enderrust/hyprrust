@@ -11,7 +11,13 @@
 - Notification actions: `ActionInvoked` for the default action on
   click-dismiss, plus a `source = "notifications"` popup list.
 - Tray `IconName` PNG fallback and dbusmenu context menus
-  (right-click a tray icon).
+  (right-click a tray icon) with submenu navigation.
+- Per-output `[[output]]` bar overrides, keyboard-focusable popups
+  (arrows/Enter/Esc, digits for notification actions), `mic`, `idle`,
+  `privacy`, `gpu`, and `cpufreq` modules.
+- Configurable `[sensors]` paths, battery scope/device selection,
+  and clock fallback text; window-title length is uncapped unless
+  `max_chars` is set.
 
 ## [0.2.0] - 2026-12-10
 
