@@ -9,7 +9,10 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest rolled to a runner with glibc 2.43, which
+    # made the tarball binary fail to start on anything older.
+    # 24.04 = glibc 2.39 baseline.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
