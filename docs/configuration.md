@@ -261,7 +261,7 @@ layout and colors (`title`, `format`, `padding_x`, `max_rows`, `radius`,
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `name` | string | Name referenced by a module's `popup` or `toggle_popup:<name>` |
-| `source` | string | `bluetooth`, `exec:<command>`, or `static` |
+| `source` | string | `bluetooth`, `exec:<command>`, `static`, `notifications`, or `media` (now-playing title/artist/status card) |
 | `interval` | integer | `exec:` refresh period in seconds; default `30` |
 | `lines` | array | Rows for `source = "static"` |
 
@@ -288,6 +288,8 @@ popup = "calendar"
 
 A module opens its popup on left click unless `on_click` is set. Bluetooth also
 opens on hover by default; set `popup_hover = false` to require a click.
+Any module can opt in with `popup_hover = true` (the media ring in the
+example rice uses it for its now-playing card).
 
 ### Groups
 
