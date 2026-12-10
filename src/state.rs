@@ -211,6 +211,8 @@ pub(crate) struct State {
     pub(crate) brightness_rows: Vec<String>,
     pub(crate) calendar_rows: Vec<String>,
     pub(crate) control_rows: Vec<String>,
+    /// Application launcher catalogue, query, and filtered rows.
+    pub(crate) launcher: crate::launcher::LauncherState,
     /// Last volume/mute and brightness shown on an OSD (None = never).
     pub(crate) osd_volume: Option<(u32, bool)>,
     pub(crate) osd_brightness: Option<u32>,

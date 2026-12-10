@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+- Application launcher popup (`source = "launcher"`): scans XDG
+  `.desktop` files, type-to-filter with ranked substring matching,
+  Enter/click launches directly. Rice gains a grid icon at the top
+  of the bar.
+- Bluetooth toggle from the control center verified working (the
+  earlier failure was a wrong ObjectManager path plus stale click
+  calibration). Async property-set errors are now logged.
+
 ## [0.2.1] - 2026-12-10
 - Media hover card with clickable Previous/Play-Pause/Next rows;
   playback position from MPRIS Position/mpris:length.

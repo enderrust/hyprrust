@@ -271,7 +271,7 @@ layout and colors (`title`, `format`, `padding_x`, `max_rows`, `radius`,
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `name` | string | Name referenced by a module's `popup` or `toggle_popup:<name>` |
-| `source` | string | `bluetooth`, `exec:<command>`, `static`, `notifications`, or `media` (now-playing title/artist/status card) |
+| `source` | string | `bluetooth`, `exec:<command>`, `static`, `notifications`, `media` (now-playing card), `volume`/`brightness` (OSDs), `calendar`, `control` (toggles), or `launcher` (application search) |
 | `interval` | integer | `exec:` refresh period in seconds; default `30` |
 | `lines` | array | Rows for `source = "static"` |
 
@@ -295,6 +295,14 @@ zone = "center"
 type = "clock"
 popup = "calendar"
 ```
+
+The `launcher` source scans XDG `applications` directories (first directory
+wins per `.desktop` filename, capped at 512 entries, `NoDisplay`/`Hidden`
+skipped). Typing while it is open filters by name prefix, then word prefix,
+then substring over name/GenericName/Keywords; Enter or a click launches the
+row directly (field codes stripped, `Terminal=true` goes through `$TERMINAL`).
+Give it `max_rows` of 12 or more. The built-in name `launcher` works without
+defining a popup.
 
 A module opens its popup on left click unless `on_click` is set. Bluetooth also
 opens on hover by default; set `popup_hover = false` to require a click.

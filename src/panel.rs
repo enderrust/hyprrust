@@ -184,6 +184,7 @@ fn active_rows(state: &State) -> &[String] {
         Some(PopupSource::Brightness) => &state.brightness_rows,
         Some(PopupSource::Calendar) => &state.calendar_rows,
         Some(PopupSource::Control) => &state.control_rows,
+        Some(PopupSource::Launcher) => &state.launcher.rows,
         _ => &state.bluetooth_devices,
     }
 }
@@ -624,6 +625,7 @@ pub(crate) fn open_popup(
         match source {
             PopupSource::Calendar => state.calendar_rows = calendar_rows(),
             PopupSource::Control => state.control_rows = control_rows(state),
+            PopupSource::Launcher => state.launcher.refresh(true),
             _ => {}
         }
     }

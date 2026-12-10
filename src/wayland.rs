@@ -219,6 +219,13 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                             && monitor.dismiss_notification(row)
                         {
                             state.dirty = true;
+                        } else if matches!(
+                            state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                            Some(crate::config::PopupSource::Launcher)
+                        ) {
+                            if crate::launcher::activate(state, row) {
+                                close_panel(state);
+                            }
                         } else if let Some(action) = crate::panel::popup_row_action(state, row) {
                             run_action(state, &action, None, qh);
                         }
@@ -539,6 +546,13 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                     && monitor.dismiss_notification(row)
                 {
                     state.dirty = true;
+                } else if matches!(
+                    state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                    Some(crate::config::PopupSource::Launcher)
+                ) {
+                    if crate::launcher::activate(state, row) {
+                        close_panel(state);
+                    }
                 } else if let Some(action) = crate::panel::popup_row_action(state, row) {
                     run_action(state, &action, None, qh);
                 }
@@ -556,7 +570,21 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                     state.dirty = true;
                 }
             }
-            _ => {}
+            _ => {
+                // Launcher typing: printable keys build the query,
+                // backspace (22) edits it. Lowercase only; matching is
+                // case-insensitive.
+                if matches!(
+                    state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                    Some(crate::config::PopupSource::Launcher)
+                ) {
+                    if key == 22 {
+                        crate::launcher::type_char(state, None);
+                    } else if let Some(c) = crate::launcher::key_char(key) {
+                        crate::launcher::type_char(state, Some(c));
+                    }
+                }
+            }
         }
     }
 }
