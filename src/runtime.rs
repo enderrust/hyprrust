@@ -94,37 +94,36 @@ fn apply_config(state: &mut State, next: config::Config, qh: &wayland_client::Qu
     if panel_changed {
         let panel = state
             .config
-            .popup_panel(&state.popup_name)
+            .popup_panel(&state.panel.popup_name)
             .cloned()
             .unwrap_or_default();
-        if let Some(layer_surface) = state.panel_layer.as_ref() {
+        if let Some(layer_surface) = state.panel.panel_layer.as_ref() {
             layer_surface.set_anchor(panel_anchor(&panel));
         }
         update_panel_margin(state);
-        if state.panel_open {
+        if state.panel.panel_open {
             resize_panel(state);
         }
     }
 
     // Close a popup that no longer exists or lost its trigger module.
-    if state.panel_open {
-        let popup_exists = state.config.popup(&state.popup_name).is_some();
-        let module_valid = state.popup_module.is_none_or(|index| {
+    if state.panel.panel_open {
+        let popup_exists = state.config.popup(&state.panel.popup_name).is_some();
+        let module_valid = state.panel.popup_module.is_none_or(|index| {
             state
                 .config
                 .runtime_modules
                 .get(index)
                 .and_then(config::ModuleConfig::popup_name)
-                == Some(state.popup_name.as_str())
+                == Some(state.panel.popup_name.as_str())
         });
         if !popup_exists || !module_valid {
             close_panel(state);
-        } else if state.popup_module.is_none() {
-            state.popup_module = state
-                .config
-                .runtime_modules
-                .iter()
-                .position(|module| module.popup_name() == Some(state.popup_name.as_str()));
+        } else if state.panel.popup_module.is_none() {
+            state.panel.popup_module =
+                state.config.runtime_modules.iter().position(|module| {
+                    module.popup_name() == Some(state.panel.popup_name.as_str())
+                });
         }
     }
 
@@ -139,8 +138,8 @@ fn apply_config(state: &mut State, next: config::Config, qh: &wayland_client::Qu
         for bar in &mut state.bars {
             bar.layout.bluetooth_boxes.clear();
         }
-        if state.popup_name == "bluetooth" {
-            state.panel_trigger_x = None;
+        if state.panel.popup_name == "bluetooth" {
+            state.panel.panel_trigger_x = None;
             close_panel(state);
         }
     }
@@ -351,26 +350,26 @@ pub fn run(
         // keeps this from launching more often than the popup's own period.
         refresh_popup(state, now, false);
 
-        if let Some(deadline) = state.animation_deadline
+        if let Some(deadline) = state.panel.animation_deadline
             && now >= deadline
         {
-            state.animation_deadline = None;
+            state.panel.animation_deadline = None;
         }
 
-        if let Some(deadline) = state.panel_close_deadline
+        if let Some(deadline) = state.panel.panel_close_deadline
             && now >= deadline
         {
-            state.panel_close_deadline = None;
+            state.panel.panel_close_deadline = None;
             close_panel(state);
         }
 
-        if state.animation_deadline.is_none()
-            && state.panel_progress != if state.panel_open { 1.0 } else { 0.0 }
+        if state.panel.animation_deadline.is_none()
+            && state.panel.panel_progress != if state.panel.panel_open { 1.0 } else { 0.0 }
         {
-            let target = if state.panel_open { 1.0 } else { 0.0 };
+            let target = if state.panel.panel_open { 1.0 } else { 0.0 };
             let animation_ms = state
                 .config
-                .popup_panel(&state.popup_name)
+                .popup_panel(&state.panel.popup_name)
                 .map(|panel| panel.animation_ms)
                 .unwrap_or(0);
             let step = if animation_ms == 0 {
@@ -378,15 +377,15 @@ pub fn run(
             } else {
                 (40.0 / animation_ms as f32).max(0.01)
             };
-            state.panel_progress = if state.panel_progress < target {
-                (state.panel_progress + step).min(target)
+            state.panel.panel_progress = if state.panel.panel_progress < target {
+                (state.panel.panel_progress + step).min(target)
             } else {
-                (state.panel_progress - step).max(target)
+                (state.panel.panel_progress - step).max(target)
             };
             state.dirty = true;
 
-            if state.panel_progress != target {
-                state.animation_deadline = Some(now + Duration::from_millis(40));
+            if state.panel.panel_progress != target {
+                state.panel.animation_deadline = Some(now + Duration::from_millis(40));
             }
         }
 
@@ -403,11 +402,12 @@ pub fn run(
         };
 
         let mut wake = state
+            .panel
             .animation_deadline
             .into_iter()
-            .chain(state.panel_close_deadline)
+            .chain(state.panel.panel_close_deadline)
             .fold(next_tick, Instant::min);
-        if state.popup_running {
+        if state.panel.popup_running {
             // Wake soon to apply the worker's result instead of waiting for
             // the next 1–5 s tick.
             wake = wake.min(Instant::now() + Duration::from_millis(100));
