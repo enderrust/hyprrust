@@ -101,6 +101,20 @@ pub(crate) fn spawn_shell(command: &str) {
     }
 }
 
+/// Spawns a fully-built command detached (stdio already configured by the
+/// caller is respected as-is) and hands it to the shared reaper.
+pub(crate) fn spawn_detached(mut command: std::process::Command) {
+    match command.spawn() {
+        Ok(child) => match reaper().send(child) {
+            Ok(()) => {}
+            Err(mpsc::SendError(mut child)) => {
+                let _ = child.wait();
+            }
+        },
+        Err(error) => eprintln!("Hyprrust: spawn failed: {error}"),
+    }
+}
+
 /// One long-lived thread reaps every detached action process, so rapid clicks
 /// do not spawn a waiter thread each.
 fn reaper() -> &'static mpsc::Sender<Child> {

@@ -52,6 +52,16 @@ animation_ms = 240
 
 [[module]]
 zone = "left"
+source = "static: "
+icon = "\uf00a"
+family = "JetBrainsMono Nerd Font"
+format = " "
+color = "$text"
+size = 16
+popup = "launcher"
+
+[[module]]
+zone = "left"
 type = "workspace"
 persistent = false
 format = "{name}"
@@ -241,6 +251,25 @@ name = "calendar"
 source = "calendar"
 title = "Calendar"
 max_rows = 10
+background = "#0a0a0af2"
+border_color = "$border"
+border_width = 1
+radius = 16
+shadow_size = 18
+shadow_color = "#00000090"
+shadow_offset_y = 6
+padding_x = 16
+padding_y = 12
+title_color = "$muted"
+item_color = "$text"
+muted_color = "$muted"
+
+[[popup]]
+name = "launcher"
+source = "launcher"
+title = "Launcher"
+empty = "No applications found"
+max_rows = 14
 background = "#0a0a0af2"
 border_color = "$border"
 border_width = 1

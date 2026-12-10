@@ -1,0 +1,453 @@
+//! Application launcher: scans XDG `.desktop` files, filters by query,
+//! and spawns the selected entry directly (no shell).
+
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    time::{Instant, SystemTime},
+};
+
+use crate::state::State;
+
+const MAX_ENTRIES: usize = 512;
+const MAX_QUERY_CHARS: usize = 64;
+const RESCAN_AGE_SECS: u64 = 30;
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct AppEntry {
+    pub(crate) name: String,
+    generic: String,
+    keywords: String,
+    argv: Vec<String>,
+    terminal: bool,
+}
+
+/// Launcher state kept on `State`: the scanned catalogue, the typed
+/// query, and the currently displayed (filtered) row labels.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LauncherState {
+    pub(crate) all: Vec<AppEntry>,
+    pub(crate) query: String,
+    pub(crate) rows: Vec<String>,
+    scanned_at: Option<Instant>,
+    dir_mtimes: Vec<(PathBuf, Option<SystemTime>)>,
+}
+
+impl LauncherState {
+    /// Rescans when the catalogue is older than 30s or any applications
+    /// directory changed mtime; then rebuilds the filtered rows.
+    pub(crate) fn refresh(&mut self, clear_query: bool) {
+        let dirs = app_dirs();
+        let stale = match self.scanned_at {
+            None => true,
+            Some(t) => t.elapsed().as_secs() >= RESCAN_AGE_SECS,
+        };
+        let changed = dirs.iter().any(|dir| {
+            let now = dir_mtime(dir);
+            !self
+                .dir_mtimes
+                .iter()
+                .any(|(path, mtime)| path == dir && *mtime == now)
+        });
+        if stale || changed || self.scanned_at.is_none() {
+            self.all = scan_apps(&dirs);
+            self.dir_mtimes = dirs.iter().map(|d| (d.clone(), dir_mtime(d))).collect();
+            self.scanned_at = Some(Instant::now());
+        }
+        if clear_query {
+            self.query.clear();
+        }
+        self.rebuild_rows();
+    }
+
+    fn rebuild_rows(&mut self) {
+        self.rows = filter_apps(&self.all, &self.query)
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect();
+    }
+}
+
+/// Pushes one typed character (or applies backspace on `None` via
+/// `pop`) into the query and rebuilds rows. Returns true when the
+/// query changed.
+pub(crate) fn type_char(state: &mut State, ch: Option<char>) -> bool {
+    let launcher = &mut state.launcher;
+    match ch {
+        Some(c) => {
+            if launcher.query.chars().count() >= MAX_QUERY_CHARS {
+                return false;
+            }
+            launcher.query.push(c);
+        }
+        None => {
+            if launcher.query.pop().is_none() {
+                return false;
+            }
+        }
+    }
+    launcher.rebuild_rows();
+    state.panel.selected_row = 0;
+    state.panel.panel_dirty = true;
+    crate::panel::resize_panel(state);
+    true
+}
+
+/// Launches the entry shown at `row` in the current filter, if any.
+pub(crate) fn activate(state: &State, row: usize) -> bool {
+    let Some(entry) = filter_apps(&state.launcher.all, &state.launcher.query)
+        .get(row)
+        .copied()
+    else {
+        return false;
+    };
+    launch(entry);
+    true
+}
+
+fn launch(entry: &AppEntry) {
+    let Some((program, args)) = entry.argv.split_first() else {
+        return;
+    };
+    let mut command = if entry.terminal {
+        let terminal = std::env::var("TERMINAL").unwrap_or_else(|_| "xterm".to_string());
+        let mut cmd = std::process::Command::new(terminal);
+        cmd.arg("-e").arg(program).args(args);
+        cmd
+    } else {
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args);
+        cmd
+    };
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    crate::actions::spawn_detached(command);
+}
+
+/// Maps an evdev+8 (wl_keyboard) keycode to a lowercase ASCII char for
+/// launcher typing, or `None` when the key is not printable here.
+pub(crate) fn key_char(key: u32) -> Option<char> {
+    Some(match key {
+        24 => 'q',
+        25 => 'w',
+        26 => 'e',
+        27 => 'r',
+        28 => 't',
+        29 => 'y',
+        30 => 'u',
+        31 => 'i',
+        32 => 'o',
+        33 => 'p',
+        38 => 'a',
+        39 => 's',
+        40 => 'd',
+        41 => 'f',
+        42 => 'g',
+        43 => 'h',
+        44 => 'j',
+        45 => 'k',
+        46 => 'l',
+        52 => 'z',
+        53 => 'x',
+        54 => 'c',
+        55 => 'v',
+        56 => 'b',
+        57 => 'n',
+        58 => 'm',
+        10..=19 => (b'0' + ((key - 9) % 10) as u8) as char, // 1..9 then 0
+        20 => '-',
+        21 => '=',
+        34 => '[',
+        35 => ']',
+        47 => ';',
+        48 => '\'',
+        49 => '`',
+        51 => '\\',
+        59 => ',',
+        60 => '.',
+        61 => '/',
+        65 => ' ',
+        _ => return None,
+    })
+}
+
+fn app_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut push = |path: PathBuf| {
+        if !dirs.contains(&path) {
+            dirs.push(path);
+        }
+    };
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+    if let Some(home) = data_home {
+        push(home.join("applications"));
+    }
+    let data_dirs = std::env::var("XDG_DATA_DIRS")
+        .unwrap_or_else(|_| "/usr/local/share:/usr/share".to_string());
+    for dir in data_dirs.split(':') {
+        if !dir.is_empty() {
+            push(PathBuf::from(dir).join("applications"));
+        }
+    }
+    dirs
+}
+
+fn dir_mtime(dir: &Path) -> Option<SystemTime> {
+    std::fs::metadata(dir).and_then(|m| m.modified()).ok()
+}
+
+fn scan_apps(dirs: &[PathBuf]) -> Vec<AppEntry> {
+    let mut seen_files: HashSet<String> = HashSet::new();
+    let mut entries = Vec::new();
+    for dir in dirs {
+        let Ok(read) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        let mut paths: Vec<PathBuf> = read
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|ext| ext == "desktop"))
+            .collect();
+        paths.sort();
+        for path in paths {
+            if entries.len() >= MAX_ENTRIES {
+                break;
+            }
+            let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !seen_files.insert(file_name.to_string()) {
+                continue; // first directory wins
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            if let Some(entry) = parse_desktop(&text) {
+                entries.push(entry);
+            }
+        }
+        if entries.len() >= MAX_ENTRIES {
+            break;
+        }
+    }
+    entries.sort_by_key(|e| e.name.to_lowercase());
+    entries
+}
+
+/// Parses one `.desktop` file. Returns `None` for entries the launcher
+/// must not show (hidden, NoDisplay, missing Name/Exec, TryExec absent).
+fn parse_desktop(text: &str) -> Option<AppEntry> {
+    let mut name: Option<String> = None;
+    let mut generic = String::new();
+    let mut keywords = String::new();
+    let mut exec: Option<String> = None;
+    let mut try_exec: Option<String> = None;
+    let mut terminal = false;
+    let mut in_entry = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "Name" => name = Some(value.to_string()),
+            "GenericName" => generic = value.to_string(),
+            "Keywords" => keywords = value.replace(';', " "),
+            "Exec" => exec = Some(value.to_string()),
+            "TryExec" => try_exec = Some(value.to_string()),
+            "Terminal" => terminal = value.eq_ignore_ascii_case("true"),
+            "NoDisplay" | "Hidden" if value.eq_ignore_ascii_case("true") => return None,
+            _ => {}
+        }
+    }
+    let name = name.filter(|n| !n.is_empty())?;
+    let exec = exec.filter(|e| !e.trim().is_empty())?;
+    if let Some(try_exec) = try_exec
+        && !try_exec.is_empty()
+        && !try_exec_resolves(&try_exec)
+    {
+        return None;
+    }
+    let argv = tokenize_exec(&exec);
+    if argv.is_empty() {
+        return None;
+    }
+    Some(AppEntry {
+        name,
+        generic,
+        keywords,
+        argv,
+        terminal,
+    })
+}
+
+fn try_exec_resolves(try_exec: &str) -> bool {
+    if try_exec.contains('/') {
+        return Path::new(try_exec).exists();
+    }
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(try_exec).exists()))
+        .unwrap_or(false)
+}
+
+/// Splits an `Exec` value respecting double quotes, dropping desktop
+/// field codes (`%f`, `%U`, `%i`, ...) and unescaping `%%` to `%`.
+pub(crate) fn tokenize_exec(exec: &str) -> Vec<String> {
+    const FIELD_CODES: [&str; 13] = [
+        "%f", "%F", "%u", "%U", "%d", "%D", "%n", "%N", "%i", "%c", "%k", "%v", "%m",
+    ];
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut chars = exec.chars().peekable();
+    let mut has_token = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                has_token = true;
+            }
+            '\\' if quoted && chars.peek().is_some() => {
+                current.push(chars.next().unwrap());
+                has_token = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if has_token {
+                    tokens.push(std::mem::take(&mut current));
+                    has_token = false;
+                }
+            }
+            _ => {
+                current.push(c);
+                has_token = true;
+            }
+        }
+    }
+    if has_token {
+        tokens.push(current);
+    }
+    tokens
+        .into_iter()
+        .filter(|t| !FIELD_CODES.contains(&t.as_str()))
+        .map(|t| t.replace("%%", "%"))
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// Filtered entries for `query`, ranked: name prefix, word prefix,
+/// name substring, generic/keywords substring. Input order (name
+/// sorted at scan time) breaks ties within a rank.
+pub(crate) fn filter_apps<'a>(apps: &'a [AppEntry], query: &str) -> Vec<&'a AppEntry> {
+    let query = query.to_lowercase();
+    if query.is_empty() {
+        return apps.iter().collect();
+    }
+    let rank = |entry: &AppEntry| -> Option<u8> {
+        let name = entry.name.to_lowercase();
+        if name.starts_with(&query) {
+            return Some(0);
+        }
+        if name.split_whitespace().any(|w| w.starts_with(&query)) {
+            return Some(1);
+        }
+        if name.contains(&query) {
+            return Some(2);
+        }
+        if entry.generic.to_lowercase().contains(&query)
+            || entry.keywords.to_lowercase().contains(&query)
+        {
+            return Some(3);
+        }
+        None
+    };
+    let mut ranked: Vec<(u8, &AppEntry)> = apps
+        .iter()
+        .filter_map(|e| rank(e).map(|r| (r, e)))
+        .collect();
+    ranked.sort_by_key(|(r, _)| *r);
+    ranked.into_iter().map(|(_, e)| e).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str, generic: &str, keywords: &str) -> AppEntry {
+        AppEntry {
+            name: name.to_string(),
+            generic: generic.to_string(),
+            keywords: keywords.to_string(),
+            argv: vec![name.to_string()],
+            terminal: false,
+        }
+    }
+
+    #[test]
+    fn parses_desktop_entry_and_skips_nodisplay() {
+        let text = "\
+[Desktop Entry]\nType=Application\nName=Firefox\nGenericName=Web Browser\nKeywords=web;internet;\nExec=firefox %u\nTerminal=false\n";
+        let parsed = parse_desktop(text).unwrap();
+        assert_eq!(parsed.name, "Firefox");
+        assert_eq!(parsed.generic, "Web Browser");
+        assert_eq!(parsed.argv, vec!["firefox"]);
+
+        let hidden = text.replace("Terminal=false", "NoDisplay=true");
+        assert!(parse_desktop(&hidden).is_none());
+        let hidden = text.replace("Terminal=false", "Hidden=true");
+        assert!(parse_desktop(&hidden).is_none());
+        assert!(parse_desktop("[Desktop Entry]\nExec=x\n").is_none());
+    }
+
+    #[test]
+    fn tokenize_strips_field_codes_and_handles_quotes() {
+        assert_eq!(
+            tokenize_exec("foo --flag \"%u\" %F %%done"),
+            vec!["foo", "--flag", "%done"]
+        );
+        assert_eq!(tokenize_exec("env A=1 bar %i"), vec!["env", "A=1", "bar"]);
+        assert_eq!(tokenize_exec("%U"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn filter_ranks_prefix_above_generic_match() {
+        let apps = vec![
+            entry("Zebra Mail", "", ""),
+            entry("Mail Client", "", ""),
+            entry("Other", "mail reader", ""),
+        ];
+        let names: Vec<&str> = filter_apps(&apps, "mail")
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["Mail Client", "Zebra Mail", "Other"]);
+        assert_eq!(filter_apps(&apps, "").len(), 3);
+        assert!(filter_apps(&apps, "nope").is_empty());
+    }
+
+    #[test]
+    fn key_char_maps_typing_rows() {
+        assert_eq!(key_char(24), Some('q'));
+        assert_eq!(key_char(33), Some('p'));
+        assert_eq!(key_char(38), Some('a'));
+        assert_eq!(key_char(46), Some('l'));
+        assert_eq!(key_char(52), Some('z'));
+        assert_eq!(key_char(58), Some('m'));
+        assert_eq!(key_char(10), Some('1'));
+        assert_eq!(key_char(19), Some('0'));
+        assert_eq!(key_char(65), Some(' '));
+        assert_eq!(key_char(22), None); // backspace handled separately
+    }
+}

@@ -24,6 +24,7 @@ mod dbus;
 mod dbus_fixtures;
 mod draw;
 mod hypr;
+mod launcher;
 mod layout;
 mod metrics;
 mod paint;
@@ -255,6 +256,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         brightness_rows: Vec::new(),
         calendar_rows: Vec::new(),
         control_rows: Vec::new(),
+        launcher: crate::launcher::LauncherState::default(),
         osd_volume: None,
         osd_brightness: None,
         media_rows: Vec::new(),

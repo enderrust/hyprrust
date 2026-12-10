@@ -440,6 +440,7 @@ pub(crate) enum PopupSource<'a> {
     Brightness,
     Calendar,
     Control,
+    Launcher,
 }
 
 /// One bar module. Order in the file is render order inside its zone.
@@ -1008,6 +1009,8 @@ impl Config {
                 PopupSource::Calendar
             } else if source == "control" {
                 PopupSource::Control
+            } else if source == "launcher" {
+                PopupSource::Launcher
             } else if let Some(command) = source.strip_prefix("exec:") {
                 PopupSource::Exec(command.trim())
             } else {
@@ -1022,6 +1025,7 @@ impl Config {
             "brightness" => Some((&self.panel, PopupSource::Brightness)),
             "calendar" => Some((&self.panel, PopupSource::Calendar)),
             "control" => Some((&self.panel, PopupSource::Control)),
+            "launcher" => Some((&self.panel, PopupSource::Launcher)),
             _ => None,
         }
     }
@@ -1167,10 +1171,11 @@ impl Config {
                 && source != "brightness"
                 && source != "calendar"
                 && source != "control"
+                && source != "launcher"
                 && !source.starts_with("exec:")
             {
                 return Err(format!(
-                    "popup {} has unknown source {:?}; use bluetooth, exec:<command>, static, media, volume, brightness, calendar, control, or notifications",
+                    "popup {} has unknown source {:?}; use bluetooth, exec:<command>, static, media, volume, brightness, calendar, control, launcher, or notifications",
                     popup.name, popup.source
                 ));
             }
