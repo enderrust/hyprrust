@@ -66,6 +66,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         };
         let out_name = state.output_name(out_id).to_owned();
         let viewport = state.bars[idx].viewport.clone();
+        let cfg_rc = state.bars[idx].config_override.clone();
         let logical = (state.bars[idx].logical_w, state.bars[idx].logical_h);
         let Some(buffer) = state.bars[idx].buffer.as_mut() else {
             continue;
@@ -100,7 +101,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             buffer.width,
             buffer.height,
             &mut state.text,
-            &state.config,
+            cfg_rc.as_deref().unwrap_or(&state.config),
             &data,
             state.config_error.as_deref(),
             scale,
@@ -185,6 +186,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             panel,
             rows,
             panel_scale,
+            state.panel.selected_row,
         );
 
         surface.set_buffer_scale(panel_scale.round() as i32);

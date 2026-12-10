@@ -879,6 +879,7 @@ pub(crate) fn draw_panel(
     panel: &crate::config::PanelConfig,
     rows: &[String],
     scale: f32,
+    selected: usize,
 ) {
     let scale = scale.max(1.0);
     let mut scaled_panel;
@@ -1015,6 +1016,19 @@ pub(crate) fn draw_panel(
         let row_y = y + index as u32 * (line_height + panel.row_gap);
         if row_y + line_height > clip_bottom {
             break;
+        }
+        if index == selected {
+            let hl = panel.title_color;
+            fill_rect(
+                pixels,
+                width,
+                height,
+                margin.saturating_add(panel.padding_x),
+                row_y,
+                max_text_width,
+                line_height,
+                Color::new(hl.r, hl.g, hl.b, 56),
+            );
         }
 
         let raw = crate::panel::fill_row(&panel.format, row, index);

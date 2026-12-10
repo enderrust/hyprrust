@@ -8,7 +8,7 @@ use std::{
 };
 
 use wayland_client::protocol::{
-    wl_compositor, wl_output, wl_pointer, wl_region, wl_seat, wl_shm, wl_surface,
+    wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region, wl_seat, wl_shm, wl_surface,
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
@@ -57,6 +57,8 @@ pub(crate) struct BarSurface {
     pub(crate) frac120: u32,
     pub(crate) fractional: Option<wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1>,
     pub(crate) viewport: Option<wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport>,
+    /// Merged per-output config when a `[[output]]` override matches.
+    pub(crate) config_override: Option<std::rc::Rc<crate::config::Config>>,
 }
 /// User data marking the panel's layer surface and buffers.
 pub(crate) struct PanelRole;
@@ -125,6 +127,7 @@ pub(crate) struct PanelState {
     /// True while a popup command is running on its worker thread.
     pub(crate) popup_running: bool,
     pub(crate) panel_open: bool,
+    pub(crate) selected_row: usize,
     pub(crate) panel_progress: f32,
     pub(crate) animation_deadline: Option<Instant>,
     pub(crate) panel_close_deadline: Option<Instant>,
@@ -136,6 +139,7 @@ pub(crate) struct PanelState {
 
 /// Pointer position and hover flags for the bar/panel surfaces.
 pub(crate) struct InputState {
+    pub(crate) keyboard: Option<wl_keyboard::WlKeyboard>,
     pub(crate) pointer_x: f64,
     pub(crate) pointer_y: f64,
     pub(crate) pointer_on_bar: bool,

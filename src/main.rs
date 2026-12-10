@@ -136,6 +136,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             popup_sender,
             popup_running: false,
             panel_open: false,
+            selected_row: 0,
             panel_progress: 0.0,
             animation_deadline: None,
             panel_close_deadline: None,
@@ -143,6 +144,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             panel_input_region: None,
         },
         input: crate::state::InputState {
+            keyboard: None,
             pointer_x: -1.0,
             pointer_y: -1.0,
             pointer_on_bar: false,
@@ -261,7 +263,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     panel_layer.set_margin(top, right, bottom, left);
     panel_layer.set_exclusive_zone(0);
-    panel_layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
+    panel_layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::OnDemand);
     state.panel.panel_surface = Some(panel_surface);
     state.panel.panel_layer = Some(panel_layer);
     state.panel.panel_output = state.outputs.first().map(|o| o.id);
