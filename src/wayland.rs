@@ -8,8 +8,8 @@ use std::{
 use wayland_client::{
     Connection, Dispatch, QueueHandle, WEnum, delegate_noop,
     protocol::{
-        wl_buffer, wl_compositor, wl_output, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm,
-        wl_shm_pool, wl_surface,
+        wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region, wl_registry,
+        wl_seat, wl_shm, wl_shm_pool, wl_surface,
     },
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
@@ -163,6 +163,11 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
             };
             if capabilities.contains(wl_seat::Capability::Pointer) && state.pointer.is_none() {
                 state.pointer = Some(seat.get_pointer(qh, ()));
+            }
+            if capabilities.contains(wl_seat::Capability::Keyboard)
+                && state.input.keyboard.is_none()
+            {
+                state.input.keyboard = Some(seat.get_keyboard(qh, ()));
             }
         }
     }
@@ -472,6 +477,79 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
         }
     }
 }
+/// Keyboard focus for the popup panel: arrows move the selection,
+/// Enter activates it, digits 1-9 invoke notification actions, Esc closes.
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let wl_keyboard::Event::Key {
+            key,
+            state: key_state,
+            ..
+        } = event
+        else {
+            return;
+        };
+        if key_state != WEnum::Value(wl_keyboard::KeyState::Pressed) || !state.panel.panel_open {
+            return;
+        }
+        // evdev keycodes + 8 (wl_keyboard uses evdev+8).
+        match key {
+            9 => close_panel(state), // Esc
+            116 => {
+                // Down
+                let max = crate::panel::panel_row_count(state);
+                if max > 0 {
+                    state.panel.selected_row = (state.panel.selected_row + 1).min(max - 1);
+                    state.panel.panel_dirty = true;
+                }
+            }
+            111 => {
+                // Up
+                state.panel.selected_row = state.panel.selected_row.saturating_sub(1);
+                state.panel.panel_dirty = true;
+            }
+            36 | 104 => {
+                // Enter / KP Enter
+                let row = state.panel.selected_row;
+                if state.panel.popup_name == "__tray_menu" {
+                    if let Some(monitor) = state.dbus_monitor.as_mut() {
+                        monitor.tray_menu_activate(row);
+                    }
+                    close_panel(state);
+                } else if matches!(
+                    state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                    Some(crate::config::PopupSource::Notifications)
+                ) && let Some(monitor) = state.dbus_monitor.as_mut()
+                    && monitor.dismiss_notification(row)
+                {
+                    state.dirty = true;
+                }
+            }
+            10..=18 => {
+                // Digit keys 1-9: invoke that notification action.
+                let row = state.panel.selected_row;
+                let action_idx = (key - 10) as usize;
+                if matches!(
+                    state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                    Some(crate::config::PopupSource::Notifications)
+                ) && let Some(monitor) = state.dbus_monitor.as_mut()
+                    && monitor.dismiss_notification_action(row, Some(action_idx))
+                {
+                    state.dirty = true;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Tracks fractional-scale changes and reallocates the bar buffer at the
 /// new preferred scale (the compositor does not always reconfigure).
 impl Dispatch<wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1, BarRole>
@@ -746,6 +824,7 @@ pub fn pump_session_bus(state: &mut State, qh: &QueueHandle<State>) {
     // Open the tray context menu popup when a dbusmenu reply arrived.
     if let Some((labels, _ids)) = menu {
         state.tray_menu_rows = labels;
+        state.panel.selected_row = 0;
         state.panel.popup_name = "__tray_menu".to_string();
         state.panel.popup_module = state
             .config
@@ -878,6 +957,7 @@ pub(crate) fn create_bar(
     else {
         return Ok(());
     };
+    let config_override = state.config.for_output(&out.name);
     let output_obj = out.obj.clone();
     let surface = compositor.create_surface(qh, ());
     let fractional = state
@@ -917,6 +997,7 @@ pub(crate) fn create_bar(
         frac120: 120,
         fractional,
         viewport,
+        config_override,
     });
     if let Some(surface) = state.bars.last().and_then(|b| b.surface.as_ref()) {
         surface.commit();
@@ -981,19 +1062,29 @@ pub(crate) fn reconcile_bars(state: &mut State, qh: &QueueHandle<State>) {
 /// Applies bar geometry changes to every bar and requests fresh configures.
 pub(crate) fn apply_bar_geometry(state: &mut State) {
     let config = &state.config;
-    let (top, right, bottom, left) = bar_margins(config);
-
     for idx in 0..state.bars.len() {
-        let scale = state.output_scale(state.bars[idx].id).max(1) as u32;
+        let scale = state.bar_scale(state.bars[idx].id);
+        let bar_cfg = state.bars[idx]
+            .config_override
+            .as_ref()
+            .map(|c| c.bar.clone())
+            .unwrap_or_else(|| config.bar.clone());
         let (want_w, want_h) = (
-            config.bar.width.saturating_mul(scale),
-            config.bar.height.saturating_mul(scale),
+            (bar_cfg.width as f32 * scale).round() as u32,
+            (bar_cfg.height as f32 * scale).round() as u32,
         );
+        let (top, right, bottom, left) = bar_margins(&crate::config::Config {
+            bar: bar_cfg.clone(),
+            ..config.clone()
+        });
         if let Some(layer) = state.bars[idx].layer.as_ref() {
-            layer.set_size(config.bar.width, config.bar.height);
-            layer.set_anchor(bar_anchor(config));
+            layer.set_size(bar_cfg.width, bar_cfg.height);
+            layer.set_anchor(bar_anchor(&crate::config::Config {
+                bar: bar_cfg.clone(),
+                ..config.clone()
+            }));
             layer.set_margin(top, right, bottom, left);
-            layer.set_exclusive_zone(config.bar.exclusive_zone as i32);
+            layer.set_exclusive_zone(bar_cfg.exclusive_zone as i32);
         }
         let resized = state.bars[idx]
             .buffer
@@ -1066,7 +1157,7 @@ pub(crate) fn ensure_panel_output(state: &mut State, output_id: u32, qh: &QueueH
     layer.set_size(state.panel.panel_width, state.panel.panel_height);
     layer.set_anchor(crate::panel::panel_anchor(&state.config.panel));
     layer.set_exclusive_zone(0);
-    layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
+    layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::OnDemand);
     state.panel.panel_surface = Some(surface);
     state.panel.panel_layer = Some(layer);
     state.panel.panel_output = Some(output_id);

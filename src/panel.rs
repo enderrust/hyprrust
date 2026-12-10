@@ -359,6 +359,7 @@ pub(crate) fn open_popup(
         return;
     }
 
+    state.panel.selected_row = 0;
     state.panel.popup_name = name.to_string();
     state.panel.popup_module = module;
     state.panel.panel_open = true;
@@ -387,9 +388,19 @@ pub(crate) fn close_panel(state: &mut State) {
         return;
     }
     state.panel.panel_open = false;
+    state.panel.selected_row = 0;
     state.panel.animation_deadline = Some(Instant::now());
     state.panel.panel_close_deadline = None;
     state.dirty = true;
+}
+
+/// Number of rows the active popup would draw.
+pub(crate) fn panel_row_count(state: &State) -> usize {
+    active_rows(state).len().min(
+        active_panel(state)
+            .map(|p| p.max_rows)
+            .unwrap_or(usize::MAX),
+    )
 }
 
 /// Row index under a panel-local pointer position, if any. Geometry mirrors

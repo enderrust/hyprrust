@@ -85,6 +85,13 @@ fn apply_config(state: &mut State, next: config::Config, qh: &wayland_client::Qu
         eprintln!("Hyprrust: bar.layer changes take effect after a restart.");
     }
 
+    if bar_changed || old.output_overrides != state.config.output_overrides {
+        for idx in 0..state.bars.len() {
+            let name = state.output_name(state.bars[idx].id).to_owned();
+            state.bars[idx].config_override = state.config.for_output(&name);
+        }
+    }
+
     if bar_changed {
         crate::wayland::reconcile_bars(state, qh);
         apply_bar_geometry(state);

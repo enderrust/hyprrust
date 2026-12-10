@@ -412,6 +412,8 @@ pub struct PopupConfig {
     pub panel: PanelConfig,
     #[serde(default)]
     pub sensors: SensorsConfig,
+    #[serde(rename = "output", default)]
+    pub output_overrides: Vec<OutputOverride>,
 }
 
 /// Popup content selection, borrowed from the active configuration.
@@ -654,6 +656,72 @@ pub(crate) struct GroupSpec {
     pub(crate) styled: bool,
 }
 
+/// Per-output bar overrides: `[[output]]` blocks merged over `[bar]` for
+/// the named output. Unset fields inherit from `[bar]`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct OutputOverride {
+    pub name: String,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub position: Option<BarPosition>,
+    pub align: Option<BarAlign>,
+    pub margin_x: Option<u32>,
+    pub margin_y: Option<u32>,
+    pub padding: Option<u32>,
+    pub gap: Option<u32>,
+    pub radius: Option<u32>,
+    pub exclusive_zone: Option<u32>,
+    pub background: Option<Color>,
+    pub border_width: Option<u32>,
+    pub border_color: Option<Color>,
+}
+
+impl OutputOverride {
+    /// Applies this override on top of `bar` in place.
+    pub(crate) fn apply(&self, bar: &mut BarConfig) {
+        if let Some(v) = self.width {
+            bar.width = v;
+        }
+        if let Some(v) = self.height {
+            bar.height = v;
+        }
+        if let Some(v) = self.position {
+            bar.position = v;
+        }
+        if let Some(v) = self.align {
+            bar.align = v;
+        }
+        if let Some(v) = self.margin_x {
+            bar.margin_x = v;
+        }
+        if let Some(v) = self.margin_y {
+            bar.margin_y = v;
+        }
+        if let Some(v) = self.padding {
+            bar.padding = v;
+        }
+        if let Some(v) = self.gap {
+            bar.gap = v;
+        }
+        if let Some(v) = self.radius {
+            bar.radius = v;
+        }
+        if let Some(v) = self.exclusive_zone {
+            bar.exclusive_zone = v;
+        }
+        if let Some(v) = self.background {
+            bar.background = v;
+        }
+        if let Some(v) = self.border_width {
+            bar.border_width = v;
+        }
+        if let Some(v) = self.border_color {
+            bar.border_color = v;
+        }
+    }
+}
+
 /// Filesystem roots for system sensors. Defaults are the standard Linux
 /// locations; override for containers, tests, or unusual systems.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -694,6 +762,8 @@ pub struct Config {
     pub panel: PanelConfig,
     #[serde(default)]
     pub sensors: SensorsConfig,
+    #[serde(rename = "output", default)]
+    pub output_overrides: Vec<OutputOverride>,
     #[serde(rename = "popup", default)]
     pub popups: Vec<PopupConfig>,
     #[serde(rename = "module", default = "default_modules")]
@@ -714,6 +784,7 @@ impl Default for Config {
             font: FontConfig::default(),
             panel: PanelConfig::default(),
             sensors: SensorsConfig::default(),
+            output_overrides: Vec::new(),
             popups: Vec::new(),
             modules: default_modules(),
             runtime_modules: Vec::new(),
@@ -904,6 +975,14 @@ impl Config {
         (name == "bluetooth").then_some((&self.panel, PopupSource::Bluetooth))
     }
 
+    /// Full config with this output's `[bar]` overrides applied, if any.
+    pub(crate) fn for_output(&self, name: &str) -> Option<std::rc::Rc<Config>> {
+        let ov = self.output_overrides.iter().find(|o| o.name == name)?;
+        let mut merged = self.clone();
+        ov.apply(&mut merged.bar);
+        Some(std::rc::Rc::new(merged))
+    }
+
     /// Popup layout by name, using the legacy panel for `bluetooth`.
     pub(crate) fn popup_panel(&self, name: &str) -> Option<&PanelConfig> {
         self.popup(name).map(|(panel, _)| panel)
@@ -947,6 +1026,34 @@ impl Config {
         self.bar.gap = self.bar.gap.min(self.bar.width);
         self.bar.border_width = self.bar.border_width.min(self.bar.height / 2);
         self.bar.exclusive_zone = self.bar.exclusive_zone.min(8192);
+
+        {
+            let mut seen = std::collections::HashSet::new();
+            for ov in &mut self.output_overrides {
+                ov.name = ov.name.trim().to_string();
+                if ov.name.is_empty() {
+                    return Err("output.name must not be empty".to_string());
+                }
+                if !seen.insert(ov.name.clone()) {
+                    return Err(format!("duplicate output override: {}", ov.name));
+                }
+                if let Some(w) = ov.width {
+                    ov.width = Some(w.clamp(1, 8192));
+                }
+                if let Some(h) = ov.height {
+                    ov.height = Some(h.clamp(1, 2048));
+                }
+                if let Some(v) = ov.radius {
+                    ov.radius = Some(v.min(1024));
+                }
+                if let Some(v) = ov.exclusive_zone {
+                    ov.exclusive_zone = Some(v.min(8192));
+                }
+                if let Some(v) = ov.border_width {
+                    ov.border_width = Some(v.min(64));
+                }
+            }
+        }
 
         for (name, path) in [
             ("sensors.thermal_dir", &self.sensors.thermal_dir),

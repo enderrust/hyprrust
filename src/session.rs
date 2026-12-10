@@ -128,9 +128,9 @@ impl DbusMonitor {
                     Some(SessionPending::TrayInfo(key)) => {
                         message.kind == wire::METHOD_RETURN && self.apply_tray_reply(&key, message)
                     }
-                    Some(SessionPending::TrayMenu(key)) => {
+                    Some(SessionPending::TrayMenu(key, parent)) => {
                         message.kind == wire::METHOD_RETURN
-                            && self.apply_tray_menu_reply(&key, message)
+                            && self.apply_tray_menu_reply(&key, parent, message)
                     }
                     None => false,
                 }
@@ -437,29 +437,42 @@ impl DbusMonitor {
         else {
             return;
         };
+        self.menu_entry_key = Some(entry.key.clone());
+        self.menu_stack.clear();
+        self.fetch_menu_layout(0);
+    }
+
+    fn fetch_menu_layout(&mut self, parent_id: i32) {
+        let Some(key) = self.menu_entry_key.clone() else {
+            return;
+        };
+        let Some(entry) = self.tray_entries.iter().find(|e| e.key == key) else {
+            return;
+        };
         let (Some(menu_path), service) = (entry.menu_path.clone(), entry.service.clone()) else {
             return;
         };
         let Some(bus) = self.session.as_mut() else {
             return;
         };
+        let body = wire::body_menu_getlayout(parent_id);
         match bus.call(&Call {
             destination: &service,
             path: &menu_path,
             interface: "com.canonical.dbusmenu",
             member: "GetLayout",
             signature: "iias",
-            body: wire::body_menu_getlayout(),
+            body,
         }) {
             Ok(serial) => {
                 self.session_pending
-                    .insert(serial, SessionPending::TrayMenu(entry.key.clone()));
+                    .insert(serial, SessionPending::TrayMenu(key, parent_id));
             }
             Err(error) => eprintln!("Hyprrust: tray menu fetch failed: {error}"),
         }
     }
 
-    pub(crate) fn take_tray_menu(&mut self) -> Option<(Vec<String>, Vec<u32>)> {
+    pub(crate) fn take_tray_menu(&mut self) -> Option<(Vec<String>, Vec<i32>)> {
         self.menu_return.take().map(|(_, labels, ids)| {
             self.menu_return_ids.clone_from(&ids);
             (labels, ids)
@@ -467,10 +480,25 @@ impl DbusMonitor {
     }
 
     pub(crate) fn tray_menu_activate(&mut self, row: usize) {
-        let (Some((service, path)), Some(id)) = (
-            self.menu_target.clone(),
-            self.menu_return_ids.get(row).copied(),
-        ) else {
+        let Some(id) = self.menu_return_ids.get(row).copied() else {
+            return;
+        };
+        if id == -1 {
+            let parent = self.menu_stack.pop().unwrap_or(0);
+            self.fetch_menu_layout(parent);
+            return;
+        }
+        let has_children = self
+            .menu_nodes
+            .iter()
+            .find(|n| n.id == id)
+            .is_some_and(|n| !n.children.is_empty());
+        if has_children {
+            self.menu_stack.push(self.menu_parent_id);
+            self.fetch_menu_layout(id);
+            return;
+        }
+        let Some((service, path)) = self.menu_target.clone() else {
             return;
         };
         let Some(bus) = self.session.as_mut() else {
@@ -486,12 +514,14 @@ impl DbusMonitor {
             interface: "com.canonical.dbusmenu",
             member: "Event",
             signature: "isvu",
-            body: wire::body_menu_event(id, "clicked", ts),
+            body: wire::body_menu_event(id as u32, "clicked", ts),
         });
+        self.menu_stack.clear();
+        self.menu_return_ids.clear();
     }
 
-    fn apply_tray_menu_reply(&mut self, key: &str, message: &Message) -> bool {
-        let Some((labels, ids)) = parse_menu_layout(&message.body, message.big_endian) else {
+    fn apply_tray_menu_reply(&mut self, key: &str, parent_id: i32, message: &Message) -> bool {
+        let Some(nodes) = parse_menu_layout(&message.body, message.big_endian) else {
             return false;
         };
         let Some(entry) = self.tray_entries.iter().find(|e| e.key == key) else {
@@ -501,6 +531,9 @@ impl DbusMonitor {
             entry.service.clone(),
             entry.menu_path.clone().unwrap_or_default(),
         ));
+        self.menu_nodes = nodes;
+        self.menu_parent_id = parent_id;
+        let (labels, ids) = flatten_menu(&self.menu_nodes, parent_id, !self.menu_stack.is_empty());
         self.menu_return = Some((key.to_owned(), labels, ids));
         true
     }
@@ -508,12 +541,30 @@ impl DbusMonitor {
     /// Dismisses the notification at `index`: emits `ActionInvoked` for
     /// its `default` action when present, then closes it (reason 2).
     pub(crate) fn dismiss_notification(&mut self, index: usize) -> bool {
+        self.dismiss_notification_action(index, None)
+    }
+
+    /// Dismisses with a specific action key (by position in the entry's
+    /// action list), or the `default` action when `action` is None.
+    pub(crate) fn dismiss_notification_action(
+        &mut self,
+        index: usize,
+        action: Option<usize>,
+    ) -> bool {
         if index >= self.notif_entries.len() {
             return false;
         }
         let entry = self.notif_entries.remove(index);
-        if entry.actions.iter().any(|(key, _)| key == "default") {
-            self.emit_action_invoked(entry.id, "default");
+        let key = match action {
+            Some(i) => entry.actions.get(i).map(|(k, _)| k.clone()),
+            None => entry
+                .actions
+                .iter()
+                .find(|(k, _)| k == "default")
+                .map(|(k, _)| k.clone()),
+        };
+        if let Some(key) = key {
+            self.emit_action_invoked(entry.id, &key);
         }
         self.emit_notif_closed(entry.id, 2);
         true
@@ -719,46 +770,98 @@ fn pixmap_to_icon(
     })
 }
 
-/// Parses a dbusmenu `GetLayout` reply: `(revision, root, children[])`.
-/// Returns visible item labels and ids in layout order (bounded).
-fn parse_menu_layout(body: &[u8], big_endian: bool) -> Option<(Vec<String>, Vec<u32>)> {
-    let mut reader = wire::Reader::new(body, big_endian);
-    let _revision = reader.u32()?;
-    // Root node struct (id, props): skip.
-    reader.align(8)?;
-    let _root_id = reader.u32()?;
-    let _root_props = reader.dict()?;
-    // Children array of (id, props) structs.
-    reader.align(8)?;
-    let len = reader.u32()? as usize;
-    let end = reader.pos().checked_add(len)?;
-    let mut labels = Vec::new();
-    let mut ids = Vec::new();
-    while reader.pos() < end {
+/// One dbusmenu node from a `GetLayout` reply.
+#[derive(Clone, Debug)]
+pub(crate) struct MenuNode {
+    pub(crate) id: i32,
+    pub(crate) label: String,
+    pub(crate) children: Vec<i32>,
+    pub(crate) visible: bool,
+}
+
+/// Parses a dbusmenu `GetLayout` reply `(revision, root, children[])`
+/// into a flat node list (root first, then descendants in wire order).
+fn parse_menu_layout(body: &[u8], big_endian: bool) -> Option<Vec<MenuNode>> {
+    fn read_node(reader: &mut Reader<'_>) -> Option<MenuNode> {
         reader.align(8)?;
-        let id = reader.u32()?;
+        let id = reader.i32()?;
         let props = reader.dict()?;
-        let mut label: Option<String> = None;
-        let mut visible = true;
+        let mut node = MenuNode {
+            id,
+            label: String::new(),
+            children: Vec::new(),
+            visible: true,
+        };
         for (k, v) in &props {
             match (k.as_str(), v) {
-                ("label", Basic::Text(text)) => label = Some(cap_device_label(text)),
-                ("visible", Basic::Bool(b)) => visible = *b,
+                ("label", Basic::Text(text)) => node.label = cap_device_label(text),
+                ("visible", Basic::Bool(b)) => node.visible = *b,
+                ("children-display", Basic::Ints(ids)) => {
+                    node.children.clone_from(ids);
+                }
                 _ => {}
             }
         }
-        if visible
-            && let Some(label) = label
-            && !label.is_empty()
-        {
-            labels.push(label);
-            ids.push(id);
+        Some(node)
+    }
+    let mut reader = wire::Reader::new(body, big_endian);
+    let _revision = reader.u32()?;
+    let mut nodes = vec![read_node(&mut reader)?];
+    reader.align(8)?;
+    let len = reader.u32()? as usize;
+    let end = reader.pos().checked_add(len)?;
+    while reader.pos() < end {
+        nodes.push(read_node(&mut reader)?);
+        if nodes.len() > 128 {
+            return None;
+        }
+    }
+    (reader.pos() == end).then_some(nodes)
+}
+
+/// Flattens the children of `parent_id` depth-first (depth cap 3),
+/// prefixing a synthetic `..` row when there is a parent to go back to.
+fn flatten_menu(nodes: &[MenuNode], parent_id: i32, has_parent: bool) -> (Vec<String>, Vec<i32>) {
+    let mut labels = Vec::new();
+    let mut ids = Vec::new();
+    if has_parent {
+        labels.push("..".to_string());
+        ids.push(-1);
+    }
+    fn walk(
+        nodes: &[MenuNode],
+        parent: i32,
+        depth: usize,
+        labels: &mut Vec<String>,
+        ids: &mut Vec<i32>,
+    ) {
+        let Some(node) = nodes.iter().find(|n| n.id == parent) else {
+            return;
+        };
+        for child_id in &node.children {
             if labels.len() >= 32 {
-                break;
+                return;
+            }
+            let Some(child) = nodes.iter().find(|n| n.id == *child_id) else {
+                continue;
+            };
+            if !child.visible {
+                continue;
+            }
+            let label = if child.label.is_empty() {
+                "\u{2014}".to_string()
+            } else {
+                format!("{}{}", "  ".repeat(depth), child.label)
+            };
+            labels.push(label);
+            ids.push(child.id);
+            if depth < 3 && !child.children.is_empty() {
+                walk(nodes, child.id, depth + 1, labels, ids);
             }
         }
     }
-    (reader.pos() <= end).then_some((labels, ids))
+    walk(nodes, parent_id, 0, &mut labels, &mut ids);
+    (labels, ids)
 }
 
 /// Finds a PNG icon file by themed name under the usual icon dirs.

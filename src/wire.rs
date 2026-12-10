@@ -162,9 +162,9 @@ pub(crate) fn body_action_invoked(id: u32, action: &str) -> Vec<u8> {
 }
 
 /// Body for dbusmenu `GetLayout(0, -1, [])`.
-pub(crate) fn body_menu_getlayout() -> Vec<u8> {
+pub(crate) fn body_menu_getlayout(parent_id: i32) -> Vec<u8> {
     let mut body = Vec::new();
-    put_u32(&mut body, 0);
+    put_u32(&mut body, parent_id as u32);
     put_u32(&mut body, u32::MAX);
     put_u32(&mut body, 0);
     body
@@ -345,6 +345,7 @@ pub(crate) enum Basic<'a> {
     Byte(u8),
     Double(f64),
     Texts(Vec<&'a str>),
+    Ints(Vec<i32>),
     Bytes(&'a [u8]),
     /// `a(iiay)` icon pixmaps: (width, height, BGRA bytes).
     Pixmap(Vec<(u32, u32, &'a [u8])>),
@@ -425,6 +426,20 @@ impl<'a> Reader<'a> {
         let mut out = Vec::new();
         while self.pos < end {
             out.push(self.string()?);
+            if out.len() > 1024 {
+                return None;
+            }
+        }
+        (self.pos == end).then_some(out)
+    }
+
+    /// Reads an `ai` array of i32s (bounded).
+    pub(crate) fn array_ints(&mut self) -> Option<Vec<i32>> {
+        let len = self.u32()? as usize;
+        let end = self.pos.checked_add(len)?;
+        let mut out = Vec::new();
+        while self.pos < end {
+            out.push(self.i32()?);
             if out.len() > 1024 {
                 return None;
             }
@@ -575,6 +590,7 @@ impl<'a> Reader<'a> {
             b"y" => Some(Basic::Byte(self.u8()?)),
             b"d" => Some(Basic::Double(f64::from_bits(self.u64()?))),
             b"as" => Some(Basic::Texts(self.array_strings()?)),
+            b"ai" => Some(Basic::Ints(self.array_ints()?)),
             b"ay" => Some(Basic::Bytes(self.array_bytes()?)),
             b"a(iiay)" => Some(Basic::Pixmap(self.pixmaps()?)),
             other => {

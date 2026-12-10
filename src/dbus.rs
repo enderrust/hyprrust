@@ -84,7 +84,7 @@ pub(crate) struct TrayEntry {
 pub(crate) enum SessionPending {
     MediaInfo(String),
     TrayInfo(String),
-    TrayMenu(String),
+    TrayMenu(String, i32),
 }
 
 /// Snapshot of BlueZ adapter and connected-device state.
@@ -114,9 +114,13 @@ pub(crate) struct DbusMonitor {
     pub(crate) session_pending: std::collections::HashMap<u32, SessionPending>,
     // Tray entries keep connection details; only icon-bearing ones surface.
     pub(crate) tray_entries: Vec<TrayEntry>,
-    pub(crate) menu_return: Option<(String, Vec<String>, Vec<u32>)>,
-    pub(crate) menu_return_ids: Vec<u32>,
+    pub(crate) menu_return: Option<(String, Vec<String>, Vec<i32>)>,
+    pub(crate) menu_return_ids: Vec<i32>,
     pub(crate) menu_target: Option<(String, String)>,
+    pub(crate) menu_nodes: Vec<crate::session::MenuNode>,
+    pub(crate) menu_stack: Vec<i32>,
+    pub(crate) menu_parent_id: i32,
+    pub(crate) menu_entry_key: Option<String>,
 }
 
 impl DbusMonitor {
@@ -213,6 +217,10 @@ impl DbusMonitor {
             tray_entries: Vec::new(),
             menu_return: None,
             menu_return_ids: Vec::new(),
+            menu_nodes: Vec::new(),
+            menu_stack: Vec::new(),
+            menu_parent_id: 0,
+            menu_entry_key: None,
             menu_target: None,
         };
         Some(monitor)
