@@ -317,6 +317,10 @@ impl DbusMonitor {
             Some((svc, rest)) => (svc.to_owned(), format!("/{rest}")),
             None => (key.to_owned(), "/org/kde/StatusNotifierItem".to_owned()),
         };
+        const MAX_TRAY_ENTRIES: usize = 64;
+        if self.tray_entries.len() >= MAX_TRAY_ENTRIES {
+            self.tray_entries.remove(0);
+        }
         self.tray_entries.push(TrayEntry {
             key: key.to_owned(),
             service,
