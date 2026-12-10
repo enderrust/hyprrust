@@ -389,6 +389,37 @@ pub(crate) fn close_panel(state: &mut State) {
     state.dirty = true;
 }
 
+/// Row index under a panel-local pointer position, if any. Geometry mirrors
+/// `draw_panel` in logical surface coordinates.
+pub(crate) fn panel_row_at(state: &State, x: f64, y: f64) -> Option<usize> {
+    let panel = active_panel(state)?;
+    let style = state.config.font.style(None);
+    let line_height = style.line_height.ceil() as u32;
+    let margin = panel.shadow_size;
+    let mut top = margin.saturating_add(panel.padding_y);
+    if !panel.title.is_empty() {
+        top = top
+            .saturating_add(line_height)
+            .saturating_add(panel.title_gap);
+    }
+    let stride = line_height.saturating_add(panel.row_gap).max(1);
+    let y = y as i32;
+    if y < top as i32 {
+        return None;
+    }
+    let rel = (y - top as i32) as u32;
+    if rel % stride >= line_height {
+        return None;
+    }
+    let left = margin.saturating_add(panel.padding_x) as f64;
+    let right = (state.panel_width.saturating_sub(margin + panel.padding_x)) as f64;
+    if x < left || (state.panel_width > 0 && x > right) {
+        return None;
+    }
+    let row = (rel / stride) as usize;
+    (row < active_rows(state).len()).then_some(row)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,35 +465,4 @@ mod tests {
         let devices: Vec<String> = (0..5).map(|_| "A".repeat(5)).collect();
         assert_eq!(panel_size(&config.panel, &devices, 24, measure), (100, 66));
     }
-}
-
-/// Row index under a panel-local pointer position, if any. Geometry mirrors
-/// `draw_panel` in logical surface coordinates.
-pub(crate) fn panel_row_at(state: &State, x: f64, y: f64) -> Option<usize> {
-    let panel = active_panel(state)?;
-    let style = state.config.font.style(None);
-    let line_height = style.line_height.ceil() as u32;
-    let margin = panel.shadow_size;
-    let mut top = margin.saturating_add(panel.padding_y);
-    if !panel.title.is_empty() {
-        top = top
-            .saturating_add(line_height)
-            .saturating_add(panel.title_gap);
-    }
-    let stride = line_height.saturating_add(panel.row_gap).max(1);
-    let y = y as i32;
-    if y < top as i32 {
-        return None;
-    }
-    let rel = (y - top as i32) as u32;
-    if rel % stride >= line_height {
-        return None;
-    }
-    let left = margin.saturating_add(panel.padding_x) as f64;
-    let right = (state.panel_width.saturating_sub(margin + panel.padding_x)) as f64;
-    if x < left || (state.panel_width > 0 && x > right) {
-        return None;
-    }
-    let row = (rel / stride) as usize;
-    (row < active_rows(state).len()).then_some(row)
 }
