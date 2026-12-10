@@ -278,6 +278,16 @@ fn short_error(error: &str) -> String {
     first.chars().take(80).collect()
 }
 
+/// Logs when a tick segment exceeds `HYPRRUST_SLOW_MS` (if set).
+fn budget_log(label: &str, started: Instant, threshold_ms: Option<u64>) {
+    if let Some(ms) = threshold_ms {
+        let elapsed = started.elapsed().as_millis() as u64;
+        if elapsed > ms {
+            eprintln!("Hyprrust slow {label}: {elapsed}ms (budget {ms}ms)");
+        }
+    }
+}
+
 /// Runs until the compositor closes the surface, a fatal error occurs, or a
 /// shutdown signal arrives.
 pub fn run(
@@ -290,6 +300,9 @@ pub fn run(
         Duration::from_secs(1) - Duration::from_nanos(since_epoch.subsec_nanos().into());
     let mut next_tick = Instant::now() + until_next_second;
     let qh = queue.handle();
+    let slow_ms = std::env::var("HYPRRUST_SLOW_MS")
+        .ok()
+        .and_then(|v| v.parse().ok());
 
     while state.running {
         if shutdown_requested() {
@@ -305,7 +318,9 @@ pub fn run(
 
         let now = Instant::now();
         if now >= next_tick {
+            let seg = Instant::now();
             reload_config(state, &qh);
+            budget_log("config reload", seg, slow_ms);
 
             if state
                 .config
@@ -328,12 +343,25 @@ pub fn run(
                 }
             }
 
+            let seg = Instant::now();
             if let Some(workspace) = state.workspace.monitor.tick() {
                 apply_workspace(state, workspace);
+            }
+            budget_log("workspace tick", seg, slow_ms);
+
+            // Reconnect dead buses (throttled inside the monitor).
+            let reconnected = state
+                .dbus_monitor
+                .as_mut()
+                .is_some_and(|monitor| monitor.tick_reconnect(now));
+            if reconnected {
+                crate::wayland::sync_bluetooth(state);
+                state.dirty = true;
             }
 
             state.metrics_tick = state.metrics_tick.wrapping_add(1);
             let needs = MetricNeeds::from_modules(&state.config.runtime_modules);
+            let seg = Instant::now();
             let updated_metrics = sample_metrics(
                 &mut state.cpu_prev,
                 needs,
@@ -341,6 +369,7 @@ pub fn run(
                 state.metrics_tick,
                 &mut state.metric_paths,
             );
+            budget_log("metrics sample", seg, slow_ms);
             if updated_metrics != state.metrics {
                 state.metrics = updated_metrics;
                 state.dirty = true;
@@ -396,7 +425,9 @@ pub fn run(
             }
         }
 
+        let seg = Instant::now();
         maybe_render(state)?;
+        budget_log("render", seg, slow_ms);
 
         if !state.running {
             break;

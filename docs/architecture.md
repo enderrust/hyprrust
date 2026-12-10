@@ -603,3 +603,33 @@ Complete the Developer & Implementation Architecture blueprint:
 - Technical risks and prototype plan
 
 After that, consolidate the plan and architecture notes into a single implementation-oriented master blueprint. Do not begin broad implementation until the foundation has been reviewed and tested.
+
+## Event-loop budget exceptions (measured 2026-12-10)
+
+The budget in `docs/goals.md` (no shell-facing path blocks the event loop
+for more than 100 ms) has these known, bounded exceptions. Set
+`HYPRRUST_SLOW_MS=<n>` to log any tick segment (config reload, workspace
+tick, metrics sample, render, font scan) exceeding `n` ms.
+
+- **Startup handshakes** (before the loop starts): Wayland roundtrips and
+  D-Bus auth/name requests, each bounded by a 2 s timeout. A stuck bus
+  delays startup, never the running loop.
+- **First non-bundled glyph**: `fontdb::load_system_fonts()` scans system
+  font directories once (typically tens to hundreds of ms). One-time cost
+  for CJK/emoji; subsequent frames use fallback faces.
+- **Font file read on reload**: `font.path` is read synchronously when the
+  config changes (local file, user-controlled size).
+- **Hyprland resync queries**: rename/create/monitor events and socket
+  reconnects trigger `workspace_status()` — up to six short IPC queries,
+  each with a 250 ms read timeout. Rare (user-driven events only).
+- **Fallback polling when the Hyprland event socket is unavailable**:
+  `workspace_status()` retry every 500 ms (documented in `hypr.rs`); each
+  query is timeout-bounded as above.
+- **Audio worker poll**: the libpulse thread blocks in its mainloop with
+  a 250 ms timeout so commands apply promptly; it is off-loop and exists
+  only when an `audio`/`mic` module is configured.
+- **Command capture workers**: `try_wait` polling every 10 ms on worker
+  threads (off-loop), bounded by the 5 s capture deadline.
+
+Everything else on the loop is event-driven or 1 s-tick work that
+completes in well under 1 ms on the reference machine.

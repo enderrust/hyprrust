@@ -279,7 +279,17 @@ impl TextRenderer {
         if !self.fallbacks.is_empty() || text.chars().all(bundled) {
             return;
         }
+        let slow_started = std::time::Instant::now();
         self.db.load_system_fonts();
+        if let Ok(ms) = std::env::var("HYPRRUST_SLOW_MS")
+            && let Ok(ms) = ms.parse::<u64>()
+            && slow_started.elapsed().as_millis() as u64 > ms
+        {
+            eprintln!(
+                "Hyprrust slow font scan: {}ms (budget {ms}ms)",
+                slow_started.elapsed().as_millis()
+            );
+        }
         self.fallbacks = self.load_fallbacks().into();
         self.glyphs.clear();
         self.fits.clear();
