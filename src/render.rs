@@ -168,6 +168,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
                 Some((panel, PopupSource::Exec(_))) => (panel, &state.popup_lines),
                 Some((panel, PopupSource::Static(lines))) => (panel, lines),
                 Some((panel, PopupSource::Bluetooth)) => (panel, &state.bluetooth_devices),
+                Some((panel, PopupSource::Notifications)) => (panel, &state.notif_rows),
                 None => (&state.config.panel, [].as_slice()),
             };
 

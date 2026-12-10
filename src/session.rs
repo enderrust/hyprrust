@@ -158,12 +158,13 @@ impl DbusMonitor {
             self.reply(message, "u", wire::body_u32(id));
             return false;
         };
-        let (app, replaces_id, summary, expire_ms) = parsed;
+        let (app, replaces_id, summary, expire_ms, actions) = parsed;
 
         if replaces_id != 0 && self.notif_entries.iter().any(|e| e.id == replaces_id) {
             if let Some(entry) = self.notif_entries.iter_mut().find(|e| e.id == replaces_id) {
                 entry.app = app;
                 entry.summary = summary;
+                entry.actions = actions.clone();
                 entry.expire_at = expire_after(expire_ms);
             }
             self.reply(message, "u", wire::body_u32(replaces_id));
@@ -177,6 +178,7 @@ impl DbusMonitor {
             app,
             summary,
             expire_at: expire_after(expire_ms),
+            actions,
         });
         const MAX_ENTRIES: usize = 64;
         if self.notif_entries.len() > MAX_ENTRIES {
@@ -391,6 +393,51 @@ impl DbusMonitor {
         entry.icon != before
     }
 
+    /// Dismisses the notification at `index`: emits `ActionInvoked` for
+    /// its `default` action when present, then closes it (reason 2).
+    pub(crate) fn dismiss_notification(&mut self, index: usize) -> bool {
+        if index >= self.notif_entries.len() {
+            return false;
+        }
+        let entry = self.notif_entries.remove(index);
+        if entry.actions.iter().any(|(key, _)| key == "default") {
+            self.emit_action_invoked(entry.id, "default");
+        }
+        self.emit_notif_closed(entry.id, 2);
+        true
+    }
+
+    fn emit_action_invoked(&mut self, id: u32, action: &str) {
+        let Some(bus) = self.session.as_mut() else {
+            return;
+        };
+        let serial = bus.next_serial();
+        let signal = wire::encode_signal(
+            serial,
+            "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications",
+            "ActionInvoked",
+            "usv",
+            &wire::body_action_invoked(id, action),
+        );
+        let _ = bus.send(&signal);
+    }
+
+    pub(crate) fn notif_summaries(&self) -> Vec<String> {
+        self.notif_entries
+            .iter()
+            .map(|e| {
+                if e.app.is_empty() {
+                    e.summary.clone()
+                } else if e.summary.is_empty() {
+                    e.app.clone()
+                } else {
+                    format!("{}: {}", e.app, e.summary)
+                }
+            })
+            .collect()
+    }
+
     /// Sends a player-control method to the preferred player.
     pub(crate) fn media_command(&mut self, command: &str) {
         let member = match command {
@@ -481,17 +528,26 @@ fn expire_after(expire_ms: i32) -> Option<Instant> {
 }
 
 /// Parses a `Notify` body (`susssasa{sv}i`):
-/// (app, replaces_id, summary, expire_timeout_ms).
-fn parse_notify(reader: &mut Reader<'_>) -> Option<(String, u32, String, i32)> {
+/// (app, replaces_id, summary, expire_timeout_ms, action pairs).
+fn parse_notify(
+    reader: &mut Reader<'_>,
+) -> Option<(String, u32, String, i32, Vec<(String, String)>)> {
     let app = cap_device_label(reader.string()?);
     let replaces_id = reader.u32()?;
     let _icon = reader.string()?;
     let summary = cap_device_label(reader.string()?);
     let _body = reader.string()?;
-    let _actions = reader.array_strings()?;
+    let flat = reader.array_strings()?;
+    let mut actions = Vec::new();
+    for pair in flat.chunks_exact(2) {
+        if actions.len() >= 8 {
+            break;
+        }
+        actions.push((cap_device_label(pair[0]), cap_device_label(pair[1])));
+    }
     let _hints = reader.dict()?;
     let expire = reader.i32()?;
-    Some((app, replaces_id, summary, expire))
+    Some((app, replaces_id, summary, expire, actions))
 }
 
 /// Extracts `xesam:title`/`xesam:artist` from an MPRIS GetAll reply. The

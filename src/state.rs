@@ -169,6 +169,7 @@ pub(crate) struct State {
     pub(crate) media: crate::metrics::MediaInfo,
     pub(crate) tray_icons: Vec<crate::metrics::TrayIcon>,
     pub(crate) notif_latest: String,
+    pub(crate) notif_rows: Vec<String>,
     /// Audio snapshot shared with the PulseAudio worker thread.
     pub(crate) audio: std::sync::Arc<std::sync::Mutex<crate::metrics::AudioInfo>>,
     pub(crate) audio_sender: Option<std::sync::mpsc::Sender<crate::audio::AudioCmd>>,
