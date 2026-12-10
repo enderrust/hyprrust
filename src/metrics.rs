@@ -578,7 +578,7 @@ fn read_brightness(path: &Path) -> Option<u32> {
 /// Adjusts backlight brightness by `delta` percent (writes sysfs when
 /// permitted) and returns the new percentage.
 pub(crate) fn adjust_brightness(paths: &mut MetricPaths, delta: i32) -> Option<u32> {
-    let path = paths.backlight.clone().or_else(|| scan_backlight())?;
+    let path = paths.backlight.clone().or_else(scan_backlight)?;
     let current: u32 = fs::read_to_string(path.join("brightness"))
         .ok()?
         .trim()

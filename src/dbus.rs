@@ -129,7 +129,6 @@ pub(crate) struct DbusMonitor {
     pub(crate) menu_return: Option<(String, Vec<String>, Vec<u32>)>,
     pub(crate) menu_return_ids: Vec<u32>,
     pub(crate) menu_target: Option<(String, String)>,
-    pub(crate) menu_queued: Option<usize>,
 }
 
 impl DbusMonitor {
@@ -227,7 +226,6 @@ impl DbusMonitor {
             menu_return: None,
             menu_return_ids: Vec::new(),
             menu_target: None,
-            menu_queued: None,
         };
         Some(monitor)
     }

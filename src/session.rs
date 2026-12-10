@@ -641,9 +641,9 @@ fn expire_after(expire_ms: i32) -> Option<Instant> {
 
 /// Parses a `Notify` body (`susssasa{sv}i`):
 /// (app, replaces_id, summary, expire_timeout_ms, action pairs).
-fn parse_notify(
-    reader: &mut Reader<'_>,
-) -> Option<(String, u32, String, i32, Vec<(String, String)>)> {
+type NotifyParsed = (String, u32, String, i32, Vec<(String, String)>);
+
+fn parse_notify(reader: &mut Reader<'_>) -> Option<NotifyParsed> {
     let app = cap_device_label(reader.string()?);
     let replaces_id = reader.u32()?;
     let _icon = reader.string()?;
@@ -651,7 +651,7 @@ fn parse_notify(
     let _body = reader.string()?;
     let flat = reader.array_strings()?;
     let mut actions = Vec::new();
-    for pair in flat.chunks_exact(2) {
+    for pair in flat.as_chunks::<2>().0 {
         if actions.len() >= 8 {
             break;
         }
