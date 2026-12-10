@@ -1,6 +1,7 @@
 //! Text shaping, measurement, and rasterization on the bar's pixel slice.
 //!
-//! `swash` shapes one run per font; `fontdb` finds the configured family and
+//! `fontdb` finds the configured family and fallback faces; FreeType rasterizes
+//! and HarfBuzz shapes (direct FFI, no binding crates).
 //! fallback faces. System fonts are scanned only when a glyph outside the
 //! bundled subset appears, so CJK and emoji still render without paying for
 //! font discovery at startup. Rasterized glyphs and fitted labels are cached with entry caps (half the
@@ -15,11 +16,10 @@ use std::{
     sync::Arc,
 };
 
-use swash::{
-    CacheKey, Charmap, FontRef,
-    scale::{ScaleContext, Source, StrikeWith},
-    shape::{Direction, ShapeContext},
-    text::{Codepoint, Script},
+use std::{
+    ffi::{c_char, c_int},
+    rc::Rc,
+    sync::OnceLock,
 };
 
 use crate::{
@@ -40,27 +40,244 @@ const MAX_GLYPH_BYTES: usize = 8 * 1024 * 1024;
 /// Upper bound for fitted labels.
 const MAX_FITS: usize = 512;
 
-/// One font face kept alive by shared bytes.
+/// Minimal FreeType/HarfBuzz FFI surface (ABI-stable layouts only).
+mod ffi {
+    use std::ffi::{c_char, c_int, c_void};
+    pub enum FtLibrary {}
+    pub enum FtFace {}
+    pub enum HbFont {}
+    pub enum HbBuffer {}
+    #[repr(C)]
+    pub struct FtVector {
+        pub x: i64,
+        pub y: i64,
+    }
+    #[repr(C)]
+    pub struct FtGeneric {
+        pub data: *mut c_void,
+        pub finalizer: Option<unsafe extern "C" fn(*mut c_void)>,
+    }
+    #[repr(C)]
+    pub struct FtGlyphMetrics {
+        pub width: i64,
+        pub height: i64,
+        pub hori_bearing_x: i64,
+        pub hori_bearing_y: i64,
+        pub hori_advance: i64,
+        pub vert_bearing_x: i64,
+        pub vert_bearing_y: i64,
+        pub vert_advance: i64,
+    }
+    #[repr(C)]
+    pub struct FtBitmap {
+        pub rows: u32,
+        pub width: u32,
+        pub pitch: i32,
+        pub buffer: *mut u8,
+        pub num_grays: u16,
+        pub pixel_mode: u8,
+        pub palette_mode: u8,
+        pub palette: *mut c_void,
+    }
+    #[repr(C)]
+    pub struct FtGlyphSlotRec {
+        pub library: *mut FtLibrary,
+        pub face: *mut FtFace,
+        pub next: *mut FtGlyphSlotRec,
+        pub glyph_index: u32,
+        pub generic: FtGeneric,
+        pub metrics: FtGlyphMetrics,
+        pub linear_hori_advance: i64,
+        pub linear_vert_advance: i64,
+        pub advance: FtVector,
+        pub format: u32,
+        pub bitmap: FtBitmap,
+        pub bitmap_left: i32,
+        pub bitmap_top: i32,
+    }
+    #[repr(C)]
+    pub struct FtFaceRec {
+        pub num_faces: i64,
+        pub face_index: i64,
+        pub face_flags: i64,
+        pub style_flags: i64,
+        pub num_glyphs: i64,
+        pub family_name: *const c_char,
+        pub style_name: *const c_char,
+        pub num_fixed_sizes: i32,
+        pub available_sizes: *mut c_void,
+        pub num_charmaps: i32,
+        pub charmaps: *mut *mut c_void,
+        pub generic: FtGeneric,
+        pub bbox: [i64; 4],
+        pub units_per_em: u16,
+        pub ascender: i16,
+        pub descender: i16,
+        pub height: i16,
+        pub max_advance_width: i16,
+        pub max_advance_height: i16,
+        pub underline_position: i16,
+        pub underline_thickness: i16,
+        pub glyph: *mut FtGlyphSlotRec,
+    }
+    #[repr(C)]
+    pub struct HbGlyphInfo {
+        pub codepoint: u32,
+        pub mask: u32,
+        pub cluster: u32,
+        pub var1: u32,
+        pub var2: u32,
+    }
+    #[repr(C)]
+    pub struct HbGlyphPos {
+        pub x_advance: i32,
+        pub y_advance: i32,
+        pub x_offset: i32,
+        pub y_offset: i32,
+        pub var: i32,
+    }
+    #[link(name = "freetype")]
+    unsafe extern "C" {
+        pub fn FT_Init_FreeType(library: *mut *mut FtLibrary) -> c_int;
+        pub fn FT_New_Face(
+            library: *mut FtLibrary,
+            path: *const c_char,
+            index: i64,
+            face: *mut *mut FtFace,
+        ) -> c_int;
+        pub fn FT_New_Memory_Face(
+            library: *mut FtLibrary,
+            data: *const u8,
+            size: i64,
+            index: i64,
+            face: *mut *mut FtFace,
+        ) -> c_int;
+        pub fn FT_Done_Face(face: *mut FtFace) -> c_int;
+        pub fn FT_Set_Char_Size(face: *mut FtFace, w: i64, h: i64, horz: u32, vert: u32) -> c_int;
+        pub fn FT_Set_Pixel_Sizes(face: *mut FtFace, w: u32, h: u32) -> c_int;
+        pub fn FT_Get_Char_Index(face: *mut FtFace, code: u32) -> u32;
+        pub fn FT_Load_Glyph(face: *mut FtFace, idx: u32, flags: i32) -> c_int;
+        pub fn FT_Render_Glyph(slot: *mut FtGlyphSlotRec, mode: c_int) -> c_int;
+    }
+    #[link(name = "harfbuzz")]
+    unsafe extern "C" {
+        pub fn hb_ft_font_create_referenced(face: *mut FtFace) -> *mut HbFont;
+        pub fn hb_font_destroy(font: *mut HbFont);
+        pub fn hb_buffer_create() -> *mut HbBuffer;
+        pub fn hb_buffer_destroy(buf: *mut HbBuffer);
+        pub fn hb_buffer_add_utf8(
+            buf: *mut HbBuffer,
+            text: *const c_char,
+            len: c_int,
+            off: u32,
+            cluster: c_int,
+        );
+        pub fn hb_buffer_guess_segment_properties(buf: *mut HbBuffer);
+        pub fn hb_shape(font: *mut HbFont, buf: *mut HbBuffer, features: *const c_void, n: u32);
+        pub fn hb_buffer_get_glyph_infos(buf: *mut HbBuffer, len: *mut u32) -> *const HbGlyphInfo;
+        pub fn hb_buffer_get_glyph_positions(
+            buf: *mut HbBuffer,
+            len: *mut u32,
+        ) -> *const HbGlyphPos;
+    }
+}
+
+fn ft_library() -> *mut ffi::FtLibrary {
+    static LIB: OnceLock<usize> = OnceLock::new();
+    let v = LIB.get_or_init(|| unsafe {
+        let mut lib: *mut ffi::FtLibrary = std::ptr::null_mut();
+        if ffi::FT_Init_FreeType(&mut lib) != 0 {
+            0
+        } else {
+            lib as usize
+        }
+    });
+    *v as *mut ffi::FtLibrary
+}
+
+struct FaceInner {
+    face: *mut ffi::FtFace,
+    // Keeps memory-loaded face data alive for FT_New_Memory_Face.
+    _keep: Option<Arc<dyn AsRef<[u8]> + Send + Sync>>,
+}
+
+impl Drop for FaceInner {
+    fn drop(&mut self) {
+        if !self.face.is_null() {
+            unsafe {
+                ffi::FT_Done_Face(self.face);
+            }
+        }
+    }
+}
+
+/// One font face (FreeType handle + cache key).
 #[derive(Clone)]
 struct Face {
-    data: Arc<dyn AsRef<[u8]> + Send + Sync>,
-    offset: u32,
-    key: CacheKey,
+    inner: Rc<FaceInner>,
+    key: u64,
 }
 
 impl Face {
-    fn new(data: Arc<dyn AsRef<[u8]> + Send + Sync>, offset: u32) -> Option<Self> {
-        let key = FontRef::from_offset(data.as_ref().as_ref(), offset)?.key;
-        Some(Self { data, offset, key })
+    fn ptr(&self) -> *mut ffi::FtFace {
+        self.inner.face
     }
 
-    fn as_swash(&self) -> FontRef<'_> {
-        FontRef {
-            data: self.data.as_ref().as_ref(),
-            offset: self.offset,
-            key: self.key,
+    fn from_info(info: &fontdb::FaceInfo) -> Option<Self> {
+        let lib = ft_library();
+        if lib.is_null() {
+            return None;
         }
+        let (face, keep) = unsafe {
+            let mut face: *mut ffi::FtFace = std::ptr::null_mut();
+            let ok = match &info.source {
+                fontdb::Source::Binary(data) => {
+                    let slice = data.as_ref().as_ref();
+                    ffi::FT_New_Memory_Face(
+                        lib,
+                        slice.as_ptr(),
+                        slice.len() as i64,
+                        info.index as i64,
+                        &mut face,
+                    ) == 0
+                }
+                fontdb::Source::File(path) => {
+                    let cpath = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
+                    ffi::FT_New_Face(lib, cpath.as_ptr(), info.index as i64, &mut face) == 0
+                }
+                fontdb::Source::SharedFile(path, _data) => {
+                    let cpath = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
+                    ffi::FT_New_Face(lib, cpath.as_ptr(), info.index as i64, &mut face) == 0
+                }
+            };
+            if !ok || face.is_null() {
+                return None;
+            }
+            let keep = match &info.source {
+                fontdb::Source::Binary(data) => Some(data.clone()),
+                _ => None,
+            };
+            (face, keep)
+        };
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        info.post_script_name.hash(&mut hasher);
+        info.index.hash(&mut hasher);
+        Some(Self {
+            inner: Rc::new(FaceInner { face, _keep: keep }),
+            key: hasher.finish(),
+        })
     }
+}
+
+/// One rasterized glyph: alpha mask (`color=false`) or RGBA pixels.
+#[derive(Clone, Default)]
+struct GlyphImage {
+    width: u32,
+    height: u32,
+    left: i32,
+    top: i32,
+    color: bool,
+    data: Vec<u8>,
 }
 
 /// Cache key for a fitted string: text hash, maximum width, size, weight, and
@@ -78,10 +295,8 @@ pub struct TextRenderer {
     named: HashMap<String, Option<Face>>,
     /// Per-face char coverage, so shaping a char does not rebuild the font's
     /// charmap from its tables on every frame.
-    coverage: HashMap<(CacheKey, char), bool>,
-    shape: ShapeContext,
-    scale: ScaleContext,
-    glyphs: HashMap<(CacheKey, u32, u16), swash::scale::image::Image>,
+    coverage: HashMap<(u64, char), bool>,
+    glyphs: HashMap<(u64, u32, u32), GlyphImage>,
     glyph_bytes: usize,
     /// Last shaped line, reused by `measure` and `draw` in the same frame.
     layout: Option<(u64, u32, u16, Option<u64>, Layout)>,
@@ -101,8 +316,6 @@ impl TextRenderer {
             family: String::new(),
             named: HashMap::new(),
             coverage: HashMap::new(),
-            shape: ShapeContext::new(),
-            scale: ScaleContext::new(),
             glyphs: HashMap::new(),
             glyph_bytes: 0,
             layout: None,
@@ -236,46 +449,42 @@ impl TextRenderer {
             let Some(image) = glyphs.get(&(glyph.key, style.size.to_bits(), glyph.id)) else {
                 continue;
             };
-            let gx = x as i32 + glyph.x + image.placement.left;
-            let gy = y as i32 + glyph.y - image.placement.top;
-            match image.content {
-                swash::scale::image::Content::Mask => {
-                    for row in 0..image.placement.height as i32 {
-                        for column in 0..image.placement.width as i32 {
-                            let i = (row * image.placement.width as i32 + column) as usize;
-                            let a = ((image.data[i] as u32 * alpha + 127) / 255) as u8;
-                            blend_pixel(
-                                pixels,
-                                buffer_width,
-                                buffer_height,
-                                gx + column,
-                                gy + row,
-                                crate::config::Color::new(color.r, color.g, color.b, a),
-                            );
-                        }
+            let gx = x as i32 + glyph.x + image.left;
+            let gy = y as i32 + glyph.y - image.top;
+            if image.color {
+                for row in 0..image.height as i32 {
+                    for column in 0..image.width as i32 {
+                        let i = (row * image.width as i32 + column) as usize * 4;
+                        blend_pixel(
+                            pixels,
+                            buffer_width,
+                            buffer_height,
+                            gx + column,
+                            gy + row,
+                            crate::config::Color::new(
+                                image.data[i],
+                                image.data[i + 1],
+                                image.data[i + 2],
+                                image.data[i + 3],
+                            ),
+                        );
                     }
                 }
-                swash::scale::image::Content::Color => {
-                    for row in 0..image.placement.height as i32 {
-                        for column in 0..image.placement.width as i32 {
-                            let i = (row * image.placement.width as i32 + column) as usize * 4;
-                            blend_pixel(
-                                pixels,
-                                buffer_width,
-                                buffer_height,
-                                gx + column,
-                                gy + row,
-                                crate::config::Color::new(
-                                    image.data[i],
-                                    image.data[i + 1],
-                                    image.data[i + 2],
-                                    image.data[i + 3],
-                                ),
-                            );
-                        }
+            } else {
+                for row in 0..image.height as i32 {
+                    for column in 0..image.width as i32 {
+                        let i = (row * image.width as i32 + column) as usize;
+                        let a = ((image.data[i] as u32 * alpha + 127) / 255) as u8;
+                        blend_pixel(
+                            pixels,
+                            buffer_width,
+                            buffer_height,
+                            gx + column,
+                            gy + row,
+                            crate::config::Color::new(color.r, color.g, color.b, a),
+                        );
                     }
                 }
-                swash::scale::image::Content::SubpixelMask => {}
             }
         }
     }
@@ -343,9 +552,8 @@ impl TextRenderer {
     }
 
     fn face_for_id(&mut self, id: fontdb::ID) -> Option<Face> {
-        // SAFETY: the database outlives every Face built from it.
-        let (data, offset) = unsafe { self.db.make_shared_face_data(id)? };
-        Face::new(data, offset)
+        let info = self.db.face(id)?.clone();
+        Face::from_info(&info)
     }
 
     fn load_fallbacks(&mut self) -> Vec<Face> {
@@ -444,65 +652,75 @@ impl TextRenderer {
     }
 
     fn shape_run(&mut self, chars: &[char], face: &Face, style: TextStyle, layout: &mut Layout) {
-        let font = face.as_swash();
-        let script = first_script(chars);
-        let mut shaper = self
-            .shape
-            .builder(font)
-            .script(script)
-            .direction(Direction::LeftToRight)
-            .size(style.size)
-            .build();
-        shaper.add_str(&chars.iter().collect::<String>());
-        let metrics = shaper.metrics();
-        let baseline =
-            (style.line_height - (metrics.ascent + metrics.descent)) / 2.0 + metrics.ascent;
-        let mut pen_x = layout.width;
-        let mut ids: Vec<u16> = Vec::new();
-        shaper.shape_with(|cluster| {
-            for glyph in cluster.glyphs {
-                let x = pen_x + glyph.x;
-                let y = baseline - glyph.y;
-                pen_x += glyph.advance;
-                layout.width = layout.width.max(pen_x);
-                layout.glyphs.push(PlacedGlyph {
-                    key: font.key,
-                    id: glyph.id,
-                    x: x as i32,
-                    y: y as i32,
-                });
-                ids.push(glyph.id);
+        let text: String = chars.iter().collect();
+        let ft_face = face.ptr();
+        let mut ids: Vec<u32> = Vec::new();
+        unsafe {
+            if ffi::FT_Set_Char_Size(ft_face, 0, (style.size * 64.0) as i64, 72, 72) != 0 {
+                let _ = ffi::FT_Set_Pixel_Sizes(ft_face, 0, style.size.round().max(1.0) as u32);
             }
-        });
+            let font = ffi::hb_ft_font_create_referenced(ft_face);
+            if font.is_null() {
+                return;
+            }
+            let buf = ffi::hb_buffer_create();
+            ffi::hb_buffer_add_utf8(
+                buf,
+                text.as_ptr().cast::<c_char>(),
+                text.len() as c_int,
+                0,
+                -1,
+            );
+            ffi::hb_buffer_guess_segment_properties(buf);
+            ffi::hb_shape(font, buf, std::ptr::null(), 0);
+            let mut n: u32 = 0;
+            let infos = ffi::hb_buffer_get_glyph_infos(buf, &mut n);
+            let poss = ffi::hb_buffer_get_glyph_positions(buf, &mut n);
+            let rec = &*ft_face.cast::<ffi::FtFaceRec>();
+            let upem = rec.units_per_em.max(1) as f32;
+            let ascent = rec.ascender as f32 * style.size / upem;
+            let descent = rec.descender as f32 * style.size / upem;
+            let baseline = (style.line_height - (ascent + descent)) / 2.0 + ascent;
+            let mut pen_x = layout.width;
+            if !infos.is_null() && !poss.is_null() {
+                for i in 0..n as usize {
+                    let info = &*infos.add(i);
+                    let pos = &*poss.add(i);
+                    let x = pen_x + pos.x_offset as f32 / 64.0;
+                    let y = baseline - pos.y_offset as f32 / 64.0;
+                    pen_x += pos.x_advance as f32 / 64.0;
+                    layout.width = layout.width.max(pen_x);
+                    layout.glyphs.push(PlacedGlyph {
+                        key: face.key,
+                        id: info.codepoint,
+                        x: x as i32,
+                        y: y as i32,
+                    });
+                    ids.push(info.codepoint);
+                }
+            }
+            ffi::hb_buffer_destroy(buf);
+            ffi::hb_font_destroy(font);
+        }
         for id in ids {
-            self.rasterize(font.key, style.size, id, font);
+            self.rasterize(face.key, style.size, id, face);
         }
     }
 
-    fn rasterize(&mut self, key: CacheKey, size: f32, glyph_id: u16, font: FontRef) {
+    fn rasterize(&mut self, key: u64, size: f32, glyph_id: u32, face: &Face) {
         let entry = (key, size.to_bits(), glyph_id);
         if self.glyphs.contains_key(&entry) {
             return;
         }
-        let mut scaler = self.scale.builder(font).size(size).hint(true).build();
-        let image = swash::scale::Render::new(&[
-            Source::ColorOutline(0),
-            Source::ColorBitmap(StrikeWith::BestFit),
-            Source::Outline,
-        ])
-        .format(swash::zeno::Format::Alpha)
-        .render(&mut scaler, glyph_id)
-        .unwrap_or_default();
+        let image = render_glyph(face, size, glyph_id).unwrap_or_default();
         let image_bytes = image.data.len();
         if self.glyphs.len() >= MAX_GLYPHS || self.glyph_bytes + image_bytes > MAX_GLYPH_BYTES {
             let mut kept = 0usize;
-            let before = self.glyph_bytes;
             self.glyphs.retain(|_, _held| {
                 let keep = kept % 2 == 1;
                 kept += 1;
                 keep
             });
-            let _ = before;
             self.glyph_bytes = self.glyphs.values().map(|g| g.data.len()).sum();
         }
         self.glyph_bytes += image_bytes;
@@ -526,8 +744,8 @@ impl Default for Layout {
 
 #[derive(Clone, Copy)]
 struct PlacedGlyph {
-    key: CacheKey,
-    id: u16,
+    key: u64,
+    id: u32,
     x: i32,
     y: i32,
 }
@@ -540,8 +758,7 @@ impl TextRenderer {
         if let Some(cached) = self.coverage.get(&key) {
             return *cached;
         }
-        let font = face.as_swash();
-        let present = Charmap::from_font(&font).map(ch as u32) != 0;
+        let present = unsafe { ffi::FT_Get_Char_Index(face.ptr(), ch as u32) } != 0;
         if self.coverage.len() >= 16_384 {
             self.coverage.clear();
         }
@@ -550,20 +767,90 @@ impl TextRenderer {
     }
 }
 
-fn first_script(chars: &[char]) -> Script {
-    chars
-        .iter()
-        .find_map(|ch| {
-            let script = ch.script();
-            if script.is_real() { Some(script) } else { None }
-        })
-        .unwrap_or(Script::Latin)
-}
-
 /// Registers the configured font, or the bundled one, without copying it.
 ///
 /// The database keeps a reference to the bytes instead of an owned `Vec`, so
 /// the bundled font stays in the binary's read-only data.
+/// Rasterizes one glyph with FreeType (gray mask or BGRA color bitmap,
+/// un-premultiplied to RGBA). Empty image on any failure.
+fn render_glyph(face: &Face, size: f32, glyph_id: u32) -> Option<GlyphImage> {
+    const FT_LOAD_COLOR: i32 = 1 << 20;
+    unsafe {
+        let ft_face = face.ptr();
+        if ffi::FT_Set_Char_Size(ft_face, 0, (size * 64.0) as i64, 72, 72) != 0
+            && ffi::FT_Set_Pixel_Sizes(ft_face, 0, size.round().max(1.0) as u32) != 0
+        {
+            return None;
+        }
+        if ffi::FT_Load_Glyph(ft_face, glyph_id, FT_LOAD_COLOR) != 0
+            && ffi::FT_Load_Glyph(ft_face, glyph_id, 0) != 0
+        {
+            return None;
+        }
+        let slot = (*ft_face.cast::<ffi::FtFaceRec>()).glyph;
+        if slot.is_null() || ffi::FT_Render_Glyph(slot, 0) != 0 {
+            return None;
+        }
+        let slot = &*slot;
+        let bmp = &slot.bitmap;
+        if bmp.width == 0 || bmp.rows == 0 || bmp.buffer.is_null() {
+            return Some(GlyphImage::default());
+        }
+        let pitch_abs = bmp.pitch.unsigned_abs() as usize;
+        let mut data: Vec<u8> = Vec::new();
+        let color = match bmp.pixel_mode {
+            7 => {
+                // BGRA, premultiplied.
+                data.reserve((bmp.width * bmp.rows * 4) as usize);
+                for row in 0..bmp.rows as usize {
+                    let src_row = if bmp.pitch < 0 {
+                        bmp.rows as usize - 1 - row
+                    } else {
+                        row
+                    };
+                    let base = bmp.buffer.add(src_row * pitch_abs);
+                    for col in 0..bmp.width as usize {
+                        let px = std::slice::from_raw_parts(base.add(col * 4), 4);
+                        let a = px[3] as u32;
+                        if a == 0 {
+                            data.extend_from_slice(&[0, 0, 0, 0]);
+                        } else if a == 255 {
+                            data.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                        } else {
+                            let un = |c: u8| ((c as u32 * 255) / a).min(255) as u8;
+                            data.extend_from_slice(&[un(px[2]), un(px[1]), un(px[0]), px[3]]);
+                        }
+                    }
+                }
+                true
+            }
+            2 => {
+                // GRAY alpha mask.
+                data.reserve((bmp.width * bmp.rows) as usize);
+                for row in 0..bmp.rows as usize {
+                    let src_row = if bmp.pitch < 0 {
+                        bmp.rows as usize - 1 - row
+                    } else {
+                        row
+                    };
+                    let base = bmp.buffer.add(src_row * pitch_abs);
+                    data.extend_from_slice(std::slice::from_raw_parts(base, bmp.width as usize));
+                }
+                false
+            }
+            _ => return None,
+        };
+        Some(GlyphImage {
+            width: bmp.width,
+            height: bmp.rows,
+            left: slot.bitmap_left,
+            top: slot.bitmap_top,
+            color,
+            data,
+        })
+    }
+}
+
 fn load_primary_font(
     db: &mut fontdb::Database,
     custom: Option<&Arc<dyn AsRef<[u8]> + Send + Sync>>,
