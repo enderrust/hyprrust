@@ -591,8 +591,6 @@ impl SystemBus {
             }
             return true;
         }
-        self.recompute_network();
-        true
     }
 
     fn apply_network_ap_dict(&mut self, path: &str, dict: &[(String, Basic<'_>)]) {
