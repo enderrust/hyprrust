@@ -385,26 +385,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 surface_y,
                 ..
             } => {
-                // Vertical bars render rotated: map surface coords back
-                // into horizontal layout coords (x along length).
-                let bar_id_and_w = state
-                    .pointer_bar_idx()
-                    .map(|i| (state.bars[i].id, state.bars[i].logical_w));
-                let (lx, ly) = match bar_id_and_w {
-                    Some((id, logical_w)) if state.bar_vertical(id) => {
-                        if state.bar_is_right(id) {
-                            (surface_y, logical_w as f64 - surface_x)
-                        } else {
-                            (surface_y, surface_x)
-                        }
-                    }
-                    _ => (surface_x, surface_y),
-                };
-                state.input.pointer_x = lx;
-                state.input.pointer_y = ly;
+                state.input.pointer_x = surface_x;
+                state.input.pointer_y = surface_y;
 
                 let hovered = if state.input.pointer_on_bar {
-                    state.pointer_module_at(lx, ly)
+                    state.pointer_module_at(surface_x, surface_y)
                 } else {
                     None
                 };
@@ -1042,7 +1027,6 @@ pub(crate) fn create_bar(
         fractional,
         viewport,
         config_override,
-        scratch: Vec::new(),
     });
     if let Some(surface) = state.bars.last().and_then(|b| b.surface.as_ref()) {
         surface.commit();
