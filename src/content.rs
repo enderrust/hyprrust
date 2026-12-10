@@ -221,7 +221,16 @@ pub(crate) fn module_content(
                 Some(fill(format, &[("submap", data.submap)]))
             }
         }
-        ModuleKind::Keyboard => Some(fill(format, &[("layout", data.layout)])),
+        ModuleKind::Keyboard => {
+            let mut layout = data.layout.to_string();
+            if module.uppercase.unwrap_or(false) {
+                layout = layout.to_uppercase();
+            }
+            if let Some(n) = module.max_chars {
+                layout = layout.chars().take(n).collect();
+            }
+            Some(fill(format, &[("layout", &layout)]))
+        }
         ModuleKind::Network => Some(fill(
             format,
             &[

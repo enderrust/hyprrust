@@ -12,6 +12,7 @@ primary = "#cbc4cb"
 on_primary = "#322f34"
 secondary_container = "#4d4b4d"
 error = "#ffb4ab"
+amber = "#e8c07d"
 
 [bar]
 width = 1904
@@ -73,20 +74,24 @@ gap = 4
 
 [[module.modules]]
 type = "cpu"
-format = "CPU {value}%"
+render = "bar"
+width = 34
+icon = "\uf2db"
+icon_color = "$muted"
+family = "JetBrainsMono Nerd Font"
+format = " "
 color = "$muted"
 
 [[module.modules.state]]
 when = "value >= 85"
 color = "$error"
 
-[[module.modules]]
-type = "ram"
-format = "RAM {value}%"
-color = "$muted"
 
 [[module.modules]]
 type = "temp"
+icon = "\uf2c8"
+icon_color = "$amber"
+family = "JetBrainsMono Nerd Font"
 format = "{value}°"
 color = "$muted"
 
@@ -157,7 +162,8 @@ on_click = "audio:mute"
 type = "bluetooth"
 family = "JetBrainsMono Nerd Font"
 icon = "\uf293"
-format = "{state}"
+format = " "
+size = 16
 color = "$muted"
 icon_color = "$text"
 popup = "bluetooth"
@@ -166,7 +172,7 @@ popup = "bluetooth"
 type = "network"
 family = "JetBrainsMono Nerd Font"
 icon = "\uf1eb"
-format = "{ssid}"
+format = " "
 color = "$text"
 icon_color = "$text"
 hide_if_missing = true
@@ -176,6 +182,7 @@ type = "idle"
 family = "JetBrainsMono Nerd Font"
 icon = "\uf186"
 format = " "
+size = 16
 color = "$muted"
 icon_color = "$muted"
 
@@ -199,7 +206,7 @@ width = 42
 icon_levels = ["\uf244", "\uf244", "\uf243", "\uf243", "\uf242", "\uf242", "\uf242", "\uf241", "\uf241", "\uf240", "\uf240"]
 icon_color = "$text"
 color = "$primary"
-format = "{value}%"
+format = " "
 
 [[module.modules.state]]
 when = "value < 20"
@@ -229,7 +236,8 @@ popup = "alerts"
 [[module.modules]]
 type = "keyboard"
 format = "{layout}"
-max_width = 130
+uppercase = true
+max_chars = 2
 color = "$muted"
 
 [[module.modules]]
