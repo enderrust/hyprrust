@@ -23,7 +23,7 @@ use crate::{
 ///
 /// A broken file never replaces the running bar: the parse error stays visible
 /// until the next successful reload.
-fn reload_config(state: &mut State) {
+fn reload_config(state: &mut State, qh: &wayland_client::QueueHandle<State>) {
     let mtime = config::modified(&state.config_path);
     if mtime == state.config_mtime {
         return;
@@ -35,7 +35,7 @@ fn reload_config(state: &mut State) {
             state.config_error = None;
             state.dirty = true;
             if let Some(next) = next {
-                apply_config(state, next);
+                apply_config(state, next, qh);
             }
         }
         Err(error) => {
@@ -47,7 +47,7 @@ fn reload_config(state: &mut State) {
 }
 
 /// Applies a validated config and requests only the updates it needs.
-fn apply_config(state: &mut State, next: config::Config) {
+fn apply_config(state: &mut State, next: config::Config, qh: &wayland_client::QueueHandle<State>) {
     let old = std::mem::replace(&mut state.config, next);
 
     let font_changed = old.font != state.config.font;
@@ -84,6 +84,7 @@ fn apply_config(state: &mut State, next: config::Config) {
     }
 
     if bar_changed {
+        crate::wayland::reconcile_bars(state, qh);
         apply_bar_geometry(state);
         update_panel_margin(state);
     }
@@ -133,7 +134,9 @@ fn apply_config(state: &mut State, next: config::Config) {
     {
         // Drop a stale hit box before the next frame so pointer input cannot
         // reopen a panel whose anchor module no longer exists.
-        state.bar_layout.bluetooth_boxes.clear();
+        for bar in &mut state.bars {
+            bar.layout.bluetooth_boxes.clear();
+        }
         if state.popup_name == "bluetooth" {
             state.panel_trigger_x = None;
             close_panel(state);
@@ -236,6 +239,8 @@ fn apply_workspace(state: &mut State, workspace: WorkspaceInfo) {
         && workspace.urgent == state.workspace.urgent
         && workspace.submap == state.workspace.submap
         && workspace.layout == state.workspace.layout
+        && workspace.active_by_monitor == state.workspace.active_by_monitor
+        && workspace.occupied_by_monitor == state.workspace.occupied_by_monitor
     {
         state.workspace.active_address = workspace.active_address;
         return;
@@ -249,6 +254,8 @@ fn apply_workspace(state: &mut State, workspace: WorkspaceInfo) {
     state.workspace.urgent = workspace.urgent;
     state.workspace.submap = workspace.submap;
     state.workspace.layout = workspace.layout;
+    state.workspace.active_by_monitor = workspace.active_by_monitor;
+    state.workspace.occupied_by_monitor = workspace.occupied_by_monitor;
     state.dirty = true;
 }
 
@@ -272,6 +279,7 @@ pub fn run(
     let until_next_second =
         Duration::from_secs(1) - Duration::from_nanos(since_epoch.subsec_nanos().into());
     let mut next_tick = Instant::now() + until_next_second;
+    let qh = queue.handle();
 
     while state.running {
         if shutdown_requested() {
@@ -287,7 +295,7 @@ pub fn run(
 
         let now = Instant::now();
         if now >= next_tick {
-            reload_config(state);
+            reload_config(state, &qh);
 
             if state
                 .config

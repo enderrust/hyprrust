@@ -158,7 +158,7 @@ pub(crate) fn update_panel_margin(state: &mut State) {
     let (top, right, bottom, left) = panel_margins(
         &state.config,
         panel,
-        state.output_width,
+        state.output_width(),
         state.panel_width,
         trigger,
     );
@@ -170,15 +170,15 @@ pub(crate) fn update_panel_margin(state: &mut State) {
 }
 
 /// X position of the module anchoring the open popup.
-fn trigger_x(state: &State) -> Option<u32> {
+fn module_rendered(state: &State, index: usize) -> bool {
     state
-        .bar_layout
-        .module_left(state.popup_module)
-        .or_else(|| {
-            (state.popup_name == "bluetooth")
-                .then(|| state.bar_layout.bluetooth_trigger())
-                .flatten()
-        })
+        .bars
+        .iter()
+        .any(|b| b.layout.module_left(Some(index)).is_some())
+}
+
+fn trigger_x(state: &State) -> Option<u32> {
+    crate::render::trigger_x(state)
 }
 
 /// Applies a new panel surface size when the content or config changes.
@@ -215,7 +215,7 @@ pub(crate) fn resize_panel(state: &mut State) {
 
     if let Some(layer_surface) = state.panel_layer.as_ref() {
         let (top, right, bottom, left) =
-            panel_margins(&state.config, &panel, state.output_width, width, trigger);
+            panel_margins(&state.config, &panel, state.output_width(), width, trigger);
         layer_surface.set_size(width, height);
         layer_surface.set_margin(top, right, bottom, left);
     }
@@ -297,7 +297,7 @@ pub(crate) fn open_popup(state: &mut State, name: &str, module: Option<usize>) {
                 .get(*index)
                 .and_then(ModuleConfig::popup_name)
                 == Some(name)
-                && state.bar_layout.module_left(Some(*index)).is_some()
+                && module_rendered(state, *index)
         })
         .or_else(|| {
             state
@@ -306,16 +306,15 @@ pub(crate) fn open_popup(state: &mut State, name: &str, module: Option<usize>) {
                 .iter()
                 .enumerate()
                 .find_map(|(index, module)| {
-                    (module.popup_name() == Some(name)
-                        && state.bar_layout.module_left(Some(index)).is_some())
-                    .then_some(index)
+                    (module.popup_name() == Some(name) && module_rendered(state, index))
+                        .then_some(index)
                 })
         });
 
     if module.is_none() {
         // The built-in Bluetooth popup keeps working even if its module hit
         // box was not recorded for some reason.
-        if name != "bluetooth" || !state.bar_layout.has_bluetooth() {
+        if name != "bluetooth" || !state.bars.iter().any(|b| b.layout.has_bluetooth()) {
             return;
         }
     }

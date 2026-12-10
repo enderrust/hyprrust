@@ -896,7 +896,7 @@ fn pixmap_to_icon(
         .iter()
         .max_by_key(|(w, h, _)| (*w as u64) * (*h as u64))?;
     let mut rgba = Vec::with_capacity(data.len());
-    for px in data.chunks_exact(4) {
+    for px in data.as_chunks::<4>().0 {
         rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
     }
     Some(crate::metrics::TrayIcon {

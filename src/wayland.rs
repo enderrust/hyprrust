@@ -19,10 +19,11 @@ use crate::{
     config::{self, BarAlign, BarPosition, Config, LayerSetting},
     panel::{close_panel, open_popup},
     shm::{ShmBuffer, create_shm_buffer},
-    state::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BarRole, PanelRole, State},
+    state::{APP_ID, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BarRole, BarSurface, PanelRole, State},
 };
 
 /// Binds the globals Hyprrust needs as the registry advertises them.
+/// Every `wl_output` gets a stable id and can later be removed again.
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
     fn event(
         state: &mut Self,
@@ -32,13 +33,12 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
-        if let wl_registry::Event::Global {
-            name,
-            interface,
-            version,
-        } = event
-        {
-            match interface.as_str() {
+        match event {
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } => match interface.as_str() {
                 "wl_compositor" if state.compositor.is_none() => {
                     state.compositor = Some(registry.bind(name, version.min(4), qh, ()));
                 }
@@ -48,14 +48,32 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 "wl_seat" if state.seat.is_none() => {
                     state.seat = Some(registry.bind(name, version.min(1), qh, ()));
                 }
-                "wl_output" if state.output.is_none() => {
-                    state.output = Some(registry.bind(name, version.min(3), qh, ()));
+                "wl_output" => {
+                    let id = state.next_output_id;
+                    state.next_output_id += 1;
+                    let obj = registry.bind(name, version.min(4), qh, id);
+                    state.outputs.push(crate::state::OutputInfo {
+                        id,
+                        obj,
+                        name: String::new(),
+                        width: 0,
+                        x: 0,
+                        scale: 1,
+                        done: false,
+                    });
+                    state.global_outputs.insert(name, id);
                 }
                 "zwlr_layer_shell_v1" if state.layer_shell.is_none() => {
                     state.layer_shell = Some(registry.bind(name, version.min(1), qh, ()));
                 }
                 _ => {}
+            },
+            wl_registry::Event::GlobalRemove { name } => {
+                if let Some(id) = state.global_outputs.remove(&name) {
+                    remove_output(state, id);
+                }
             }
+            _ => {}
         }
     }
 }
@@ -78,22 +96,44 @@ impl Dispatch<wl_shm::WlShm, ()> for State {
     }
 }
 
-/// Records the output width used to align the panel with the bar.
-impl Dispatch<wl_output::WlOutput, ()> for State {
+/// Records per-output geometry/scale/name and creates the bar on `Done`.
+impl Dispatch<wl_output::WlOutput, u32> for State {
     fn event(
         state: &mut Self,
         _: &wl_output::WlOutput,
         event: wl_output::Event,
-        _: &(),
+        id: &u32,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
-        if let wl_output::Event::Mode { flags, width, .. } = event
-            && let WEnum::Value(flags) = flags
-            && flags.contains(wl_output::Mode::Current)
-        {
-            state.output_width = width;
-            crate::panel::update_panel_margin(state);
+        let Some(out) = state.outputs.iter_mut().find(|o| o.id == *id) else {
+            return;
+        };
+        match event {
+            wl_output::Event::Mode { flags, width, .. } => {
+                if let WEnum::Value(flags) = flags
+                    && flags.contains(wl_output::Mode::Current)
+                {
+                    out.width = width;
+                }
+            }
+            wl_output::Event::Scale { factor } => {
+                out.scale = factor.max(1);
+            }
+            wl_output::Event::Name { name } => {
+                out.name = name;
+            }
+            wl_output::Event::Geometry { x, .. } => {
+                out.x = x;
+            }
+            wl_output::Event::Done => {
+                out.done = true;
+                if let Err(error) = create_bar(state, *id, qh) {
+                    eprintln!("Hyprrust: bar creation failed: {error}");
+                }
+                crate::panel::update_panel_margin(state);
+            }
+            _ => {}
         }
     }
 }
@@ -140,21 +180,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     return;
                 }
 
-                let index = state.bar_layout.module_at(state.pointer_x, state.pointer_y);
+                let index = state.pointer_module_at(state.pointer_x, state.pointer_y);
 
                 if let Some(index) = index {
                     // Tray icons activate their item directly.
                     if button == BTN_LEFT
-                        && let Some((_, _, _, item)) = state
-                            .bar_layout
-                            .tray_boxes
-                            .iter()
-                            .find(|(module, left, right, _)| {
-                                *module == index
-                                    && state.pointer_x >= *left as f64
-                                    && state.pointer_x <= *right as f64
-                            })
-                            .copied()
+                        && let Some(item) = state.pointer_tray_hit(index, state.pointer_x)
                         && let Some(monitor) = state.dbus_monitor.as_mut()
                     {
                         monitor.tray_activate(item, state.pointer_x as i32, state.pointer_y as i32);
@@ -202,21 +233,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     return;
                 }
 
-                let Some(index) = state.bar_layout.module_at(state.pointer_x, state.pointer_y)
-                else {
+                let Some(index) = state.pointer_module_at(state.pointer_x, state.pointer_y) else {
                     return;
                 };
                 // Tray scroll goes to the item under the pointer.
-                if let Some((_, _, _, item)) = state
-                    .bar_layout
-                    .tray_boxes
-                    .iter()
-                    .find(|(module, left, right, _)| {
-                        *module == index
-                            && state.pointer_x >= *left as f64
-                            && state.pointer_x <= *right as f64
-                    })
-                    .copied()
+                if let Some(item) = state.pointer_tray_hit(index, state.pointer_x)
                     && let Some(monitor) = state.dbus_monitor.as_mut()
                 {
                     monitor.tray_scroll(item, if value > 0.0 { -1 } else { 1 }, "vertical");
@@ -249,7 +270,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 }
             }
             wl_pointer::Event::Enter { surface, .. } => {
-                state.pointer_on_bar = state.surface.as_ref() == Some(&surface);
+                state.pointer_bar = state
+                    .bars
+                    .iter()
+                    .find(|b| b.surface.as_ref() == Some(&surface))
+                    .map(|b| b.id);
+                state.pointer_on_bar = state.pointer_bar.is_some();
                 state.pointer_on_panel = state.panel_surface.as_ref() == Some(&surface);
                 // Entering the bar or panel cancels a pending leave-close so the
                 // pointer can travel between them.
@@ -264,13 +290,18 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 state.pointer_y = surface_y;
 
                 let hovered = if state.pointer_on_bar {
-                    state.bar_layout.module_at(surface_x, surface_y)
+                    state.pointer_module_at(surface_x, surface_y)
                 } else {
                     None
                 };
-                if hovered != state.hover_module {
-                    state.hover_module = hovered;
-                    state.dirty = true;
+                let prev_hover = state
+                    .pointer_bar_idx()
+                    .and_then(|i| state.bars[i].hover_module);
+                if hovered != prev_hover {
+                    if let Some(i) = state.pointer_bar_idx() {
+                        state.bars[i].hover_module = hovered;
+                        state.bars[i].dirty = true;
+                    }
                     if let Some(index) = hovered {
                         let action = state
                             .config
@@ -318,11 +349,16 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 }
             }
             wl_pointer::Event::Leave { surface, .. } => {
-                if state.surface.as_ref() == Some(&surface) {
+                if let Some(idx) = state
+                    .bars
+                    .iter()
+                    .position(|b| b.surface.as_ref() == Some(&surface))
+                {
                     state.pointer_on_bar = false;
+                    state.pointer_bar = None;
                     state.hover_suppressed = false;
-                    if state.hover_module.take().is_some() {
-                        state.dirty = true;
+                    if state.bars[idx].hover_module.take().is_some() {
+                        state.bars[idx].dirty = true;
                     }
                 }
                 if state.panel_surface.as_ref() == Some(&surface) {
@@ -337,13 +373,13 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
         }
     }
 }
-/// Handles configure and close events for the bar's layer surface.
+/// Handles configure and close events for one bar's layer surface.
 impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, BarRole> for State {
     fn event(
         state: &mut Self,
         layer_surface: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
         event: zwlr_layer_surface_v1::Event,
-        _: &BarRole,
+        role: &BarRole,
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
@@ -361,24 +397,37 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, BarRole> for State {
                     return;
                 }
 
-                let first = state.buffer.is_none();
-                let needs_buffer = state
+                let scale = state.output_scale(role.id).max(1) as u32;
+                let (bw, bh) = (
+                    width.checked_mul(scale).unwrap_or(u32::MAX),
+                    height.checked_mul(scale).unwrap_or(u32::MAX),
+                );
+                let Some(idx) = state.bar_index(role.id) else {
+                    return;
+                };
+                let first = !state.bars[idx].printed;
+                let needs_buffer = state.bars[idx]
                     .buffer
                     .as_ref()
-                    .is_none_or(|buffer| buffer.width != width || buffer.height != height);
+                    .is_none_or(|buffer| buffer.width != bw || buffer.height != bh);
 
                 if needs_buffer {
-                    if let Some(old) = state.buffer.take() {
+                    if let Some(old) = state.bars[idx].buffer.take() {
                         old.proxy.destroy();
                     }
 
-                    match create_buffer(state, width, height, qh, BarRole) {
+                    match create_buffer(state, bw, bh, qh, BarRole { id: role.id }) {
                         Ok(buffer) => {
-                            state.buffer = Some(buffer);
-                            state.buffer_released = true;
-                            state.dirty = true;
+                            let bar = &mut state.bars[idx];
+                            bar.buffer = Some(buffer);
+                            bar.released = true;
+                            bar.dirty = true;
+                            bar.printed = true;
                             if first {
-                                println!("Configured {}x{} bar.", width, height);
+                                let name = state.output_name(role.id).to_owned();
+                                println!(
+                                    "Configured {width}x{height} bar on {name} (scale {scale})."
+                                );
                             }
                         }
                         Err(error) => {
@@ -389,7 +438,16 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, BarRole> for State {
                 }
             }
             zwlr_layer_surface_v1::Event::Closed => {
-                state.running = false;
+                if let Some(idx) = state.bar_index(role.id) {
+                    destroy_bar(state, idx);
+                }
+                if state.bars.is_empty() && !state.outputs.is_empty() {
+                    // Last bar closed because its output went away; keep
+                    // running only if outputs remain to recreate bars on.
+                    if state.outputs.iter().all(|o| !o.done) {
+                        state.running = false;
+                    }
+                }
             }
             _ => {}
         }
@@ -456,18 +514,20 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, PanelRole> for State {
     }
 }
 
-/// Marks a released buffer reusable, for either the bar or the panel.
+/// Marks a bar buffer reusable when the compositor releases it.
 impl Dispatch<wl_buffer::WlBuffer, BarRole> for State {
     fn event(
         state: &mut Self,
         _: &wl_buffer::WlBuffer,
         event: wl_buffer::Event,
-        _: &BarRole,
+        role: &BarRole,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_buffer::Event::Release = event {
-            state.buffer_released = true;
+        if let wl_buffer::Event::Release = event
+            && let Some(idx) = state.bar_index(role.id)
+        {
+            state.bars[idx].released = true;
         }
     }
 }
@@ -598,31 +658,149 @@ pub(crate) fn bar_margins(config: &Config) -> (i32, i32, i32, i32) {
     }
 }
 
-/// Applies bar geometry changes and requests a fresh configure when resized.
+/// Creates the bar surface for one output (once, when allowed by config).
+pub(crate) fn create_bar(
+    state: &mut State,
+    output_id: u32,
+    qh: &QueueHandle<State>,
+) -> Result<(), Box<dyn Error>> {
+    if state.bar_index(output_id).is_some() {
+        return Ok(());
+    }
+    let Some(out) = state.outputs.iter().find(|o| o.id == output_id) else {
+        return Ok(());
+    };
+    if !out.done {
+        return Ok(());
+    }
+    if let Some(names) = &state.config.bar.outputs
+        && !names.is_empty()
+        && !names.iter().any(|n| n == &out.name)
+    {
+        return Ok(());
+    }
+    let (Some(compositor), Some(layer_shell)) =
+        (state.compositor.clone(), state.layer_shell.clone())
+    else {
+        return Ok(());
+    };
+    let output_obj = out.obj.clone();
+    let surface = compositor.create_surface(qh, ());
+    let layer = layer_shell.get_layer_surface(
+        &surface,
+        Some(&output_obj),
+        layer_from_setting(state.config.bar.layer),
+        APP_ID.to_string(),
+        qh,
+        BarRole { id: output_id },
+    );
+    let (top, right, bottom, left) = bar_margins(&state.config);
+    layer.set_size(state.config.bar.width, state.config.bar.height);
+    layer.set_anchor(bar_anchor(&state.config));
+    layer.set_margin(top, right, bottom, left);
+    layer.set_exclusive_zone(state.config.bar.exclusive_zone as i32);
+    layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
+    state.bars.push(BarSurface {
+        id: output_id,
+        surface: Some(surface),
+        layer: Some(layer),
+        buffer: None,
+        released: false,
+        dirty: true,
+        layout: Default::default(),
+        hover_module: None,
+        printed: false,
+    });
+    if let Some(surface) = state.bars.last().and_then(|b| b.surface.as_ref()) {
+        surface.commit();
+    }
+    Ok(())
+}
+
+/// Destroys one bar (buffer, then layer, then surface) and removes it.
+pub(crate) fn destroy_bar(state: &mut State, idx: usize) {
+    let mut bar = state.bars.remove(idx);
+    if let Some(buffer) = bar.buffer.take() {
+        buffer.proxy.destroy();
+    }
+    if let Some(layer) = bar.layer.take() {
+        layer.destroy();
+    }
+    if let Some(surface) = bar.surface.take() {
+        surface.destroy();
+    }
+    if state.pointer_bar == Some(bar.id) {
+        state.pointer_bar = None;
+        state.pointer_on_bar = false;
+    }
+}
+
+/// Forgets a removed output and destroys its bar, if any.
+pub(crate) fn remove_output(state: &mut State, id: u32) {
+    state.outputs.retain(|o| o.id != id);
+    if let Some(idx) = state.bar_index(id) {
+        destroy_bar(state, idx);
+    }
+}
+
+/// Creates bars for new outputs and drops bars the config now excludes.
+pub(crate) fn reconcile_bars(state: &mut State, qh: &QueueHandle<State>) {
+    let names = state.config.bar.outputs.clone();
+    let mut idx = 0;
+    while idx < state.bars.len() {
+        let id = state.bars[idx].id;
+        let excluded = names.as_ref().is_some_and(|list| {
+            !list.is_empty() && !list.iter().any(|n| n == state.output_name(id))
+        });
+        if excluded || !state.outputs.iter().any(|o| o.id == id) {
+            destroy_bar(state, idx);
+        } else {
+            idx += 1;
+        }
+    }
+    let ids: Vec<u32> = state
+        .outputs
+        .iter()
+        .filter(|o| o.done)
+        .map(|o| o.id)
+        .collect();
+    for id in ids {
+        if let Err(error) = create_bar(state, id, qh) {
+            eprintln!("Hyprrust: bar creation failed: {error}");
+        }
+    }
+}
+
+/// Applies bar geometry changes to every bar and requests fresh configures.
 pub(crate) fn apply_bar_geometry(state: &mut State) {
     let config = &state.config;
     let (top, right, bottom, left) = bar_margins(config);
 
-    if let Some(layer_surface) = state.layer_surface.as_ref() {
-        layer_surface.set_size(config.bar.width, config.bar.height);
-        layer_surface.set_anchor(bar_anchor(config));
-        layer_surface.set_margin(top, right, bottom, left);
-        layer_surface.set_exclusive_zone(config.bar.exclusive_zone as i32);
-    }
-
-    let resized = state.buffer.as_ref().is_none_or(|buffer| {
-        buffer.width != config.bar.width || buffer.height != config.bar.height
-    });
-
-    if resized {
-        if let Some(old) = state.buffer.take() {
-            old.proxy.destroy();
+    for idx in 0..state.bars.len() {
+        let scale = state.output_scale(state.bars[idx].id).max(1) as u32;
+        let (want_w, want_h) = (
+            config.bar.width.saturating_mul(scale),
+            config.bar.height.saturating_mul(scale),
+        );
+        if let Some(layer) = state.bars[idx].layer.as_ref() {
+            layer.set_size(config.bar.width, config.bar.height);
+            layer.set_anchor(bar_anchor(config));
+            layer.set_margin(top, right, bottom, left);
+            layer.set_exclusive_zone(config.bar.exclusive_zone as i32);
         }
-        state.buffer_released = false;
-    }
-
-    if let Some(surface) = state.surface.as_ref() {
-        surface.commit();
+        let resized = state.bars[idx]
+            .buffer
+            .as_ref()
+            .is_none_or(|buffer| buffer.width != want_w || buffer.height != want_h);
+        if resized {
+            if let Some(old) = state.bars[idx].buffer.take() {
+                old.proxy.destroy();
+            }
+            state.bars[idx].released = false;
+        }
+        if let Some(surface) = state.bars[idx].surface.as_ref() {
+            surface.commit();
+        }
     }
 }
 
