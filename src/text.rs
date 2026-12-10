@@ -497,7 +497,7 @@ impl TextRenderer {
         if self.glyphs.len() >= MAX_GLYPHS || self.glyph_bytes + image_bytes > MAX_GLYPH_BYTES {
             let mut kept = 0usize;
             let before = self.glyph_bytes;
-            self.glyphs.retain(|_, held| {
+            self.glyphs.retain(|_, _held| {
                 let keep = kept % 2 == 1;
                 kept += 1;
                 keep
