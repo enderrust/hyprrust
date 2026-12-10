@@ -3,13 +3,11 @@
 
 [[row]]
 source = "sys.cpu"
-render = "bar"
-width = 30
 icon = "\uf2db"
 icon_color = "$muted"
 family = "JetBrainsMono Nerd Font"
-format = " "
-color = "$muted"
+format = "{value}%"
+color = "$text"
 
 [[row.state]]
 when = "value >= 85"
