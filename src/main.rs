@@ -15,6 +15,7 @@
 //! and rasterizes through swash and fontdb with the bundled font.
 
 mod actions;
+mod bus;
 mod config;
 mod content;
 mod dbus;
