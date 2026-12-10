@@ -68,6 +68,7 @@ struct WidgetRow {
     border_width: Option<u32>,
     border_color: Option<Color>,
     gap: Option<u32>,
+    popup: Option<String>,
     on_click: Option<String>,
     on_right_click: Option<String>,
     on_middle_click: Option<String>,
@@ -130,6 +131,7 @@ fn row_to_module(row: &WidgetRow) -> ModuleConfig {
     module.border_width = row.border_width;
     module.border_color = row.border_color;
     module.gap = row.gap;
+    module.popup = row.popup.clone();
     module.on_click = row.on_click.clone();
     module.on_right_click = row.on_right_click.clone();
     module.on_middle_click = row.on_middle_click.clone();

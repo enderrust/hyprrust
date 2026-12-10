@@ -1,0 +1,40 @@
+# Resources widget (inspired by quickshell ii Resources): icon + mini
+# bar/value rows for CPU, RAM, temperature, and storage.
+
+[[row]]
+source = "sys.cpu"
+render = "bar"
+width = 30
+icon = "\uf2db"
+icon_color = "$muted"
+family = "JetBrainsMono Nerd Font"
+format = " "
+color = "$muted"
+
+[[row.state]]
+when = "value >= 85"
+color = "$error"
+
+[[row]]
+source = "sys.ram"
+icon = "\uf0e4"
+icon_color = "$muted"
+family = "JetBrainsMono Nerd Font"
+format = "{value}%"
+color = "$text"
+
+[[row]]
+source = "sys.temp"
+icon = "\uf2c8"
+icon_color = "$text"
+family = "JetBrainsMono Nerd Font"
+format = "{value}°"
+color = "$muted"
+
+[[row]]
+source = "sys.storage"
+icon = "\uf1c0"
+icon_color = "$muted"
+family = "JetBrainsMono Nerd Font"
+format = "{value}%"
+color = "$muted"
