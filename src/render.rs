@@ -172,6 +172,19 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
 
     let panel_scale = state.panel_scale();
 
+    // Control-center rows reflect live state; refresh (and resize
+    // if the longest row changed) before drawing.
+    if matches!(
+        state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+        Some(crate::config::PopupSource::Control)
+    ) {
+        let rows = crate::panel::control_rows(state);
+        if rows != state.control_rows {
+            state.control_rows = rows;
+            resize_panel(state);
+        }
+    }
+
     // Re-check `panel_configured`: drawing the bar above can resize the panel,
     // which invalidates its configure and must defer this frame.
     if plan.draw_panel
@@ -196,6 +209,10 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
                 Some((panel, PopupSource::Bluetooth)) => (panel, &state.bluetooth_devices),
                 Some((panel, PopupSource::Notifications)) => (panel, &state.notif_rows),
                 Some((panel, PopupSource::Media)) => (panel, &state.media_rows),
+                Some((panel, PopupSource::Volume)) => (panel, &state.volume_rows),
+                Some((panel, PopupSource::Brightness)) => (panel, &state.brightness_rows),
+                Some((panel, PopupSource::Calendar)) => (panel, &state.calendar_rows),
+                Some((panel, PopupSource::Control)) => (panel, &state.control_rows),
                 None if state.panel.popup_name == "__tray_menu" => {
                     (&state.config.panel, &state.tray_menu_rows)
                 }

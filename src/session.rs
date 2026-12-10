@@ -779,15 +779,13 @@ fn parse_notify(reader: &mut Reader<'_>) -> Option<NotifyParsed> {
 /// outer `a{sv}` reader surfaces `Metadata` as `Other` (its value is a
 /// nested `a{sa{sv}}`), so walk the dictionary manually and parse that one
 /// entry with a nested dictionary read.
-/// Rows for the `source = "media"` hover popup: title, artist, and a
-/// status line (quickshell's media hover card).
+/// Rows for the `source = "media"` hover popup (quickshell's media
+/// hover card plus clickable transport controls):
+/// `[title, artist, status, "", Previous, Play/Pause, Next]`.
+/// Row indices 4-6 are the controls (see `panel::popup_row_action`).
 pub(crate) fn media_popup_rows(media: &crate::metrics::MediaInfo) -> Vec<String> {
     if media.title.is_empty() && media.status.is_empty() {
         return vec!["No media".to_owned()];
-    }
-    let mut rows = vec![media.title.clone()];
-    if !media.artist.is_empty() {
-        rows.push(media.artist.clone());
     }
     let mut status = match media.status.as_str() {
         "playing" => "Playing".to_owned(),
@@ -803,8 +801,19 @@ pub(crate) fn media_popup_rows(media: &crate::metrics::MediaInfo) -> Vec<String>
         let pct = (media.position / media.length * 100.0).round() as i64;
         status.push_str(&format!(" · {pct}%"));
     }
-    rows.push(status);
-    rows
+    vec![
+        media.title.clone(),
+        media.artist.clone(),
+        status,
+        String::new(),
+        "Previous".to_string(),
+        if media.status == "playing" {
+            "Pause".to_string()
+        } else {
+            "Play".to_string()
+        },
+        "Next".to_string(),
+    ]
 }
 
 fn parse_metadata(body: &[u8], big_endian: bool) -> Option<(String, String, f64)> {

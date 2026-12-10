@@ -207,6 +207,13 @@ pub(crate) struct State {
     pub(crate) tray_icons: Vec<crate::metrics::TrayIcon>,
     pub(crate) notif_latest: String,
     pub(crate) notif_rows: Vec<String>,
+    pub(crate) volume_rows: Vec<String>,
+    pub(crate) brightness_rows: Vec<String>,
+    pub(crate) calendar_rows: Vec<String>,
+    pub(crate) control_rows: Vec<String>,
+    /// Last volume/mute and brightness shown on an OSD (None = never).
+    pub(crate) osd_volume: Option<(u32, bool)>,
+    pub(crate) osd_brightness: Option<u32>,
     pub(crate) media_rows: Vec<String>,
     pub(crate) tray_menu_rows: Vec<String>,
     /// Audio snapshot shared with the PulseAudio worker thread.

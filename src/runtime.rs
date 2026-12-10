@@ -374,6 +374,31 @@ pub fn run(
                 state.metrics = updated_metrics;
                 state.dirty = true;
             }
+            // Transient volume/brightness OSDs on change (quickshell-style).
+            match (state.osd_brightness, state.metrics.brightness) {
+                (None, Some(v)) => state.osd_brightness = Some(v),
+                (Some(prev), Some(v)) if v != prev => {
+                    state.brightness_rows = crate::panel::brightness_osd_rows(v);
+                    crate::panel::show_osd(state, "brightness", &qh);
+                    state.osd_brightness = Some(v);
+                }
+                (_, None) => state.osd_brightness = None,
+                _ => {}
+            }
+            let audio_now = state
+                .audio
+                .lock()
+                .map(|g| (g.volume, g.muted))
+                .unwrap_or_default();
+            match state.osd_volume {
+                None => state.osd_volume = Some(audio_now),
+                Some(prev) if prev != audio_now => {
+                    state.volume_rows = crate::panel::volume_osd_rows(audio_now.0, audio_now.1);
+                    crate::panel::show_osd(state, "volume", &qh);
+                    state.osd_volume = Some(audio_now);
+                }
+                _ => {}
+            }
             push_history(state);
             update_custom(state, now);
             if let Some(monitor) = state.dbus_monitor.as_mut() {

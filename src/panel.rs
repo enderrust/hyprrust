@@ -180,8 +180,214 @@ fn active_rows(state: &State) -> &[String] {
         Some(PopupSource::Static(lines)) => lines,
         Some(PopupSource::Notifications) => &state.notif_rows,
         Some(PopupSource::Media) => &state.media_rows,
+        Some(PopupSource::Volume) => &state.volume_rows,
+        Some(PopupSource::Brightness) => &state.brightness_rows,
+        Some(PopupSource::Calendar) => &state.calendar_rows,
+        Some(PopupSource::Control) => &state.control_rows,
         _ => &state.bluetooth_devices,
     }
+}
+
+/// Action for a clicked/activated row in interactive popups (media
+/// controls, control center). Row layouts are fixed; see `control_rows`
+/// and `session::media_popup_rows`.
+pub(crate) fn popup_row_action(state: &State, row: usize) -> Option<String> {
+    match state
+        .config
+        .popup(&state.panel.popup_name)
+        .map(|(_, source)| source)
+    {
+        Some(PopupSource::Media) => match row {
+            4 => Some("media:previous".to_string()),
+            5 => Some("media:playpause".to_string()),
+            6 => Some("media:next".to_string()),
+            _ => None,
+        },
+        Some(PopupSource::Control) => CONTROL_ROW_ACTIONS
+            .get(row)
+            .copied()
+            .flatten()
+            .map(str::to_string),
+        _ => None,
+    }
+}
+
+/// Fixed control-center row actions (index-aligned with `control_rows`).
+const CONTROL_ROW_ACTIONS: [Option<&str>; 10] = [
+    Some("audio:mute"),
+    Some("audio:down"),
+    Some("audio:up"),
+    None,
+    Some("brightness:down"),
+    Some("brightness:up"),
+    Some("wifi:toggle"),
+    Some("bluetooth:toggle"),
+    Some("idle:toggle"),
+    Some("notifications:dnd"),
+];
+
+/// Builds the control-center rows from live state.
+pub(crate) fn control_rows(state: &State) -> Vec<String> {
+    let audio = state.audio.lock().map(|g| *g).unwrap_or_default();
+    let volume = if audio.muted {
+        "Volume muted".to_string()
+    } else {
+        format!("Volume {}%", audio.volume)
+    };
+    let brightness = match state.metrics.brightness {
+        Some(v) => format!("Brightness {v}%"),
+        None => "Brightness --".to_string(),
+    };
+    let wifi_on = state.network.state == "connected" && state.network.interface.starts_with("wl");
+    let bluetooth = match state.bluetooth_on {
+        Some(true) => "Bluetooth: On",
+        Some(false) => "Bluetooth: Off",
+        None => "Bluetooth: -",
+    };
+    let idle = if state.idle_inhibitor.is_some() {
+        "Idle inhibitor: On"
+    } else {
+        "Idle inhibitor: Off"
+    };
+    let silent = state
+        .dbus_monitor
+        .as_ref()
+        .map(|m| m.notifications_silent())
+        .unwrap_or(false);
+    vec![
+        volume,
+        "Volume -".to_string(),
+        "Volume +".to_string(),
+        brightness,
+        "Brightness -".to_string(),
+        "Brightness +".to_string(),
+        format!("Wi-Fi: {}", if wifi_on { "On" } else { "Off" }),
+        bluetooth.to_string(),
+        idle.to_string(),
+        format!("Notifications: {}", if silent { "Muted" } else { "On" }),
+    ]
+}
+
+/// OSD rows: a label and a 20-cell block bar.
+fn osd_rows(label: &str, percent: u8) -> Vec<String> {
+    let filled = (usize::from(percent.min(100)) * 20 / 100).min(20);
+    let bar: String = "█".repeat(filled) + &"░".repeat(20 - filled);
+    vec![label.to_string(), bar]
+}
+
+pub(crate) fn volume_osd_rows(volume: u32, muted: bool) -> Vec<String> {
+    let v = volume.min(100) as u8;
+    if muted {
+        osd_rows("Muted", v)
+    } else {
+        osd_rows(&format!("Volume {volume}%"), v)
+    }
+}
+
+pub(crate) fn brightness_osd_rows(percent: u32) -> Vec<String> {
+    osd_rows(
+        &format!("Brightness {}%", percent.min(100)),
+        percent.min(100) as u8,
+    )
+}
+
+/// Shows (or refreshes) a transient OSD popup (`volume`/`brightness`)
+/// that closes itself after a short deadline.
+pub(crate) fn show_osd(state: &mut State, name: &str, qh: &wayland_client::QueueHandle<State>) {
+    let deadline = Instant::now() + Duration::from_millis(1400);
+    if state.panel.panel_open && state.panel.popup_name == name {
+        state.panel.panel_close_deadline = Some(deadline);
+        state.panel.panel_dirty = true;
+        resize_panel(state);
+        return;
+    }
+    // Don't steal the surface from a click-opened popup.
+    if state.panel.panel_open {
+        return;
+    }
+    open_popup(state, name, None, qh);
+    state.panel.panel_close_deadline = Some(deadline);
+}
+
+/// (year, month, day, weekday0Mon) for today in local time.
+fn today_ymd() -> Option<(i32, u32, u32, usize)> {
+    let mut timestamp: libc::time_t = 0;
+    unsafe {
+        libc::time(&mut timestamp);
+        let mut local: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&timestamp, &mut local).is_null() {
+            return None;
+        }
+        let wday_sun0 = ((local.tm_wday % 7) + 7) % 7;
+        Some((
+            local.tm_year + 1900,
+            (local.tm_mon + 1) as u32,
+            local.tm_mday as u32,
+            (wday_sun0 as usize + 6) % 7,
+        ))
+    }
+}
+
+fn is_leap(year: i32) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+/// Builds the calendar popup rows for the current month.
+pub(crate) fn calendar_rows() -> Vec<String> {
+    let Some((year, month, day, _)) = today_ymd() else {
+        return vec!["No date".to_string()];
+    };
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    // Days-from-civil (Howard Hinnant's algorithm); 1970-01-01 was Thursday.
+    let days = {
+        let y = if month <= 2 { year - 1 } else { year };
+        let era = if y >= 0 { y } else { y - 399 } / 400;
+        let yoe = y - era * 400;
+        let mp = (month + 9) % 12;
+        let doy = (153 * mp + 2) / 5 + day - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy as i32;
+        era * 146097 + doe - 719468
+    };
+    let first_wday = ((days % 7 + 7) % 7 + 3) % 7; // Mon=0 .. Sun=6; epoch Thu=3
+    let month_len = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ if is_leap(year) => 29,
+        _ => 28,
+    };
+    let mut rows = vec![
+        format!("{} {year}", MONTHS[(month - 1) as usize]),
+        "Mo Tu We Th Fr Sa Su".to_string(),
+    ];
+    let mut cells: Vec<String> = (0..first_wday).map(|_| "  ".to_string()).collect();
+    for d in 1..=month_len {
+        cells.push(if d == day {
+            format!("[{d}]")
+        } else {
+            format!("{d:2}")
+        });
+    }
+    while !cells.is_empty() {
+        let take = cells.len().min(7);
+        rows.push(cells.drain(..take).collect::<Vec<_>>().join(" "));
+        if cells.is_empty() {
+            break;
+        }
+    }
+    rows
 }
 
 /// Applies the current trigger position without resizing the panel.
@@ -387,8 +593,10 @@ pub(crate) fn open_popup(
 
     if module.is_none() {
         // The built-in Bluetooth popup keeps working even if its module hit
-        // box was not recorded for some reason.
-        if name != "bluetooth" || !state.bars.iter().any(|b| b.layout.has_bluetooth()) {
+        // box was not recorded for some reason. OSD popups (volume,
+        // brightness) have no trigger module by design.
+        let osd = matches!(name, "volume" | "brightness");
+        if !osd && (name != "bluetooth" || !state.bars.iter().any(|b| b.layout.has_bluetooth())) {
             return;
         }
     }
@@ -411,6 +619,13 @@ pub(crate) fn open_popup(
 
     if let Some((_, PopupSource::Bluetooth)) = state.config.popup(name) {
         sync_bluetooth(state);
+    }
+    if let Some((_, source)) = state.config.popup(name) {
+        match source {
+            PopupSource::Calendar => state.calendar_rows = calendar_rows(),
+            PopupSource::Control => state.control_rows = control_rows(state),
+            _ => {}
+        }
     }
     // Bind the panel surface to the trigger module's output.
     if let Some(bar) = state.bars.iter().find(|b| {

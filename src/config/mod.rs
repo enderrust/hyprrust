@@ -436,6 +436,10 @@ pub(crate) enum PopupSource<'a> {
     Static(&'a [String]),
     Notifications,
     Media,
+    Volume,
+    Brightness,
+    Calendar,
+    Control,
 }
 
 /// One bar module. Order in the file is render order inside its zone.
@@ -996,6 +1000,14 @@ impl Config {
                 PopupSource::Notifications
             } else if source == "media" {
                 PopupSource::Media
+            } else if source == "volume" {
+                PopupSource::Volume
+            } else if source == "brightness" {
+                PopupSource::Brightness
+            } else if source == "calendar" {
+                PopupSource::Calendar
+            } else if source == "control" {
+                PopupSource::Control
             } else if let Some(command) = source.strip_prefix("exec:") {
                 PopupSource::Exec(command.trim())
             } else {
@@ -1004,7 +1016,14 @@ impl Config {
             return Some((&popup.panel, source));
         }
 
-        (name == "bluetooth").then_some((&self.panel, PopupSource::Bluetooth))
+        match name {
+            "bluetooth" => Some((&self.panel, PopupSource::Bluetooth)),
+            "volume" => Some((&self.panel, PopupSource::Volume)),
+            "brightness" => Some((&self.panel, PopupSource::Brightness)),
+            "calendar" => Some((&self.panel, PopupSource::Calendar)),
+            "control" => Some((&self.panel, PopupSource::Control)),
+            _ => None,
+        }
     }
 
     /// Full config with this output's `[bar]` overrides applied, if any.
@@ -1144,10 +1163,14 @@ impl Config {
                 && source != "static"
                 && source != "notifications"
                 && source != "media"
+                && source != "volume"
+                && source != "brightness"
+                && source != "calendar"
+                && source != "control"
                 && !source.starts_with("exec:")
             {
                 return Err(format!(
-                    "popup {} has unknown source {:?}; use bluetooth, exec:<command>, static, media, or notifications",
+                    "popup {} has unknown source {:?}; use bluetooth, exec:<command>, static, media, volume, brightness, calendar, control, or notifications",
                     popup.name, popup.source
                 ));
             }

@@ -92,6 +92,8 @@ pub(crate) enum SessionPending {
 pub(crate) struct BluetoothState {
     pub(crate) powered: Option<bool>,
     pub(crate) devices: Vec<String>,
+    /// Object path of the first BlueZ adapter (for power toggles).
+    pub(crate) adapter_path: String,
 }
 
 /// Live D-Bus state: Bluetooth, notifications, media players, tray items,
@@ -110,6 +112,8 @@ pub(crate) struct DbusMonitor {
     notifications: u32,
     bluetooth: BluetoothState,
     pub(crate) notif_owned: bool,
+    /// Notification DND flag (see `toggle_notifications_silent`).
+    pub(crate) silent: bool,
     pub(crate) notif_entries: Vec<NotifEntry>,
     pub(crate) next_notif_id: u32,
     pub(crate) media_players: Vec<MediaPlayer>,
@@ -158,6 +162,7 @@ impl DbusMonitor {
             notifications: 0,
             bluetooth,
             notif_owned,
+            silent: false,
             notif_entries: Vec::new(),
             next_notif_id: 1,
             media_players: Vec::new(),
@@ -310,6 +315,30 @@ impl DbusMonitor {
 
     /// Reads pending system-bus traffic. Returns true when the Bluetooth or
     /// network snapshot changed.
+    /// Enables/disables NetworkManager wireless (control-center toggle).
+    pub(crate) fn set_wireless(&mut self, on: bool) {
+        if let Some(system) = self.system.as_mut() {
+            system.set_property_bool(
+                "org.freedesktop.NetworkManager",
+                "/org/freedesktop/NetworkManager",
+                "org.freedesktop.NetworkManager",
+                "WirelessEnabled",
+                on,
+            );
+        }
+    }
+
+    /// Powers the first BlueZ adapter on/off (control-center toggle).
+    pub(crate) fn set_bluetooth_powered(&mut self, on: bool) {
+        let path = self.bluetooth.adapter_path.clone();
+        if path.is_empty() {
+            return;
+        }
+        if let Some(system) = self.system.as_mut() {
+            system.set_property_bool("org.bluez", &path, "org.bluez.Adapter1", "Powered", on);
+        }
+    }
+
     pub(crate) fn pump_system(&mut self) -> bool {
         let Some(mut system) = self.system.take() else {
             return false;
@@ -348,11 +377,23 @@ impl DbusMonitor {
     }
 
     pub(crate) fn notification_count(&self) -> u32 {
-        if self.notif_owned {
+        if self.silent {
+            0
+        } else if self.notif_owned {
             self.notif_entries.len() as u32
         } else {
             self.notifications
         }
+    }
+
+    /// Notification DND: while silent, entries are kept but the count
+    /// (and thus the bell) reads zero until unsilenced.
+    pub(crate) fn notifications_silent(&self) -> bool {
+        self.silent
+    }
+
+    pub(crate) fn toggle_notifications_silent(&mut self) {
+        self.silent = !self.silent;
     }
 
     pub(crate) fn notif_latest(&self) -> String {

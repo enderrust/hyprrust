@@ -134,6 +134,25 @@ impl SystemBus {
         }
     }
 
+    /// Sets a boolean property via `org.freedesktop.DBus.Properties.Set`.
+    pub(crate) fn set_property_bool(
+        &mut self,
+        destination: &str,
+        path: &str,
+        interface: &str,
+        property: &str,
+        value: bool,
+    ) {
+        let _ = self.bus.call(&Call {
+            destination,
+            path,
+            interface: "org.freedesktop.DBus.Properties",
+            member: "Set",
+            signature: "ssv",
+            body: wire::body_set_bool(interface, property, value),
+        });
+    }
+
     fn request_network_refresh(&mut self) {
         if self.has_pending(&SysPending::NetworkDevices) {
             self.nm_queued = true;
@@ -462,9 +481,10 @@ pub(crate) fn parse_managed_objects(message: &Message) -> Option<BluetoothState>
     let mut powered = false;
     let mut devices = Vec::new();
 
+    let mut adapter_path = String::new();
     while body.pos() < objects_end {
         body.align(8)?;
-        body.string()?;
+        let object_path = body.string()?.to_owned();
 
         let interfaces_len = body.u32()? as usize;
         body.align(8)?;
@@ -499,6 +519,9 @@ pub(crate) fn parse_managed_objects(message: &Message) -> Option<BluetoothState>
                 "org.bluez.Adapter1" => {
                     adapter_found = true;
                     powered |= is_powered;
+                    if adapter_path.is_empty() {
+                        adapter_path = object_path.clone();
+                    }
                 }
                 "org.bluez.Device1" if is_connected => {
                     devices.push(
@@ -518,5 +541,6 @@ pub(crate) fn parse_managed_objects(message: &Message) -> Option<BluetoothState>
     Some(BluetoothState {
         powered: adapter_found.then_some(powered),
         devices,
+        adapter_path,
     })
 }
