@@ -172,6 +172,8 @@ pub(crate) struct State {
     /// Audio snapshot shared with the PulseAudio worker thread.
     pub(crate) audio: std::sync::Arc<std::sync::Mutex<crate::metrics::AudioInfo>>,
     pub(crate) audio_sender: Option<std::sync::mpsc::Sender<crate::audio::AudioCmd>>,
+    pub(crate) idle_manager: Option<wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1>,
+    pub(crate) idle_inhibitor: Option<wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1>,
     /// Name and module index of the popup currently shown by the panel.
     pub(crate) popup_name: String,
     pub(crate) popup_module: Option<usize>,

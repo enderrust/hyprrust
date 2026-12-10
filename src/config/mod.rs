@@ -115,6 +115,8 @@ pub enum ModuleKind {
     Audio,
     Media,
     Tray,
+    Mic,
+    Idle,
     /// A container that draws one shared pill around nested modules.
     Group,
 }
@@ -142,6 +144,8 @@ impl ModuleKind {
             Self::Audio => "{value}",
             Self::Media => "{status}",
             Self::Tray => "{count}",
+            Self::Mic => "{value}",
+            Self::Idle => "{state}",
             Self::Group => "",
         }
     }
@@ -166,6 +170,8 @@ impl ModuleKind {
             Self::Audio => Color::new(170, 190, 235, 255),
             Self::Media => Color::new(210, 160, 210, 255),
             Self::Tray => Color::new(190, 198, 208, 255),
+            Self::Mic => Color::new(170, 190, 235, 255),
+            Self::Idle => Color::new(150, 210, 170, 255),
         }
     }
 

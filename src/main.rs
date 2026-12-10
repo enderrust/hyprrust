@@ -160,6 +160,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         notif_latest: String::new(),
         audio: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
         audio_sender: None,
+        idle_manager: None,
+        idle_inhibitor: None,
         bluetooth_on: initial_bluetooth.powered,
         bluetooth_devices: initial_bluetooth.devices,
         popup_name: "bluetooth".to_string(),
@@ -185,12 +187,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
 
     // Audio worker starts only when an audio module is configured.
-    if state
-        .config
-        .runtime_modules
-        .iter()
-        .any(|m| m.kind == crate::config::ModuleKind::Audio)
-    {
+    if state.config.runtime_modules.iter().any(|m| {
+        matches!(
+            m.kind,
+            crate::config::ModuleKind::Audio | crate::config::ModuleKind::Mic
+        )
+    }) {
         state.audio_sender = crate::audio::start(state.audio.clone());
     }
 

@@ -69,6 +69,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 "wp_viewporter" if state.viewporter.is_none() => {
                     state.viewporter = Some(registry.bind(name, version.min(1), qh, ()));
                 }
+                "zwp_idle_inhibit_manager_v1" if state.idle_manager.is_none() => {
+                    state.idle_manager = Some(registry.bind(name, version.min(1), qh, ()));
+                }
                 "zwlr_layer_shell_v1" if state.layer_shell.is_none() => {
                     state.layer_shell = Some(registry.bind(name, version.min(1), qh, ()));
                 }
@@ -215,6 +218,18 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                         return;
                     }
 
+                    // Idle module toggles inhibition on left click by default.
+                    if button == BTN_LEFT
+                        && state
+                            .config
+                            .runtime_modules
+                            .get(index)
+                            .is_some_and(|m| m.kind == config::ModuleKind::Idle)
+                    {
+                        toggle_idle(state, Some(index), qh);
+                        return;
+                    }
+
                     // A module with a popup toggles it on left click unless a
                     // configured action takes precedence.
                     if button == BTN_LEFT
@@ -261,6 +276,36 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                         } else {
                             5
                         }));
+                    }
+                    return;
+                }
+                if state
+                    .config
+                    .runtime_modules
+                    .get(index)
+                    .is_some_and(|m| m.kind == config::ModuleKind::Mic)
+                {
+                    if let Some(sender) = state.audio_sender.as_ref() {
+                        let _ = sender.send(crate::audio::AudioCmd::AdjustSource(if value > 0.0 {
+                            -5
+                        } else {
+                            5
+                        }));
+                    }
+                    return;
+                }
+                if state
+                    .config
+                    .runtime_modules
+                    .get(index)
+                    .is_some_and(|m| m.kind == config::ModuleKind::Brightness)
+                {
+                    let delta = if value > 0.0 { -5 } else { 5 };
+                    if let Some(pct) =
+                        crate::metrics::adjust_brightness(&mut state.metric_paths, delta)
+                    {
+                        state.metrics.brightness = Some(pct);
+                        state.dirty = true;
                     }
                     return;
                 }
@@ -761,7 +806,7 @@ pub(crate) fn create_bar(
     let fractional = state
         .fractional_manager
         .as_ref()
-        .map(|m| m.get_fractional_scale(&surface, qh, BarRole { id: output_id }));
+        .map(|m| m.get_fractional_scale::<BarRole, State>(&surface, qh, BarRole { id: output_id }));
     let viewport = state
         .viewporter
         .as_ref()
@@ -978,6 +1023,13 @@ fn run_action(state: &mut State, action: &str, source: Option<usize>, qh: &Queue
                 monitor.media_command(&command);
             }
         }
+        Some(Action::Brightness(delta)) => {
+            if let Some(pct) = crate::metrics::adjust_brightness(&mut state.metric_paths, delta) {
+                state.metrics.brightness = Some(pct);
+                state.dirty = true;
+            }
+        }
+        Some(Action::IdleToggle) => toggle_idle(state, source, qh),
         Some(Action::Audio(command)) => {
             if let Some(sender) = state.audio_sender.as_ref() {
                 let _ = sender.send(command);
@@ -996,3 +1048,29 @@ delegate_noop!(State: ignore zwlr_layer_shell_v1::ZwlrLayerShellV1);
 delegate_noop!(State: ignore wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
 delegate_noop!(State: ignore wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter);
 delegate_noop!(State: ignore wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport);
+
+delegate_noop!(State: ignore wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1);
+delegate_noop!(State: ignore wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1);
+
+/// Toggles the Wayland idle inhibitor on the source module's bar (or the
+/// first bar).
+fn toggle_idle(state: &mut State, source: Option<usize>, qh: &QueueHandle<State>) {
+    if let Some(inhibitor) = state.idle_inhibitor.take() {
+        inhibitor.destroy();
+        state.dirty = true;
+        return;
+    }
+    let Some(manager) = state.idle_manager.clone() else {
+        return;
+    };
+    let surface = state
+        .bars
+        .iter()
+        .find(|b| source.is_some_and(|i| b.layout.module_left(Some(i)).is_some()))
+        .or_else(|| state.bars.first())
+        .and_then(|b| b.surface.clone());
+    if let Some(surface) = surface {
+        state.idle_inhibitor = Some(manager.create_inhibitor(&surface, qh, ()));
+        state.dirty = true;
+    }
+}

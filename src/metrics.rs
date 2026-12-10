@@ -147,6 +147,9 @@ pub(crate) struct AudioInfo {
     pub(crate) available: bool,
     pub(crate) volume: u32,
     pub(crate) muted: bool,
+    pub(crate) source_available: bool,
+    pub(crate) source_volume: u32,
+    pub(crate) source_muted: bool,
 }
 
 /// MPRIS player snapshot (preferred player: playing first, else first seen).
@@ -572,6 +575,31 @@ fn read_brightness(path: &Path) -> Option<u32> {
 }
 
 /// Resolves the first usable backlight device once.
+/// Adjusts backlight brightness by `delta` percent (writes sysfs when
+/// permitted) and returns the new percentage.
+pub(crate) fn adjust_brightness(paths: &mut MetricPaths, delta: i32) -> Option<u32> {
+    let path = paths.backlight.clone().or_else(|| scan_backlight())?;
+    let current: u32 = fs::read_to_string(path.join("brightness"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    let max: u32 = fs::read_to_string(path.join("max_brightness"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    if max == 0 {
+        return None;
+    }
+    let pct = ((current as u64 * 100 + max as u64 / 2) / max as u64) as i32;
+    let new_pct = (pct + delta).clamp(0, 100);
+    let new_raw = (new_pct as u64 * max as u64 / 100) as u32;
+    fs::write(path.join("brightness"), new_raw.to_string()).ok()?;
+    paths.backlight = Some(path);
+    Some(new_pct as u32)
+}
+
 fn scan_backlight() -> Option<PathBuf> {
     let entries = fs::read_dir("/sys/class/backlight").ok()?;
     for entry in entries.flatten() {

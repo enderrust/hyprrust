@@ -33,6 +33,7 @@ pub(crate) struct BarData<'a> {
     pub(crate) active_by_monitor: &'a std::collections::HashMap<String, String>,
     pub(crate) occupied_by_monitor: &'a std::collections::HashMap<String, Vec<String>>,
     pub(crate) clock_cache: &'a std::collections::HashMap<String, String>,
+    pub(crate) idle_active: bool,
 }
 
 /// Positions recorded while drawing, used for pointer hit testing.
