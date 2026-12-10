@@ -20,7 +20,6 @@ use crate::metrics::AudioInfo;
 /// Commands understood by the audio worker thread.
 #[derive(Debug)]
 pub(crate) enum AudioCmd {
-    SetVolume(u8),
     Adjust(i32),
     ToggleMute,
 }
@@ -36,6 +35,8 @@ pub(crate) fn start(shared: Arc<Mutex<AudioInfo>>) -> Option<mpsc::Sender<AudioC
     });
     Some(tx)
 }
+
+type SinkSnapshot = (u32, u32, bool, u8);
 
 struct Local {
     sink_index: u32,
@@ -62,7 +63,7 @@ fn run(shared: Arc<Mutex<AudioInfo>>, rx: mpsc::Receiver<AudioCmd>) {
 
     // Server-info / sink-info results arrive via callbacks into these slots.
     let sink_name: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let sink_info: Arc<Mutex<Option<(u32, u32, bool, u8)>>> = Arc::new(Mutex::new(None));
+    let sink_info: Arc<Mutex<Option<SinkSnapshot>>> = Arc::new(Mutex::new(None));
 
     let mut local = Local {
         sink_index: u32::MAX,
@@ -82,16 +83,6 @@ fn run(shared: Arc<Mutex<AudioInfo>>, rx: mpsc::Receiver<AudioCmd>) {
             }
             let mut introspector = context.introspect();
             match cmd {
-                AudioCmd::SetVolume(pct) => {
-                    let raw = (pct as u64 * VOLUME_NORMAL as u64 / 100) as u32;
-                    let _ = introspector.set_sink_volume_by_index(
-                        local.sink_index,
-                        &ChannelVolumes::default()
-                            .set(local.channels, Volume(raw))
-                            .clone(),
-                        None,
-                    );
-                }
                 AudioCmd::Adjust(delta) => {
                     let pct = (local.volume_pct as i32 + delta).clamp(0, 100) as u32;
                     let raw = (pct as u64 * VOLUME_NORMAL as u64 / 100) as u32;

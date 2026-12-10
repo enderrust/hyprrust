@@ -15,15 +15,41 @@ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_l
 use crate::{
     config::Config,
     dbus::DbusMonitor,
-    draw::BarLayout,
     hypr::WorkspaceMonitor,
     metrics::{MetricPaths, SystemMetrics},
     shm::ShmBuffer,
     text::TextRenderer,
 };
 
-/// User data marking the bar's layer surface and buffers.
-pub(crate) struct BarRole;
+/// User data marking a bar's layer surface and buffers, by stable output id.
+#[derive(Clone, Copy)]
+pub(crate) struct BarRole {
+    pub(crate) id: u32,
+}
+
+/// One bound `wl_output` and what it has told us so far.
+pub(crate) struct OutputInfo {
+    pub(crate) id: u32,
+    pub(crate) obj: wl_output::WlOutput,
+    pub(crate) name: String,
+    pub(crate) width: i32,
+    pub(crate) x: i32,
+    pub(crate) scale: i32,
+    pub(crate) done: bool,
+}
+
+/// One bar surface on one output, with its frame buffer and hit layout.
+pub(crate) struct BarSurface {
+    pub(crate) id: u32,
+    pub(crate) surface: Option<wl_surface::WlSurface>,
+    pub(crate) layer: Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
+    pub(crate) buffer: Option<ShmBuffer>,
+    pub(crate) released: bool,
+    pub(crate) dirty: bool,
+    pub(crate) layout: crate::draw::BarLayout,
+    pub(crate) hover_module: Option<usize>,
+    pub(crate) printed: bool,
+}
 /// User data marking the panel's layer surface and buffers.
 pub(crate) struct PanelRole;
 
@@ -45,6 +71,8 @@ pub(crate) struct WorkspaceState {
     pub(crate) urgent: Vec<String>,
     pub(crate) submap: Option<String>,
     pub(crate) layout: String,
+    pub(crate) active_by_monitor: std::collections::HashMap<String, String>,
+    pub(crate) occupied_by_monitor: std::collections::HashMap<String, Vec<String>>,
     pub(crate) monitor: WorkspaceMonitor,
 }
 
@@ -76,16 +104,15 @@ pub(crate) struct State {
     pub(crate) shm: Option<wl_shm::WlShm>,
     pub(crate) layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
     pub(crate) seat: Option<wl_seat::WlSeat>,
-    /// First output, used to position the panel under the Bluetooth label.
-    pub(crate) output: Option<wl_output::WlOutput>,
-    pub(crate) output_width: i32,
-    // Surface roles created during startup.
-    pub(crate) surface: Option<wl_surface::WlSurface>,
-    pub(crate) layer_surface: Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
+    /// All bound outputs, in registry order.
+    pub(crate) outputs: Vec<OutputInfo>,
+    pub(crate) bars: Vec<BarSurface>,
+    pub(crate) next_output_id: u32,
+    /// Registry global name -> output id, for removal handling.
+    pub(crate) global_outputs: HashMap<u32, u32>,
     pub(crate) pointer: Option<wl_pointer::WlPointer>,
-    // One retained frame and its reuse gate.
-    pub(crate) buffer: Option<ShmBuffer>,
-    pub(crate) buffer_released: bool,
+    /// Bar surface the pointer is currently on, if any.
+    pub(crate) pointer_bar: Option<u32>,
     // Separate overlay surface for the expandable Bluetooth panel.
     pub(crate) panel_surface: Option<wl_surface::WlSurface>,
     pub(crate) panel_layer: Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
@@ -99,8 +126,6 @@ pub(crate) struct State {
     pub(crate) panel_trigger_x: Option<u32>,
     // True when visible text changed and a redraw is pending.
     pub(crate) dirty: bool,
-    /// A change could not be drawn because the bar buffer was still busy.
-    pub(crate) bar_dirty: bool,
     /// A change could not be drawn because the panel buffer was still busy.
     pub(crate) panel_dirty: bool,
     pub(crate) argb8888_supported: bool,
@@ -110,8 +135,6 @@ pub(crate) struct State {
     pub(crate) commands: CommandState,
     /// Metric histories only for enabled graph sources; each holds at most 60 samples.
     pub(crate) histories: Vec<std::collections::VecDeque<u8>>,
-    /// Module under the pointer, for hover styling and `on_hover`.
-    pub(crate) hover_module: Option<usize>,
     /// Signature of all configured clock formats, used to detect changes.
     pub(crate) clock: String,
     pub(crate) metrics: SystemMetrics,
@@ -123,8 +146,6 @@ pub(crate) struct State {
     pub(crate) metric_paths: MetricPaths,
     /// Previous `/proc/stat` CPU sample, used to compute a delta percentage.
     pub(crate) cpu_prev: Option<(u64, u64)>,
-    /// Interactive positions recorded by the last bar frame.
-    pub(crate) bar_layout: BarLayout,
     // Bluetooth indicator and expandable device panel.
     pub(crate) bluetooth_on: Option<bool>,
     pub(crate) bluetooth_devices: Vec<String>,
@@ -164,6 +185,54 @@ pub(crate) struct State {
     pub(crate) panel_input_region: Option<wl_region::WlRegion>,
     // Shaping, measurement, and raster cache for all text.
     pub(crate) text: TextRenderer,
+}
+
+impl State {
+    pub(crate) fn bar_index(&self, id: u32) -> Option<usize> {
+        self.bars.iter().position(|b| b.id == id)
+    }
+
+    pub(crate) fn output_width(&self) -> i32 {
+        self.outputs.first().map(|o| o.width).unwrap_or(0)
+    }
+
+    pub(crate) fn output_name(&self, id: u32) -> &str {
+        self.outputs
+            .iter()
+            .find(|o| o.id == id)
+            .map(|o| o.name.as_str())
+            .unwrap_or("")
+    }
+
+    /// Bar index the pointer is currently over, if any.
+    pub(crate) fn pointer_bar_idx(&self) -> Option<usize> {
+        self.pointer_bar.and_then(|id| self.bar_index(id))
+    }
+
+    /// Module hit-test against the pointer's bar layout.
+    pub(crate) fn pointer_module_at(&self, x: f64, y: f64) -> Option<usize> {
+        let idx = self.pointer_bar_idx()?;
+        self.bars[idx].layout.module_at(x, y)
+    }
+
+    /// Tray item under `(module, x)` on the pointer's bar, if any.
+    pub(crate) fn pointer_tray_hit(&self, module: usize, x: f64) -> Option<usize> {
+        let idx = self.pointer_bar_idx()?;
+        self.bars[idx]
+            .layout
+            .tray_boxes
+            .iter()
+            .find(|(m, left, right, _)| *m == module && x >= *left as f64 && x <= *right as f64)
+            .map(|(_, _, _, item)| *item)
+    }
+
+    pub(crate) fn output_scale(&self, id: u32) -> i32 {
+        self.outputs
+            .iter()
+            .find(|o| o.id == id)
+            .map(|o| o.scale.max(1))
+            .unwrap_or(1)
+    }
 }
 
 /// Set by the SIGTERM/SIGINT handler so the main loop can tear down cleanly.

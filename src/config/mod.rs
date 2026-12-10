@@ -189,6 +189,8 @@ pub struct BarConfig {
     pub radius: u32,
     pub layer: LayerSetting,
     pub exclusive_zone: u32,
+    /// Output names to show bars on; empty/absent means all outputs.
+    pub outputs: Option<Vec<String>>,
     pub background: Color,
     pub border_width: u32,
     pub border_color: Color,
@@ -208,6 +210,7 @@ impl Default for BarConfig {
             radius: 16,
             layer: LayerSetting::Overlay,
             exclusive_zone: 38,
+            outputs: None,
             background: Color::new(27, 31, 37, 255),
             border_width: 0,
             border_color: Color::new(0, 0, 0, 0),

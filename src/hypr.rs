@@ -28,6 +28,10 @@ pub(crate) struct WorkspaceInfo {
     pub(crate) submap: Option<String>,
     /// Active keyboard layout name for the focused keyboard.
     pub(crate) layout: String,
+    /// Active workspace name per monitor, for per-output bars.
+    pub(crate) active_by_monitor: std::collections::HashMap<String, String>,
+    /// Occupied workspace names per monitor, for per-output filtering.
+    pub(crate) occupied_by_monitor: std::collections::HashMap<String, Vec<String>>,
 }
 
 /// Follows the Hyprland event socket from the main loop.
@@ -211,11 +215,34 @@ impl WorkspaceMonitor {
                 return false;
             };
             let name = clean_label(name);
+            // The monitor is not in the event; resync the per-monitor map.
+            self.resync = true;
             if name.is_empty() || self.info.occupied.iter().any(|entry| entry == &name) {
                 return false;
             }
             self.info.occupied.push(name);
             return true;
+        }
+
+        if let Some(rest) = line.strip_prefix("focusedmon>>") {
+            let Some((monitor, name)) = rest.split_once(',') else {
+                return false;
+            };
+            let (monitor, name) = (clean_label(monitor.trim()), clean_label(name.trim()));
+            if monitor.is_empty() || name.is_empty() {
+                return false;
+            }
+            let changed = self.info.active_by_monitor.get(&monitor) != Some(&name);
+            self.info.active_by_monitor.insert(monitor, name.clone());
+            // The focused workspace is also the global active one.
+            let name_changed = self.info.name != name;
+            self.info.name = name;
+            return changed || name_changed;
+        }
+
+        if line.starts_with("monitoradded>>") || line.starts_with("monitorremoved>>") {
+            self.resync = true;
+            return false;
         }
 
         if let Some(rest) = line.strip_prefix("destroyworkspacev2>>") {
@@ -226,6 +253,12 @@ impl WorkspaceMonitor {
             let before = self.info.occupied.len();
             self.info.occupied.retain(|entry| entry != &name);
             self.info.urgent.retain(|entry| entry != &name);
+            for list in self.info.occupied_by_monitor.values_mut() {
+                list.retain(|entry| entry != &name);
+            }
+            self.info
+                .active_by_monitor
+                .retain(|_, active| active != &name);
             return self.info.occupied.len() != before;
         }
 
@@ -529,7 +562,64 @@ pub(crate) fn workspace_status() -> WorkspaceInfo {
             .unwrap_or_default(),
         submap: None,
         layout,
+        active_by_monitor: hypr_json("j/monitors")
+            .map(|json| monitor_actives(&json))
+            .unwrap_or_default(),
+        occupied_by_monitor: hypr_json("j/workspaces")
+            .map(|json| occupied_by_monitor(&json))
+            .unwrap_or_default(),
     }
+}
+
+/// Splits a pretty-printed top-level JSON array into object segments.
+fn json_objects(json: &str) -> Vec<&str> {
+    let mut starts = Vec::new();
+    let mut from = 0;
+    while let Some(at) = json[from..].find("\n    {") {
+        starts.push(from + at);
+        from += at + 1;
+    }
+    starts
+        .iter()
+        .enumerate()
+        .map(|(i, start)| {
+            let end = starts.get(i + 1).copied().unwrap_or(json.len());
+            &json[*start..end]
+        })
+        .collect()
+}
+
+/// Active workspace name per monitor from `j/monitors`.
+fn monitor_actives(json: &str) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    for segment in json_objects(json) {
+        let Some(name) = json_string(segment, "name") else {
+            continue;
+        };
+        if let Some(pos) = segment.find("\"activeWorkspace\"")
+            && let Some(active) = json_string(&segment[pos..], "name")
+        {
+            out.insert(clean_label(&name), clean_label(&active));
+        }
+    }
+    out
+}
+
+/// Occupied workspace names per monitor from `j/workspaces`.
+fn occupied_by_monitor(json: &str) -> std::collections::HashMap<String, Vec<String>> {
+    let mut out: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for segment in json_objects(json) {
+        let (Some(name), Some(monitor)) = (
+            json_string(segment, "name"),
+            json_string(segment, "monitor"),
+        ) else {
+            continue;
+        };
+        out.entry(clean_label(&monitor))
+            .or_default()
+            .push(clean_label(&name));
+    }
+    out
 }
 
 /// Workspace name owning the client at `address` in `j/clients` JSON, or
@@ -643,6 +733,18 @@ mod tests {
     }
 
     #[test]
+    fn per_monitor_scrapes_parse() {
+        let workspaces = "[\n    {\n        \"id\": 1,\n        \"name\": \"1\",\n        \"monitor\": \"DP-1\"\n    },\n    {\n        \"id\": 2,\n        \"name\": \"dev\",\n        \"monitor\": \"HDMI-A-1\"\n    }\n]";
+        let occupied = occupied_by_monitor(workspaces);
+        assert_eq!(occupied.get("DP-1").map(|v| v.len()), Some(1));
+        assert_eq!(occupied.get("HDMI-A-1").unwrap()[0], "dev");
+
+        let monitors = "[\n    {\n        \"name\": \"DP-1\",\n        \"activeWorkspace\": {\n            \"id\": 1,\n            \"name\": \"1\"\n        }\n    }\n]";
+        let actives = monitor_actives(monitors);
+        assert_eq!(actives.get("DP-1").map(|s| s.as_str()), Some("1"));
+    }
+
+    #[test]
     fn workspace_events_update_label() {
         let mut monitor = WorkspaceMonitor {
             info: WorkspaceInfo::default(),
@@ -676,7 +778,15 @@ mod tests {
         assert_eq!(monitor.info.title, "New title");
         assert!(!monitor.apply_event("windowtitlev2>>different-address,Wrong title"));
         assert_eq!(monitor.info.title, "New title");
-        assert!(!monitor.apply_event("focusedmon>>DP-1,1"));
+        assert!(monitor.apply_event("focusedmon>>DP-1,1"));
+        assert_eq!(
+            monitor
+                .info
+                .active_by_monitor
+                .get("DP-1")
+                .map(|s| s.as_str()),
+            Some("1")
+        );
         assert!(!monitor.apply_event(""));
     }
 

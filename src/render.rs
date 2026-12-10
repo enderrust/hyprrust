@@ -23,28 +23,49 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
     // after `wl_buffer::Release` without redrawing the other surface again.
     if state.dirty {
         state.dirty = false;
-        state.bar_dirty = true;
+        for bar in &mut state.bars {
+            bar.dirty = true;
+        }
         state.panel_dirty = true;
     }
 
-    if !state.bar_dirty && !state.panel_dirty {
+    if !state.panel_dirty && state.bars.iter().all(|b| !b.dirty) {
         return Ok(());
     }
 
-    let plan = frame_plan(
-        state.bar_dirty,
-        state.buffer.is_some() && state.surface.is_some(),
-        state.buffer_released,
-        state.panel_dirty,
-        state.panel_buffer.is_some() && state.panel_surface.is_some(),
-        state.panel_configured,
-        state.panel_released,
-    );
-
-    if plan.draw_bar
-        && let Some(surface) = state.surface.as_ref()
-        && let Some(buffer) = state.buffer.as_mut()
-    {
+    // Draw every ready bar. Each bar keeps its own dirty flag until its
+    // buffer is released and drawn, exactly like the panel below.
+    for idx in 0..state.bars.len() {
+        let (bar_dirty, bar_present, bar_released, hovered, out_id) = {
+            let bar = &state.bars[idx];
+            (
+                bar.dirty,
+                bar.buffer.is_some() && bar.surface.is_some(),
+                bar.released,
+                bar.hover_module,
+                bar.id,
+            )
+        };
+        let plan = frame_plan(
+            bar_dirty,
+            bar_present,
+            bar_released,
+            false,
+            false,
+            false,
+            false,
+        );
+        if !plan.draw_bar {
+            continue;
+        }
+        let scale = state.output_scale(out_id).max(1) as u32;
+        let Some(surface) = state.bars[idx].surface.clone() else {
+            continue;
+        };
+        let out_name = state.output_name(out_id).to_owned();
+        let Some(buffer) = state.bars[idx].buffer.as_mut() else {
+            continue;
+        };
         let data = BarData {
             workspace: &state.workspace.name,
             window_title: &state.workspace.title,
@@ -63,9 +84,11 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             urgent: &state.workspace.urgent,
             custom: &state.commands.outputs,
             histories: &state.histories,
-            hovered_module: state.hover_module,
+            hovered_module: hovered,
+            monitor: &out_name,
+            active_by_monitor: &state.workspace.active_by_monitor,
+            occupied_by_monitor: &state.workspace.occupied_by_monitor,
         };
-
         let layout = draw_bar(
             buffer.mapping.bytes_mut(),
             buffer.width,
@@ -74,35 +97,47 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             &state.config,
             &data,
             state.config_error.as_deref(),
+            scale,
         );
-
+        surface.set_buffer_scale(scale as i32);
         surface.attach(Some(&buffer.proxy), 0, 0);
         surface.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
         surface.commit();
-        state.buffer_released = false;
-        state.bar_dirty = false;
+        state.bars[idx].released = false;
+        state.bars[idx].dirty = false;
+        state.bars[idx].layout = layout;
+    }
 
-        let trigger = layout.module_left(state.popup_module).or_else(|| {
-            (state.popup_name == "bluetooth")
-                .then(|| layout.bluetooth_trigger())
-                .flatten()
-        });
-        state.bar_layout = layout;
-
-        // A config reload or layout change can remove the trigger module.
-        if state.panel_open && trigger.is_none() {
-            close_panel(state);
-        }
-
-        // The panel follows the module that opened it, not a fixed x.
-        if state.panel_trigger_x != trigger {
-            state.panel_trigger_x = trigger;
-            update_panel_margin(state);
-            if state.panel_open {
-                resize_panel(state);
-            }
+    // The panel follows its trigger module on whichever bar rendered it.
+    // (The panel surface itself lives on the first output; see docs.)
+    let trigger = trigger_x(state);
+    if state.panel_open && trigger.is_none() && state.popup_module.is_some() {
+        // Only close when no bar has the trigger anymore.
+        close_panel(state);
+    }
+    if state.panel_trigger_x != trigger {
+        state.panel_trigger_x = trigger;
+        update_panel_margin(state);
+        if state.panel_open {
+            resize_panel(state);
         }
     }
+
+    let plan = frame_plan(
+        false,
+        true,
+        true,
+        state.panel_dirty,
+        state.panel_buffer.is_some() && state.panel_surface.is_some(),
+        state.panel_configured,
+        state.panel_released,
+    );
+
+    let panel_scale = state
+        .bars
+        .first()
+        .map(|b| state.output_scale(b.id) as u32)
+        .unwrap_or(1);
 
     // Re-check `panel_configured`: drawing the bar above can resize the panel,
     // which invalidates its configure and must defer this frame.
@@ -138,6 +173,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             &state.config,
             panel,
             rows,
+            panel_scale,
         );
 
         surface.attach(Some(&buffer.proxy), 0, 0);
@@ -148,6 +184,17 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
     }
 
     Ok(())
+}
+
+/// X of the popup trigger module on whichever bar rendered it.
+pub(crate) fn trigger_x(state: &State) -> Option<u32> {
+    state.bars.iter().find_map(|bar| {
+        bar.layout.module_left(state.popup_module).or_else(|| {
+            (state.popup_name == "bluetooth")
+                .then(|| bar.layout.bluetooth_trigger())
+                .flatten()
+        })
+    })
 }
 
 /// Which surfaces may draw this pass. Pure so the busy-buffer cases can be

@@ -29,6 +29,9 @@ pub(crate) struct BarData<'a> {
     pub(crate) media: &'a crate::metrics::MediaInfo,
     pub(crate) notif_latest: &'a str,
     pub(crate) tray: &'a [crate::metrics::TrayIcon],
+    pub(crate) monitor: &'a str,
+    pub(crate) active_by_monitor: &'a std::collections::HashMap<String, String>,
+    pub(crate) occupied_by_monitor: &'a std::collections::HashMap<String, Vec<String>>,
 }
 
 /// Positions recorded while drawing, used for pointer hit testing.
@@ -134,7 +137,9 @@ pub(crate) fn draw_bar(
     config: &Config,
     data: &BarData<'_>,
     config_error: Option<&str>,
+    scale: u32,
 ) -> BarLayout {
+    let scale = scale.max(1);
     // A square, fully opaque background covers every pixel, so the clear is
     // only needed for rounded corners or transparency.
     let covers_all = config.bar.radius == 0
@@ -146,7 +151,9 @@ pub(crate) fn draw_bar(
     draw_background(pixels, width, height, config);
 
     if let Some(error) = config_error.filter(|error| !error.is_empty()) {
-        let style = config.font.style(None);
+        let mut style = config.font.style(None);
+        style.size *= scale as f32;
+        style.line_height *= scale as f32;
         let label = text.fit(
             &format!("CONFIG ERROR: {error}"),
             width.saturating_sub(2 * config.bar.padding),
@@ -175,7 +182,7 @@ pub(crate) fn draw_bar(
     let mut right = Vec::new();
 
     for (index, module) in config.runtime_modules.iter().enumerate() {
-        let Some(mut runs) = measure_module(text, config, module, data, index) else {
+        let Some(mut runs) = measure_module(text, config, module, data, index, scale) else {
             continue;
         };
 
@@ -187,7 +194,7 @@ pub(crate) fn draw_bar(
         zone.append(&mut runs);
     }
 
-    let padding = config.bar.padding;
+    let padding = config.bar.padding.saturating_mul(scale);
     let groups = &config.groups;
     let left_nodes = layout_zone(&mut left, Zone::Left, width, padding, groups);
     let center_nodes = layout_zone(&mut center, Zone::Center, width, padding, groups);
@@ -791,9 +798,13 @@ fn measure_module(
     module: &ModuleConfig,
     data: &BarData<'_>,
     index: usize,
+    scale: u32,
 ) -> Option<Vec<Run>> {
-    let style = config.font.style(Some(module));
-    let gap = module.gap.unwrap_or(config.bar.gap);
+    let scale = scale.max(1);
+    let mut style = config.font.style(Some(module));
+    style.size *= scale as f32;
+    style.line_height *= scale as f32;
+    let gap = module.gap.unwrap_or(config.bar.gap).saturating_mul(scale);
 
     if module.kind.is_separator() {
         return Some(vec![Run {
@@ -802,11 +813,18 @@ fn measure_module(
             style,
             kind: module.kind,
             gap,
-            width: module.width.unwrap_or(1),
+            width: module.width.unwrap_or(1).saturating_mul(scale),
             content_width: 0,
             height: module
                 .height
-                .unwrap_or(config.bar.height.saturating_sub(2 * config.bar.padding)),
+                .map(|h| h.saturating_mul(scale))
+                .unwrap_or_else(|| {
+                    config
+                        .bar
+                        .height
+                        .saturating_mul(scale)
+                        .saturating_sub(2 * config.bar.padding.saturating_mul(scale))
+                }),
             x: 0,
             family: None,
             module: index,
@@ -836,7 +854,7 @@ fn measure_module(
     }
 
     if module.workspace_pills() {
-        return workspace_runs(text, module, data, index, style, gap);
+        return workspace_runs(text, module, data, index, style, gap, scale);
     }
 
     let content = module_content(module, data, index)?;
@@ -845,7 +863,12 @@ fn measure_module(
     }
 
     let content = match module.max_width {
-        Some(max_width) => text.fit(&content, max_width, style, module.family.as_deref()),
+        Some(max_width) => text.fit(
+            &content,
+            max_width.saturating_mul(scale),
+            style,
+            module.family.as_deref(),
+        ),
         None => content,
     };
 
@@ -860,6 +883,7 @@ fn measure_module(
         module.text_color(),
         module.background.unwrap_or(Color::new(0, 0, 0, 0)),
         0,
+        scale,
     );
 
     if run.width <= 2 * run.padding_x {
@@ -882,9 +906,11 @@ fn build_run(
     color: Color,
     background: Color,
     extra_width: u32,
+    scale: u32,
 ) -> Run {
-    let padding_x = module.padding_x.unwrap_or(0);
-    let padding_y = module.padding_y.unwrap_or(0);
+    let scale = scale.max(1);
+    let padding_x = module.padding_x.unwrap_or(0).saturating_mul(scale);
+    let padding_y = module.padding_y.unwrap_or(0).saturating_mul(scale);
     let icon = resolve_icon(module, data);
     let icon_width = icon
         .as_deref()
@@ -895,7 +921,7 @@ fn build_run(
     let render = module.render.unwrap_or(RenderKind::Label);
     let graph_width = match render {
         RenderKind::Label => 0,
-        RenderKind::Bar | RenderKind::Graph => module.width.unwrap_or(80),
+        RenderKind::Bar | RenderKind::Graph => module.width.unwrap_or(80).saturating_mul(scale),
     };
     let width = content_width
         .max(graph_width)
@@ -904,7 +930,7 @@ fn build_run(
         .saturating_add(extra_width);
     let height = (style.line_height.ceil() as u32)
         .saturating_add(2 * padding_y)
-        .max(module.bar_height.unwrap_or(0));
+        .max(module.bar_height.unwrap_or(0).saturating_mul(scale));
 
     let value = metric_value(module, data);
     let named = match module.kind {
@@ -1009,6 +1035,7 @@ fn tray_runs(
 
 /// Draws an RGBA pixmap into a box with nearest-neighbor scaling,
 /// un-premultiplying alpha approximately (SNI pixmaps are premultiplied).
+#[allow(clippy::too_many_arguments)]
 fn draw_image(
     pixels: &mut [u8],
     buffer_width: u32,
@@ -1064,8 +1091,18 @@ fn workspace_runs(
     index: usize,
     style: TextStyle,
     gap: u32,
+    scale: u32,
 ) -> Option<Vec<Run>> {
-    let mut names = data.occupied.to_vec();
+    let mut names = data
+        .occupied_by_monitor
+        .get(data.monitor)
+        .cloned()
+        .unwrap_or_else(|| data.occupied.to_vec());
+    let active_name = data
+        .active_by_monitor
+        .get(data.monitor)
+        .map(|s| s.as_str())
+        .unwrap_or(data.workspace);
     let count = module.workspace_count.unwrap_or(10);
 
     if module.persistent {
@@ -1076,11 +1113,11 @@ fn workspace_runs(
             }
         }
     }
-    if !data.workspace.is_empty()
-        && data.workspace != "?"
-        && !names.iter().any(|entry| entry == data.workspace)
+    if !active_name.is_empty()
+        && active_name != "?"
+        && !names.iter().any(|entry| entry == active_name)
     {
-        names.push(data.workspace.to_string());
+        names.push(active_name.to_string());
     }
 
     if names.is_empty() {
@@ -1101,7 +1138,7 @@ fn workspace_runs(
     let mut runs = Vec::with_capacity(names.len());
 
     for name in names {
-        let active = name == data.workspace;
+        let active = name == active_name;
         let urgent = data.urgent.iter().any(|entry| entry == &name);
         let occupied = data.occupied.iter().any(|entry| entry == &name);
         let label = module
@@ -1140,7 +1177,17 @@ fn workspace_runs(
             0
         };
         runs.push(build_run(
-            text, module, data, index, style, gap, content, color, background, extra,
+            text,
+            module,
+            data,
+            index,
+            style,
+            gap,
+            content,
+            color,
+            background,
+            extra.saturating_mul(scale),
+            scale,
         ));
     }
 
@@ -1206,14 +1253,30 @@ pub(crate) fn draw_panel(
     config: &Config,
     panel: &crate::config::PanelConfig,
     rows: &[String],
+    scale: u32,
 ) {
+    let scale = scale.max(1);
+    let mut scaled_panel = panel.clone();
+    if scale > 1 {
+        scaled_panel.padding_x = scaled_panel.padding_x.saturating_mul(scale);
+        scaled_panel.padding_y = scaled_panel.padding_y.saturating_mul(scale);
+        scaled_panel.title_gap = scaled_panel.title_gap.saturating_mul(scale);
+        scaled_panel.row_gap = scaled_panel.row_gap.saturating_mul(scale);
+        scaled_panel.radius = scaled_panel.radius.saturating_mul(scale);
+        scaled_panel.border_width = scaled_panel.border_width.saturating_mul(scale);
+        scaled_panel.shadow_size = scaled_panel.shadow_size.saturating_mul(scale);
+        scaled_panel.shadow_offset_y = scaled_panel.shadow_offset_y.saturating_mul(scale as i32);
+    }
+    let panel = &scaled_panel;
     // Clear first so a zero-progress frame is fully transparent. A fully open
     // opaque panel already covers every pixel.
     if !(progress >= 1.0 && panel.background.a == 255) {
         pixels.fill(0);
     }
 
-    let style = config.font.style(None);
+    let mut style = config.font.style(None);
+    style.size *= scale as f32;
+    style.line_height *= scale as f32;
     let line_height = style.line_height.ceil() as u32;
     let margin = panel.shadow_size;
     let content_width = width.saturating_sub(2 * margin);

@@ -45,9 +45,8 @@ use crate::{
     metrics::{MetricNeeds, clock_signature, sample_metrics, tick_interval},
     panel::{panel_anchor, panel_margins, panel_size},
     runtime::run,
-    state::{APP_ID, BarRole, PanelRole, State, install_signal_handlers},
+    state::{APP_ID, PanelRole, State, install_signal_handlers},
     text::TextRenderer,
-    wayland::{bar_anchor, bar_margins, layer_from_setting},
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -105,13 +104,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         shm: None,
         layer_shell: None,
         seat: None,
-        output: None,
-        output_width: 0,
-        surface: None,
-        layer_surface: None,
+        outputs: Vec::new(),
+        bars: Vec::new(),
+        next_output_id: 0,
+        global_outputs: std::collections::HashMap::new(),
         pointer: None,
-        buffer: None,
-        buffer_released: false,
+        pointer_bar: None,
         panel_surface: None,
         panel_layer: None,
         panel_buffer: None,
@@ -121,7 +119,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         panel_height: 0,
         panel_trigger_x: None,
         dirty: true,
-        bar_dirty: false,
         panel_dirty: false,
         argb8888_supported: false,
         workspace: crate::state::WorkspaceState {
@@ -133,6 +130,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             urgent: workspace.urgent,
             submap: workspace.submap,
             layout: workspace.layout,
+            active_by_monitor: workspace.active_by_monitor,
+            occupied_by_monitor: workspace.occupied_by_monitor,
             monitor: workspace_monitor,
         },
         commands: crate::state::CommandState {
@@ -144,14 +143,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             generation: 0,
         },
         histories,
-        hover_module: None,
         clock,
         metrics: initial_metrics,
         metrics_tick: 0,
         tick_interval: event_tick,
         metric_paths,
         cpu_prev,
-        bar_layout: Default::default(),
         network: Default::default(),
         media: Default::default(),
         tray_icons: Vec::new(),
@@ -197,7 +194,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let compositor = state
         .compositor
-        .as_ref()
+        .clone()
         .ok_or_else(|| io::Error::other("wl_compositor was not advertised"))?;
     let _shm = state
         .shm
@@ -205,7 +202,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .ok_or_else(|| io::Error::other("wl_shm was not advertised"))?;
     let layer_shell = state
         .layer_shell
-        .as_ref()
+        .clone()
         .ok_or_else(|| io::Error::other("zwlr_layer_shell_v1 was not advertised"))?;
 
     if !state.argb8888_supported {
@@ -215,23 +212,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     let empty_region = compositor.create_region(&qh, ());
     state.panel_input_region = Some(empty_region);
 
-    let surface = compositor.create_surface(&qh, ());
-    let layer_surface = layer_shell.get_layer_surface(
-        &surface,
-        None,
-        layer_from_setting(state.config.bar.layer),
-        APP_ID.to_string(),
-        &qh,
-        BarRole,
-    );
-    let (top, right, bottom, left) = bar_margins(&state.config);
-    layer_surface.set_size(state.config.bar.width, state.config.bar.height);
-    layer_surface.set_anchor(bar_anchor(&state.config));
-    layer_surface.set_margin(top, right, bottom, left);
-    layer_surface.set_exclusive_zone(state.config.bar.exclusive_zone as i32);
-    layer_surface.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
-    state.surface = Some(surface);
-    state.layer_surface = Some(layer_surface);
+    // One bar per output (created here for outputs that are already done;
+    // later outputs are created by the wl_output Done handler).
+    let output_ids: Vec<u32> = state.outputs.iter().map(|o| o.id).collect();
+    for id in output_ids {
+        if let Err(error) = crate::wayland::create_bar(&mut state, id, &qh) {
+            eprintln!("Hyprrust: bar creation failed: {error}");
+        }
+    }
 
     let panel_surface = compositor.create_surface(&qh, ());
     let panel_layer = layer_shell.get_layer_surface(
@@ -250,7 +238,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (top, right, bottom, left) = panel_margins(
         &state.config,
         &initial_panel_config,
-        state.output_width,
+        state.output_width(),
         panel_width,
         state.panel_trigger_x,
     );
@@ -260,7 +248,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     state.panel_surface = Some(panel_surface);
     state.panel_layer = Some(panel_layer);
 
-    state.surface.as_ref().unwrap().commit();
     state.panel_surface.as_ref().unwrap().commit();
     println!("Hyprrust: waiting for initial layer-shell configure.");
 
@@ -285,14 +272,16 @@ fn teardown(state: &mut State) {
     if let Some(surface) = state.panel_surface.take() {
         surface.destroy();
     }
-    if let Some(buffer) = state.buffer.take() {
-        buffer.proxy.destroy();
-    }
-    if let Some(layer_surface) = state.layer_surface.take() {
-        layer_surface.destroy();
-    }
-    if let Some(surface) = state.surface.take() {
-        surface.destroy();
+    while let Some(bar) = state.bars.pop() {
+        if let Some(buffer) = &bar.buffer {
+            buffer.proxy.destroy();
+        }
+        if let Some(layer) = &bar.layer {
+            layer.destroy();
+        }
+        if let Some(surface) = &bar.surface {
+            surface.destroy();
+        }
     }
     if let Some(layer_shell) = state.layer_shell.take() {
         layer_shell.destroy();
