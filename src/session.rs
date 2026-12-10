@@ -267,6 +267,20 @@ impl DbusMonitor {
         }
     }
 
+    /// Queues a refresh for the currently playing player, if any. Called
+    /// on the metrics tick so playback position (for progress rings)
+    /// advances even though players don't stream Position changes.
+    pub(crate) fn poll_playing_media(&mut self) {
+        if let Some(player) = self
+            .media_players
+            .iter()
+            .find(|p| p.info.status == "playing")
+            .map(|p| p.service.clone())
+        {
+            self.request_media_refresh(&player);
+        }
+    }
+
     fn apply_media_reply(&mut self, service: &str, message: &Message) -> bool {
         // Re-queue a refresh requested while this call was in flight.
         if let Some(pos) = self.media_queued.iter().position(|s| s == service) {
@@ -288,6 +302,9 @@ impl DbusMonitor {
                 ("PlaybackStatus", Basic::Text(v)) => {
                     player.info.status = (*v).to_owned();
                 }
+                ("Position", Basic::Long(micros)) => {
+                    player.info.position = (*micros).max(0) as f64 / 1_000_000.0;
+                }
                 ("Metadata", _) => {
                     // Nested a{sa{sv}} arrives as Other via variant(); title is
                     // picked up by the dedicated metadata parse below if present.
@@ -295,12 +312,15 @@ impl DbusMonitor {
                 _ => {}
             }
         }
-        if let Some((title, artist)) = parse_metadata(&message.body, message.big_endian) {
+        if let Some((title, artist, length)) = parse_metadata(&message.body, message.big_endian) {
             if !title.is_empty() {
                 player.info.title = title;
             }
             if !artist.is_empty() {
                 player.info.artist = artist;
+            }
+            if length > 0.0 {
+                player.info.length = length;
             }
         }
         player.info.status = player.info.status.to_lowercase();
@@ -721,13 +741,14 @@ fn parse_notify(reader: &mut Reader<'_>) -> Option<NotifyParsed> {
 /// outer `a{sv}` reader surfaces `Metadata` as `Other` (its value is a
 /// nested `a{sa{sv}}`), so walk the dictionary manually and parse that one
 /// entry with a nested dictionary read.
-fn parse_metadata(body: &[u8], big_endian: bool) -> Option<(String, String)> {
+fn parse_metadata(body: &[u8], big_endian: bool) -> Option<(String, String, f64)> {
     let mut reader = wire::Reader::new(body, big_endian);
     reader.align(8)?;
     let len = reader.u32()? as usize;
     let end = reader.pos().checked_add(len)?;
     let mut title = String::new();
     let mut artist = String::new();
+    let mut length = 0.0f64;
     while reader.pos() < end {
         reader.align(8)?;
         let key = reader.string()?.to_owned();
@@ -743,6 +764,9 @@ fn parse_metadata(body: &[u8], big_endian: bool) -> Option<(String, String)> {
                     ("xesam:artist", Basic::Texts(texts)) => {
                         artist = texts.first().copied().unwrap_or_default().to_owned();
                     }
+                    ("mpris:length", Basic::Long(micros)) => {
+                        length = (*micros).max(0) as f64 / 1_000_000.0;
+                    }
                     _ => {}
                 }
             }
@@ -750,7 +774,7 @@ fn parse_metadata(body: &[u8], big_endian: bool) -> Option<(String, String)> {
             let _ = reader.variant()?;
         }
     }
-    Some((title, artist))
+    Some((title, artist, length))
 }
 
 fn pixmap_to_icon(
@@ -990,6 +1014,13 @@ mod tests {
         put_sig(&mut outer, "s");
         put_str(&mut outer, "Playing");
 
+        // Position entry (variant "x", 8-aligned i64 microseconds).
+        pad(&mut outer, 8);
+        put_str(&mut outer, "Position");
+        put_sig(&mut outer, "x");
+        pad(&mut outer, 8);
+        outer.extend_from_slice(&15_000_000i64.to_le_bytes());
+
         // Metadata entry
         pad(&mut outer, 8);
         put_str(&mut outer, "Metadata");
@@ -1014,6 +1045,12 @@ mod tests {
             put_u32(&mut outer, els.len() as u32);
             outer.extend_from_slice(&els);
         }
+        // mpris:length entry (variant "x", microseconds).
+        pad(&mut outer, 8);
+        put_str(&mut outer, "mpris:length");
+        put_sig(&mut outer, "x");
+        pad(&mut outer, 8);
+        outer.extend_from_slice(&169_000_000i64.to_le_bytes());
         let inner_len = (outer.len() - (inner_len_at + 4)) as u32;
         outer[inner_len_at..inner_len_at + 4].copy_from_slice(&inner_len.to_le_bytes());
         let _ = inner_start;
@@ -1021,8 +1058,9 @@ mod tests {
         let outer_len = (outer.len() - entries_start) as u32;
         outer[len_at..len_at + 4].copy_from_slice(&outer_len.to_le_bytes());
 
-        let (title, artist) = parse_metadata(&outer, false).expect("metadata should parse");
+        let (title, artist, length) = parse_metadata(&outer, false).expect("metadata should parse");
         assert_eq!(title, "My Song");
         assert_eq!(artist, "The Band");
+        assert_eq!(length, 169.0);
     }
 }

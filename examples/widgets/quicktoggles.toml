@@ -1,14 +1,64 @@
-# Quick toggles (inspired by quickshell ii UtilButtons): icon-only
-# actions. Click targets: audio mute, Bluetooth panel, idle toggle.
+# Bottom indicator pill (copied from quickshell ii vertical bar):
+# volume-off and mic-off only appear while muted, keyboard layout,
+# notification count only while unread, network and bluetooth icons.
+# Scrolling anywhere on the pill adjusts volume (like qs).
 
 [[row]]
-source = "audio.volume"
-icon = "\uf028"
+source = "audio.muted"
+icon = "\uf026"
 icon_color = "$text"
 family = "JetBrainsMono Nerd Font"
 format = " "
 size = 16
-on_click = "audio:mute"
+hide_if_missing = true
+on_scroll_up = "audio:up"
+on_scroll_down = "audio:down"
+
+[[row]]
+source = "mic.muted"
+icon = "\uf131"
+icon_color = "$text"
+family = "JetBrainsMono Nerd Font"
+format = " "
+size = 16
+hide_if_missing = true
+on_scroll_up = "audio:up"
+on_scroll_down = "audio:down"
+
+[[row]]
+source = "keyboard.layout"
+format = "{layout}"
+uppercase = true
+max_chars = 2
+color = "$muted"
+size = 13
+popup = "dashboard"
+on_scroll_up = "audio:up"
+on_scroll_down = "audio:down"
+
+[[row]]
+source = "notifications.count"
+icon = "\uf0f3"
+icon_color = "$text"
+family = "JetBrainsMono Nerd Font"
+format = "{count}"
+size = 15
+color = "$text"
+hide_if_missing = true
+popup = "alerts"
+on_scroll_up = "audio:up"
+on_scroll_down = "audio:down"
+
+[[row]]
+source = "network.ssid"
+icon = "\uf1eb"
+icon_color = "$text"
+family = "JetBrainsMono Nerd Font"
+format = " "
+size = 16
+popup = "dashboard"
+on_scroll_up = "audio:up"
+on_scroll_down = "audio:down"
 
 [[row]]
 source = "bluetooth.state"
@@ -18,28 +68,5 @@ family = "JetBrainsMono Nerd Font"
 format = " "
 size = 19
 popup = "bluetooth"
-
-[[row]]
-source = "network.ssid"
-icon = "\uf1eb"
-icon_color = "$text"
-family = "JetBrainsMono Nerd Font"
-format = " "
-size = 16
-
-[[row]]
-source = "privacy.state"
-icon = "\uf06e"
-icon_color = "$muted"
-family = "JetBrainsMono Nerd Font"
-format = " "
-size = 16
-hide_if_missing = true
-
-[[row]]
-text = " "
-icon = "\uf186"
-icon_color = "$muted"
-family = "JetBrainsMono Nerd Font"
-size = 16
-on_click = "idle:toggle"
+on_scroll_up = "audio:up"
+on_scroll_down = "audio:down"

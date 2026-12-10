@@ -347,6 +347,7 @@ pub(crate) enum Basic<'a> {
     Texts(Vec<&'a str>),
     Ints(Vec<i32>),
     Bytes(&'a [u8]),
+    Long(i64),
     /// `a(iiay)` icon pixmaps: (width, height, BGRA bytes).
     Pixmap(Vec<(u32, u32, &'a [u8])>),
     Other,
@@ -407,6 +408,10 @@ impl<'a> Reader<'a> {
 
     pub(crate) fn i32(&mut self) -> Option<i32> {
         Some(self.u32()? as i32)
+    }
+
+    pub(crate) fn i64(&mut self) -> Option<i64> {
+        Some(self.u64()? as i64)
     }
 
     pub(crate) fn u64(&mut self) -> Option<u64> {
@@ -587,6 +592,7 @@ impl<'a> Reader<'a> {
             b"s" | b"o" => Some(Basic::Text(self.string()?)),
             b"u" => Some(Basic::UInt(self.u32()?)),
             b"i" => Some(Basic::Int(self.i32()?)),
+            b"x" => Some(Basic::Long(self.i64()?)),
             b"y" => Some(Basic::Byte(self.u8()?)),
             b"d" => Some(Basic::Double(f64::from_bits(self.u64()?))),
             b"as" => Some(Basic::Texts(self.array_strings()?)),

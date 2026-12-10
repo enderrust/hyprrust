@@ -160,12 +160,15 @@ pub(crate) struct AudioInfo {
 }
 
 /// MPRIS player snapshot (preferred player: playing first, else first seen).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct MediaInfo {
     pub(crate) status: String,
     pub(crate) title: String,
     pub(crate) artist: String,
     pub(crate) player: String,
+    /// Playback position and track length in seconds (0 = unknown).
+    pub(crate) position: f64,
+    pub(crate) length: f64,
 }
 
 /// One system-tray icon (RGBA8888 pixels converted from the SNI pixmap).

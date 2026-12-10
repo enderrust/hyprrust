@@ -376,6 +376,9 @@ pub fn run(
             }
             push_history(state);
             update_custom(state, now);
+            if let Some(monitor) = state.dbus_monitor.as_mut() {
+                monitor.poll_playing_media();
+            }
 
             while next_tick <= now {
                 next_tick += state.tick_interval;

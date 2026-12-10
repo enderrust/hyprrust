@@ -286,6 +286,23 @@ impl State {
         self.output_scale(output_id).max(1) as f32
     }
 
+    /// Supersample multiplier for one bar (per-output override wins),
+    /// clamped to 1..=4. The bar buffer is rasterized at
+    /// `bar_scale * supersample` and the viewport shrinks it back to
+    /// logical size; hitboxes are normalized by the same factor.
+    pub(crate) fn bar_supersample(&self, output_id: u32) -> f32 {
+        let ss = self
+            .bars
+            .iter()
+            .find(|b| b.id == output_id)
+            .and_then(|b| b.config_override.as_ref())
+            .map(|c| c.bar.supersample)
+            .unwrap_or(self.config.bar.supersample)
+            .unwrap_or(1)
+            .clamp(1, 4);
+        ss as f32
+    }
+
     pub(crate) fn panel_scale(&self) -> f32 {
         match self
             .panel
