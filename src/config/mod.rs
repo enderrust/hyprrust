@@ -70,6 +70,7 @@ pub enum RenderKind {
     Label,
     Bar,
     Graph,
+    Circle,
 }
 
 /// A state override such as `when = "value < 15"`.

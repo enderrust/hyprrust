@@ -83,38 +83,26 @@ padding_y = 8
 inner_gap = 10
 gap = 4
 
-[[module.modules]]
-type = "cpu"
-render = "bar"
-width = 30
-icon = "\uf2db"
-icon_color = "$muted"
-family = "JetBrainsMono Nerd Font"
-format = " "
-color = "$muted"
 
-[[module.modules.state]]
-when = "value >= 85"
-color = "$error"
+
 
 [[module.modules]]
-type = "temp"
-icon = "\uf2c8"
-icon_color = "$text"
-family = "JetBrainsMono Nerd Font"
-format = "{value}°"
-color = "$muted"
+type = "group"
+widget = "widgets/resources.toml"
+background = "#00000000"
+padding_x = 0
+padding_y = 0
+radius = 0
+border_width = 0
 
 [[module.modules]]
-type = "media"
-icon = "\uf001"
-icon_color = "$text"
-family = "JetBrainsMono Nerd Font"
-format = "{title}"
-max_width = 260
-color = "$text"
-hide_if_missing = true
-on_click = "media:playpause"
+type = "group"
+widget = "widgets/media.toml"
+background = "#00000000"
+padding_x = 0
+padding_y = 0
+radius = 0
+border_width = 0
 
 [[module.modules]]
 type = "clock"
@@ -155,42 +143,17 @@ inner_gap = 10
 gap = 4
 
 [[module.modules]]
-type = "audio"
-family = "JetBrainsMono Nerd Font"
-icon = "\uf028"
-format = " "
-size = 16
-color = "$text"
-icon_color = "$text"
-on_click = "audio:mute"
+type = "group"
+widget = "widgets/quicktoggles.toml"
+background = "#00000000"
+padding_x = 0
+padding_y = 0
+radius = 0
+border_width = 0
 
-[[module.modules]]
-type = "bluetooth"
-family = "JetBrainsMono Nerd Font"
-icon = "\uf293"
-format = " "
-size = 16
-color = "$muted"
-icon_color = "$text"
-popup = "bluetooth"
 
-[[module.modules]]
-type = "network"
-family = "JetBrainsMono Nerd Font"
-icon = "\uf1eb"
-format = " "
-size = 16
-color = "$text"
-icon_color = "$text"
 
-[[module.modules]]
-type = "idle"
-family = "JetBrainsMono Nerd Font"
-icon = "\uf186"
-format = " "
-size = 16
-color = "$muted"
-icon_color = "$muted"
+
 
 [[module]]
 zone = "right"
