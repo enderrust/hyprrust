@@ -461,7 +461,11 @@ pub(crate) fn draw_run(
             .min()
             .unwrap_or(0)
             .max(0);
-            let radius = (half_diag + thickness + 1).min(fit);
+            // Size the ring to the run box (icon sits small in the
+            // middle, quickshell-style), not hugging the glyph.
+            // Fall back to hugging the glyph if the box is smaller.
+            let need = half_diag + thickness + 1;
+            let radius = fit.max(need);
             crate::paint::draw_arc_ring(
                 pixels,
                 width,

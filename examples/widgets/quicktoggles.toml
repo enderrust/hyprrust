@@ -12,11 +12,11 @@ on_click = "audio:mute"
 
 [[row]]
 source = "bluetooth.state"
-icon = "\uf293"
+icon = "\uf294"
 icon_color = "$text"
 family = "JetBrainsMono Nerd Font"
 format = " "
-size = 16
+size = 19
 popup = "bluetooth"
 
 [[row]]
