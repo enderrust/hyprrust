@@ -18,16 +18,12 @@ use std::{
 };
 
 use crate::{
-    bus::{Bus, HANDSHAKE_TIMEOUT, session_addresses, system_addresses},
+    bus::{Bus, HANDSHAKE_TIMEOUT, session_addresses},
     wire::{self, Basic, Call, Message, Reader},
 };
 
 /// How long the first BlueZ query may take; BlueZ can be started on demand.
-const INITIAL_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
-const BLUEZ_PROPERTIES_RULE: &str = "type='signal',sender='org.bluez',\
-     interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',\
-     path_namespace='/org/bluez'";
-
+pub(crate) const INITIAL_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 /// Which bus-backed features the configuration actually uses. Buses and
 /// match rules start only for enabled features, keeping idle cost at zero
 /// for the rest.
@@ -91,14 +87,6 @@ pub(crate) enum SessionPending {
     TrayMenu(String),
 }
 
-#[derive(Debug, PartialEq)]
-enum SysPending {
-    Bluetooth,
-    NetworkDevices,
-    NetworkDevice(String),
-    NetworkAp(String),
-}
-
 /// Snapshot of BlueZ adapter and connected-device state.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct BluetoothState {
@@ -114,7 +102,7 @@ pub(crate) struct DbusMonitor {
     /// Fallback notification counter (monitor mode) when the
     /// `org.freedesktop.Notifications` name is owned by another server.
     pub(crate) session_monitor: Option<Bus>,
-    system: Option<SystemBus>,
+    system: Option<crate::system::SystemBus>,
     /// Cumulative count for monitor fallback mode.
     notifications: u32,
     bluetooth: BluetoothState,
@@ -195,7 +183,7 @@ impl DbusMonitor {
         }
 
         let (system, bluetooth) = if needs.bluetooth || needs.network {
-            match open_system(needs) {
+            match crate::system::open_system(needs) {
                 Ok(pair) => (Some(pair.0), pair.1),
                 Err(error) => {
                     eprintln!("Hyprrust: system bus unavailable: {error}");
@@ -408,349 +396,7 @@ fn request_name(bus: &mut Bus, name: &str) -> bool {
     }
 }
 
-#[derive(Clone)]
-struct NmDevice {
-    interface: String,
-    dtype: u32,
-    state: u32,
-    access_point: Option<String>,
-}
-
-/// The system-bus half: BlueZ and NetworkManager queries driven by signals,
-/// with refresh coalescing so bursts collapse into one in-flight call each.
-struct SystemBus {
-    bus: Bus,
-    pending: std::collections::HashMap<u32, SysPending>,
-    bt_queued: bool,
-    nm_queued: bool,
-    nm_devices: Vec<String>,
-    device_info: std::collections::HashMap<String, NmDevice>,
-    ap_info: std::collections::HashMap<String, (String, u8)>,
-    network: crate::metrics::NetworkInfo,
-}
-
-impl SystemBus {
-    fn new(bus: Bus) -> Self {
-        Self {
-            bus,
-            pending: std::collections::HashMap::new(),
-            bt_queued: false,
-            nm_queued: false,
-            nm_devices: Vec::new(),
-            device_info: std::collections::HashMap::new(),
-            ap_info: std::collections::HashMap::new(),
-            network: crate::metrics::NetworkInfo::default(),
-        }
-    }
-
-    fn has_pending(&self, kind: &SysPending) -> bool {
-        self.pending
-            .values()
-            .any(|p| std::mem::discriminant(p) == std::mem::discriminant(kind))
-    }
-
-    /// Handles one message. Returns a new Bluetooth snapshot when a BlueZ
-    /// query completed; network state is kept in `self.network`.
-    fn handle(&mut self, message: &Message) -> Option<BluetoothState> {
-        match message.kind {
-            wire::SIGNAL if is_relevant_bluez_change(message) => {
-                self.request_refresh();
-                None
-            }
-            wire::SIGNAL if is_relevant_network_change(message) => {
-                // Update from the signal payload when the path is one we
-                // already track; full refresh only for unknown paths.
-                if !self.apply_network_changed(message) {
-                    self.request_network_refresh();
-                }
-                None
-            }
-            wire::METHOD_RETURN | wire::ERROR => {
-                let serial = message.reply_serial?;
-                match self.pending.remove(&serial)? {
-                    SysPending::Bluetooth => {
-                        let next = (message.kind == wire::METHOD_RETURN)
-                            .then(|| parse_managed_objects(message))
-                            .flatten();
-                        if std::mem::take(&mut self.bt_queued) {
-                            self.request_refresh();
-                        }
-                        next
-                    }
-                    SysPending::NetworkDevices => {
-                        if std::mem::take(&mut self.nm_queued) {
-                            self.request_network_refresh();
-                            return None;
-                        }
-                        if message.kind == wire::METHOD_RETURN {
-                            self.apply_network_devices(message);
-                        }
-                        None
-                    }
-                    SysPending::NetworkDevice(path) => {
-                        if message.kind == wire::METHOD_RETURN {
-                            self.apply_network_device(&path, message);
-                        }
-                        None
-                    }
-                    SysPending::NetworkAp(path) => {
-                        if message.kind == wire::METHOD_RETURN {
-                            self.apply_network_ap(&path, message);
-                        }
-                        None
-                    }
-                }
-            }
-            _ => None,
-        }
-    }
-
-    fn request_refresh(&mut self) {
-        if self.has_pending(&SysPending::Bluetooth) {
-            self.bt_queued = true;
-            return;
-        }
-        match self.bus.call(&get_managed_objects()) {
-            Ok(serial) => {
-                self.pending.insert(serial, SysPending::Bluetooth);
-            }
-            Err(error) => eprintln!("Hyprrust: Bluetooth refresh failed: {error}"),
-        }
-    }
-
-    fn request_network_refresh(&mut self) {
-        if self.has_pending(&SysPending::NetworkDevices) {
-            self.nm_queued = true;
-            return;
-        }
-        match self.bus.call(&Call {
-            destination: "org.freedesktop.NetworkManager",
-            path: "/org/freedesktop/NetworkManager",
-            interface: "org.freedesktop.NetworkManager",
-            member: "GetDevices",
-            signature: "",
-            body: Vec::new(),
-        }) {
-            Ok(serial) => {
-                self.pending.insert(serial, SysPending::NetworkDevices);
-            }
-            Err(error) => eprintln!("Hyprrust: network refresh failed: {error}"),
-        }
-    }
-
-    fn apply_network_devices(&mut self, message: &Message) {
-        let mut reader = wire::Reader::new(&message.body, message.big_endian);
-        let Some(devices) = reader.array_strings() else {
-            return;
-        };
-        self.nm_devices = devices.iter().map(|d| (*d).to_owned()).collect();
-        let paths = self.nm_devices.clone();
-        for path in paths {
-            if self
-                .pending
-                .values()
-                .any(|p| matches!(p, SysPending::NetworkDevice(p2) if p2 == &path))
-            {
-                continue;
-            }
-            if let Ok(serial) = self.bus.call(&nm_getall(
-                &path.clone(),
-                "org.freedesktop.NetworkManager.Device",
-            )) {
-                self.pending.insert(serial, SysPending::NetworkDevice(path));
-            }
-        }
-    }
-
-    /// Applies a NetworkManager `PropertiesChanged` payload directly.
-    /// Returns false when the path is unknown (caller falls back to a
-    /// full device refresh).
-    fn apply_network_changed(&mut self, message: &Message) -> bool {
-        let Some(path) = message.path.as_deref() else {
-            return false;
-        };
-        let is_ap = path.contains("AccessPoint");
-        if !is_ap && !self.device_info.contains_key(path) {
-            return false;
-        }
-        let mut reader = wire::Reader::new(&message.body, message.big_endian);
-        let Some(_iface) = reader.string() else {
-            return false;
-        };
-        let Some(dict) = reader.dict() else {
-            return false;
-        };
-        if is_ap {
-            self.apply_network_ap_dict(path, &dict);
-            true
-        } else {
-            let dev = device_from_dict(path, &dict, self.device_info.get(path));
-            let ap = dev.access_point.clone();
-            self.device_info.insert(path.to_owned(), dev);
-            self.recompute_network();
-            if let Some(ap) = ap
-                && !self
-                    .pending
-                    .values()
-                    .any(|p| matches!(p, SysPending::NetworkAp(p2) if p2 == &ap))
-                && let Ok(serial) = self.bus.call(&nm_getall(
-                    &ap.clone(),
-                    "org.freedesktop.NetworkManager.AccessPoint",
-                ))
-            {
-                self.pending.insert(serial, SysPending::NetworkAp(ap));
-            }
-            true
-        }
-    }
-
-    fn apply_network_ap_dict(&mut self, path: &str, dict: &[(String, Basic<'_>)]) {
-        let (mut ssid, mut strength) = self.ap_info.get(path).cloned().unwrap_or_default();
-        for (key, value) in dict {
-            match (key.as_str(), value) {
-                ("Ssid", Basic::Bytes(bytes)) => {
-                    ssid = cap_device_label(&String::from_utf8_lossy(bytes));
-                }
-                ("Strength", Basic::Byte(v)) => strength = *v,
-                ("Strength", Basic::UInt(v)) => strength = (*v).min(255) as u8,
-                _ => {}
-            }
-        }
-        self.ap_info.insert(path.to_owned(), (ssid, strength));
-        self.recompute_network();
-    }
-
-    fn apply_network_device(&mut self, path: &str, message: &Message) {
-        let Some(dict) = parse_dict_message(message) else {
-            return;
-        };
-        let dev = device_from_dict(path, &dict, None);
-        let ap = dev.access_point.clone();
-        self.device_info.insert(path.to_owned(), dev);
-        self.recompute_network();
-        if let Some(ap) = ap
-            && !self
-                .pending
-                .values()
-                .any(|p| matches!(p, SysPending::NetworkAp(p2) if p2 == &ap))
-            && let Ok(serial) = self.bus.call(&nm_getall(
-                &ap.clone(),
-                "org.freedesktop.NetworkManager.AccessPoint",
-            ))
-        {
-            self.pending.insert(serial, SysPending::NetworkAp(ap));
-        }
-    }
-
-    fn apply_network_ap(&mut self, path: &str, message: &Message) {
-        let Some(dict) = parse_dict_message(message) else {
-            return;
-        };
-        self.apply_network_ap_dict(path, &dict);
-    }
-
-    fn recompute_network(&mut self) {
-        // Prefer an activated wifi device, then any activated device, then
-        // the first wifi/ethernet device we know about.
-        let mut best: Option<(&NmDevice, Option<&(String, u8)>)> = None;
-        let mut best_score = -1i32;
-        for dev in self.device_info.values() {
-            if dev.dtype != 1 && dev.dtype != 2 {
-                continue;
-            }
-            let mut score = 0;
-            if dev.state == 100 {
-                score += 10;
-            }
-            if dev.dtype == 2 {
-                score += 1;
-            }
-            if score > best_score {
-                best_score = score;
-                let ap = dev.access_point.as_ref().and_then(|p| self.ap_info.get(p));
-                best = Some((dev, ap));
-            }
-        }
-        self.network = match best {
-            Some((dev, ap)) => crate::metrics::NetworkInfo {
-                state: nm_state_label(dev.state).to_owned(),
-                interface: dev.interface.clone(),
-                ssid: ap.map(|(s, _)| s.clone()).unwrap_or_default(),
-                strength: ap.map(|(_, v)| *v).unwrap_or(0),
-            },
-            None => crate::metrics::NetworkInfo::default(),
-        };
-    }
-}
-
-fn device_from_dict(
-    _path: &str,
-    dict: &[(String, Basic<'_>)],
-    existing: Option<&NmDevice>,
-) -> NmDevice {
-    let mut dev = existing.cloned().unwrap_or(NmDevice {
-        interface: String::new(),
-        dtype: 0,
-        state: 0,
-        access_point: None,
-    });
-    for (key, value) in dict {
-        match (key.as_str(), value) {
-            ("Interface", Basic::Text(v)) => dev.interface = cap_device_label(v),
-            ("DeviceType", Basic::UInt(v)) => dev.dtype = *v,
-            ("State", Basic::UInt(v)) => dev.state = *v,
-            ("ActiveAccessPoint", Basic::Text(v)) if !v.is_empty() && *v != "/" => {
-                dev.access_point = Some((*v).to_owned());
-            }
-            _ => {}
-        }
-    }
-    dev
-}
-
-fn nm_getall<'a>(path: &'a str, interface: &'a str) -> Call<'a> {
-    Call {
-        destination: "org.freedesktop.NetworkManager",
-        path,
-        interface: "org.freedesktop.DBus.Properties",
-        member: "GetAll",
-        signature: "s",
-        body: wire::body_string(interface),
-    }
-}
-
-fn nm_state_label(state: u32) -> &'static str {
-    match state {
-        100 => "connected",
-        120 => "failed",
-        110 => "disconnecting",
-        30 => "disconnected",
-        20 => "unavailable",
-        40..=90 => "connecting",
-        _ => "unknown",
-    }
-}
-
-fn is_relevant_network_change(message: &Message) -> bool {
-    message.sender.as_deref() == Some("org.freedesktop.NetworkManager")
-        || message
-            .path
-            .as_deref()
-            .is_some_and(|p| p.starts_with("/org/freedesktop/NetworkManager"))
-}
-
-fn get_managed_objects() -> Call<'static> {
-    Call {
-        destination: "org.bluez",
-        path: "/org/bluez",
-        interface: "org.freedesktop.DBus.ObjectManager",
-        member: "GetManagedObjects",
-        signature: "",
-        body: Vec::new(),
-    }
-}
-
-fn add_match(rule: &str) -> Call<'static> {
+pub(crate) fn add_match(rule: &str) -> Call<'static> {
     Call {
         destination: "org.freedesktop.DBus",
         path: "/org/freedesktop/DBus",
@@ -782,52 +428,6 @@ fn open_session_monitor() -> io::Result<Bus> {
     Ok(bus)
 }
 
-/// Connects to the system bus, subscribes to the enabled producers
-/// (BlueZ/NetworkManager), and reads the initial Bluetooth state.
-fn open_system(needs: BusNeeds) -> io::Result<(SystemBus, BluetoothState)> {
-    let mut bus = Bus::open(&system_addresses())?;
-    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
-
-    if needs.bluetooth {
-        // Server-side `arg0` filters keep unrelated BlueZ traffic (media
-        // players, transports) from waking the bar.
-        for interface in ["org.bluez.Device1", "org.bluez.Adapter1"] {
-            let rule = format!("{BLUEZ_PROPERTIES_RULE},arg0='{interface}'");
-            bus.request(&add_match(&rule), deadline)?;
-        }
-    }
-    if needs.network {
-        for iface in [
-            "org.freedesktop.NetworkManager",
-            "org.freedesktop.NetworkManager.Device",
-            "org.freedesktop.NetworkManager.AccessPoint",
-        ] {
-            let rule = format!(
-                "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='{iface}'"
-            );
-            let _ = bus.request(&add_match(&rule), deadline);
-        }
-    }
-
-    let state = if needs.bluetooth {
-        bus.request(
-            &get_managed_objects(),
-            Instant::now() + INITIAL_QUERY_TIMEOUT,
-        )
-        .ok()
-        .and_then(|reply| parse_managed_objects(&reply))
-        .unwrap_or_default()
-    } else {
-        BluetoothState::default()
-    };
-
-    let mut system = SystemBus::new(bus);
-    if needs.network {
-        system.request_network_refresh();
-    }
-    Ok((system, state))
-}
-
 fn is_new_notification(message: &Message) -> bool {
     message.kind == wire::METHOD_CALL
         && message.interface.as_deref() == Some("org.freedesktop.Notifications")
@@ -846,41 +446,6 @@ fn notification_replaces_id(message: &Message) -> Option<u32> {
     body.u32()
 }
 
-/// True when a BlueZ `PropertiesChanged` signal touches a property the bar
-/// shows. Body: `s` interface, `a{sv}` changed, `as` invalidated.
-fn is_relevant_bluez_change(message: &Message) -> bool {
-    fn inspect(message: &Message) -> Option<bool> {
-        if message.member.as_deref() != Some("PropertiesChanged")
-            || !message.signature.starts_with("sa{sv}")
-        {
-            return Some(false);
-        }
-
-        let mut body = Reader::new(&message.body, message.big_endian);
-        if !matches!(body.string()?, "org.bluez.Device1" | "org.bluez.Adapter1") {
-            return Some(false);
-        }
-
-        let len = body.u32()? as usize;
-        body.align(8)?;
-        let end = body.pos().checked_add(len)?;
-
-        while body.pos() < end {
-            body.align(8)?;
-            let key = body.string()?;
-            if matches!(key, "Connected" | "Powered" | "Alias" | "Name") {
-                return Some(true);
-            }
-            let signature = body.signature()?;
-            body.skip(signature.as_bytes())?;
-        }
-        Some(false)
-    }
-
-    // A body that cannot be read may still hide a relevant change, so refresh.
-    inspect(message).unwrap_or(true)
-}
-
 /// Device names come from remote Bluetooth peripherals, so bound their
 /// length (and drop control characters) before they reach measuring,
 /// fitting, and drawing code.
@@ -891,80 +456,6 @@ pub(crate) fn cap_device_label(value: &str) -> String {
         .filter(|ch| !ch.is_control())
         .take(MAX_CHARS)
         .collect()
-}
-
-/// Extracts adapter power and connected device names from a
-/// `GetManagedObjects` reply (`a{oa{sa{sv}}}`).
-fn parse_managed_objects(message: &Message) -> Option<BluetoothState> {
-    let mut body = Reader::new(&message.body, message.big_endian);
-    let objects_len = body.u32()? as usize;
-    if objects_len == 0 {
-        return Some(BluetoothState::default());
-    }
-    body.align(8)?;
-    let objects_end = body.pos().checked_add(objects_len)?;
-
-    let mut adapter_found = false;
-    let mut powered = false;
-    let mut devices = Vec::new();
-
-    while body.pos() < objects_end {
-        body.align(8)?;
-        body.string()?;
-
-        let interfaces_len = body.u32()? as usize;
-        body.align(8)?;
-        let interfaces_end = body.pos().checked_add(interfaces_len)?;
-
-        while body.pos() < interfaces_end {
-            body.align(8)?;
-            let interface = body.string()?;
-
-            let properties_len = body.u32()? as usize;
-            body.align(8)?;
-            let properties_end = body.pos().checked_add(properties_len)?;
-
-            let mut is_powered = false;
-            let mut is_connected = false;
-            let mut alias = None;
-            let mut name = None;
-
-            while body.pos() < properties_end {
-                body.align(8)?;
-                let key = body.string()?;
-                match (key, body.variant()?) {
-                    ("Powered", Basic::Bool(value)) => is_powered = value,
-                    ("Connected", Basic::Bool(value)) => is_connected = value,
-                    ("Alias", Basic::Text(value)) => alias = Some(cap_device_label(value)),
-                    ("Name", Basic::Text(value)) => name = Some(cap_device_label(value)),
-                    _ => {}
-                }
-            }
-
-            match interface {
-                "org.bluez.Adapter1" => {
-                    adapter_found = true;
-                    powered |= is_powered;
-                }
-                "org.bluez.Device1" if is_connected => {
-                    devices.push(
-                        alias
-                            .or(name)
-                            .unwrap_or_else(|| "UNKNOWN DEVICE".to_string()),
-                    );
-                }
-                _ => {}
-            }
-        }
-    }
-
-    devices.sort();
-    devices.dedup();
-
-    Some(BluetoothState {
-        powered: adapter_found.then_some(powered),
-        devices,
-    })
 }
 
 #[cfg(test)]
@@ -980,6 +471,8 @@ mod tests {
     };
 
     use super::*;
+    use crate::bus::system_addresses;
+    use crate::system::{SysPending, SystemBus, is_relevant_bluez_change, parse_managed_objects};
     use crate::{
         bus::{Address, parse_addresses, unescape, wait_fd},
         dbus_fixtures as fx,
