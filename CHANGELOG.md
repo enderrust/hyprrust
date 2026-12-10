@@ -12,6 +12,10 @@
   click-dismiss, plus a `source = "notifications"` popup list.
 - Tray `IconName` PNG fallback and dbusmenu context menus
   (right-click a tray icon) with submenu navigation.
+- Dependency slimming: hand-written libpulse/FreeType/HarfBuzz FFI
+  and PNG decoding replace the binding/font crates (72 -> 37 crates,
+  binary 2.4MB -> 1.5MB). See docs/achievements/2026-12-10-slim-benchmarks.md.
+- D-Bus buses reconnect automatically after daemon restarts.
 - Per-output `[[output]]` bar overrides, keyboard-focusable popups
   (arrows/Enter/Esc, digits for notification actions), `mic`, `idle`,
   `privacy`, `gpu`, and `cpufreq` modules.
