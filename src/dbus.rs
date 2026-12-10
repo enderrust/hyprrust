@@ -12,11 +12,8 @@
 //!   trigger one `GetManagedObjects` call at a time.
 
 use std::{
-    io::{self, Read, Write},
-    os::{
-        fd::{AsRawFd, RawFd},
-        unix::net::UnixStream,
-    },
+    io,
+    os::fd::{AsRawFd, RawFd},
     time::{Duration, Instant},
 };
 
@@ -427,7 +424,11 @@ mod tests {
         bus::{Address, parse_addresses, unescape, wait_fd},
         dbus_fixtures as fx,
     };
-    use std::{os::unix::net::UnixStream, path::PathBuf};
+    use std::{
+        io::{Read, Write},
+        os::unix::net::UnixStream,
+        path::PathBuf,
+    };
 
     fn unhex(hex: &str) -> Vec<u8> {
         (0..hex.len())
