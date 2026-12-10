@@ -28,6 +28,12 @@ radius = 16
 layer = "overlay"
 # Space reserved for the bar. 0 reserves nothing.
 exclusive_zone = 38
+# Optional: limit bars to these output names (e.g. ["DP-1"]). Absent/empty
+# shows a bar on every output.
+# outputs = ["DP-1"]
+# Blur behind the bar is a Hyprland layerrule in your hyprland.conf:
+#   layerrule = blur, hyprrust
+# (namespaces: hyprrust = bar, hyprrust-panel = popup)
 background = "#1b1f25"
 border_width = 0
 border_color = "#00000000"

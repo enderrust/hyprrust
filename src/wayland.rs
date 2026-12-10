@@ -398,10 +398,7 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, BarRole> for State {
                 }
 
                 let scale = state.output_scale(role.id).max(1) as u32;
-                let (bw, bh) = (
-                    width.checked_mul(scale).unwrap_or(u32::MAX),
-                    height.checked_mul(scale).unwrap_or(u32::MAX),
-                );
+                let (bw, bh) = (width.saturating_mul(scale), height.saturating_mul(scale));
                 let Some(idx) = state.bar_index(role.id) else {
                     return;
                 };
