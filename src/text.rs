@@ -572,6 +572,39 @@ impl TextRenderer {
         self.named.clear();
         self.coverage.clear();
         self.layout = None;
+        self.release_font_pages();
+    }
+
+    /// Drops the resident pages of fontdb's memory-mapped font files.
+    /// `load_system_fonts` maps every system font (memmap feature) and
+    /// parsing touches pages in each — easily 15-25MB of RSS on a
+    /// typical desktop, all clean/file-backed. FreeType opens faces by
+    /// path independently, and fontdb queries after the scan only use
+    /// in-memory metadata, so the pages can go; if fontdb ever reads
+    /// them again the kernel simply refaults them.
+    fn release_font_pages(&self) {
+        // Drop resident pages of any shared-file font mappings the
+        // database may hold (fontdb 0.24 loads system fonts by path,
+        // so this is usually a no-op) and return heap top pages the
+        // scan's allocations grew into.
+        for face in self.db.faces() {
+            if let fontdb::Source::SharedFile(_, data) = &face.source {
+                let bytes: &[u8] = AsRef::<[u8]>::as_ref(&**data);
+                // SAFETY: data is a live memmap owned by the database;
+                // MADV_DONTNEED on a private file mapping just drops
+                // resident pages, subsequent accesses refault them.
+                unsafe {
+                    libc::madvise(
+                        bytes.as_ptr().cast_mut().cast::<libc::c_void>(),
+                        bytes.len(),
+                        libc::MADV_DONTNEED,
+                    );
+                }
+            }
+        }
+        unsafe {
+            libc::malloc_trim(0);
+        }
     }
 
     fn resolve_primary(&mut self) -> Option<Face> {
@@ -628,27 +661,53 @@ impl TextRenderer {
     }
 
     fn load_fallbacks(&mut self) -> Vec<Face> {
-        let mut ids: Vec<fontdb::ID> = self
-            .db
-            .faces()
-            .filter(|face| {
-                face.families.iter().any(|(name, _)| {
-                    name.eq_ignore_ascii_case("Noto Sans")
-                        || name.eq_ignore_ascii_case("Noto Sans CJK JP")
-                        || name.eq_ignore_ascii_case("Noto Color Emoji")
-                        || name.eq_ignore_ascii_case("DejaVu Sans")
-                })
-            })
-            .map(|face| face.id)
-            .collect();
-        if ids.is_empty() {
-            ids = self
+        // One face per fallback family (regular weight preferred).
+        // Opening every matching weight would keep dozens of font
+        // files mapped by FreeType (the Noto CJK family alone has
+        // nine), costing megabytes of RSS for coverage we rarely use.
+        const WANTED: [&str; 4] = [
+            "Noto Sans",
+            "Noto Sans CJK JP",
+            "Noto Color Emoji",
+            "DejaVu Sans",
+        ];
+        let mut ids: Vec<fontdb::ID> = Vec::new();
+        for fam in WANTED {
+            let best = self
                 .db
                 .faces()
-                .filter(|face| !face.monospaced)
-                .take(4)
-                .map(|face| face.id)
-                .collect();
+                .filter(|face| {
+                    face.families
+                        .iter()
+                        .any(|(name, _)| name.eq_ignore_ascii_case(fam))
+                })
+                .min_by_key(|face| {
+                    (
+                        face.style != fontdb::Style::Normal,
+                        (i32::from(face.weight.0) - 400).abs(),
+                    )
+                });
+            if let Some(face) = best {
+                ids.push(face.id);
+            }
+        }
+        if ids.is_empty() {
+            let mut seen: Vec<String> = Vec::new();
+            for face in self.db.faces().filter(|face| !face.monospaced) {
+                let name = face
+                    .families
+                    .first()
+                    .map(|(name, _)| name.clone())
+                    .unwrap_or_default();
+                if seen.contains(&name) {
+                    continue;
+                }
+                seen.push(name);
+                ids.push(face.id);
+                if ids.len() >= 4 {
+                    break;
+                }
+            }
         }
         ids.into_iter()
             .filter_map(|id| self.face_for_id(id))
