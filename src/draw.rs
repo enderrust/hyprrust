@@ -443,10 +443,23 @@ pub(crate) fn draw_run(
 
     if run.render == RenderKind::Circle && run.icon_width > 0 {
         // Ring around the icon (drawn first, icon sits in the middle).
+        // Radius is clamped to the run box so the ring never peaks
+        // outside its pill on either axis.
         let glyph_w = run.icon_width.saturating_sub(4);
         let cx = text_x.saturating_add(glyph_w / 2) as i32;
         let cy = text_y.saturating_add(line_height / 2) as i32;
-        let radius = (glyph_w.max(line_height) as f32 * 0.72).round() as i32;
+        let want = (glyph_w.max(line_height) as f32 * 0.72).round() as i32;
+        let fit = [
+            cx - run.x as i32,
+            (run.x + run.width) as i32 - cx,
+            cy - pill_y as i32,
+            (pill_y + run.height) as i32 - cy,
+        ]
+        .into_iter()
+        .min()
+        .unwrap_or(0)
+        .max(0);
+        let radius = want.min(fit);
         let thickness = ((line_height / 6).max(2)) as i32;
         crate::paint::draw_arc_ring(
             pixels,
