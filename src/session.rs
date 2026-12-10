@@ -719,85 +719,6 @@ fn pixmap_to_icon(
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn pad(buf: &mut Vec<u8>, a: usize) {
-        while !buf.len().is_multiple_of(a) {
-            buf.push(0);
-        }
-    }
-    fn put_u32(buf: &mut Vec<u8>, v: u32) {
-        pad(buf, 4);
-        buf.extend_from_slice(&v.to_le_bytes());
-    }
-    fn put_str(buf: &mut Vec<u8>, s: &str) {
-        put_u32(buf, s.len() as u32);
-        buf.extend_from_slice(s.as_bytes());
-        buf.push(0);
-    }
-    fn put_sig(buf: &mut Vec<u8>, s: &str) {
-        buf.push(s.len() as u8);
-        buf.extend_from_slice(s.as_bytes());
-        buf.push(0);
-    }
-    /// Writes an `a{sv}` dict at the cursor (len placeholder, pad 8, entries).
-
-    #[test]
-    fn metadata_parses_title_and_artist() {
-        // Build the Metadata inner dict standalone-offset-free by using the
-        // same absolute buffer for the whole outer dict.
-        let mut outer: Vec<u8> = Vec::new();
-        // outer a{sv}: len placeholder, pad8
-        pad(&mut outer, 8);
-        let len_at = outer.len();
-        outer.extend_from_slice(&[0u8; 4]);
-        pad(&mut outer, 8);
-        let entries_start = outer.len();
-
-        // PlaybackStatus entry
-        put_str(&mut outer, "PlaybackStatus");
-        put_sig(&mut outer, "s");
-        put_str(&mut outer, "Playing");
-
-        // Metadata entry
-        pad(&mut outer, 8);
-        put_str(&mut outer, "Metadata");
-        put_sig(&mut outer, "a{sa{sv}}");
-        // inner dict
-        pad(&mut outer, 8);
-        let inner_len_at = outer.len();
-        outer.extend_from_slice(&[0u8; 4]);
-        pad(&mut outer, 8);
-        let inner_start = outer.len();
-        for (k, vals) in [
-            ("xesam:title", vec!["My Song"]),
-            ("xesam:artist", vec!["The Band"]),
-        ] {
-            pad(&mut outer, 8);
-            put_str(&mut outer, k);
-            put_sig(&mut outer, "as");
-            let mut els = Vec::new();
-            for v in &vals {
-                put_str(&mut els, v);
-            }
-            put_u32(&mut outer, els.len() as u32);
-            outer.extend_from_slice(&els);
-        }
-        let inner_len = (outer.len() - (inner_len_at + 4)) as u32;
-        outer[inner_len_at..inner_len_at + 4].copy_from_slice(&inner_len.to_le_bytes());
-        let _ = inner_start;
-
-        let outer_len = (outer.len() - entries_start) as u32;
-        outer[len_at..len_at + 4].copy_from_slice(&outer_len.to_le_bytes());
-
-        let (title, artist) = parse_metadata(&outer, false).expect("metadata should parse");
-        assert_eq!(title, "My Song");
-        assert_eq!(artist, "The Band");
-    }
-}
-
 /// Parses a dbusmenu `GetLayout` reply: `(revision, root, children[])`.
 /// Returns visible item labels and ids in layout order (bounded).
 fn parse_menu_layout(body: &[u8], big_endian: bool) -> Option<(Vec<String>, Vec<u32>)> {
@@ -926,4 +847,83 @@ fn icon_from_name(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pad(buf: &mut Vec<u8>, a: usize) {
+        while !buf.len().is_multiple_of(a) {
+            buf.push(0);
+        }
+    }
+    fn put_u32(buf: &mut Vec<u8>, v: u32) {
+        pad(buf, 4);
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    fn put_str(buf: &mut Vec<u8>, s: &str) {
+        put_u32(buf, s.len() as u32);
+        buf.extend_from_slice(s.as_bytes());
+        buf.push(0);
+    }
+    fn put_sig(buf: &mut Vec<u8>, s: &str) {
+        buf.push(s.len() as u8);
+        buf.extend_from_slice(s.as_bytes());
+        buf.push(0);
+    }
+    /// Writes an `a{sv}` dict at the cursor (len placeholder, pad 8, entries).
+
+    #[test]
+    fn metadata_parses_title_and_artist() {
+        // Build the Metadata inner dict standalone-offset-free by using the
+        // same absolute buffer for the whole outer dict.
+        let mut outer: Vec<u8> = Vec::new();
+        // outer a{sv}: len placeholder, pad8
+        pad(&mut outer, 8);
+        let len_at = outer.len();
+        outer.extend_from_slice(&[0u8; 4]);
+        pad(&mut outer, 8);
+        let entries_start = outer.len();
+
+        // PlaybackStatus entry
+        put_str(&mut outer, "PlaybackStatus");
+        put_sig(&mut outer, "s");
+        put_str(&mut outer, "Playing");
+
+        // Metadata entry
+        pad(&mut outer, 8);
+        put_str(&mut outer, "Metadata");
+        put_sig(&mut outer, "a{sa{sv}}");
+        // inner dict
+        pad(&mut outer, 8);
+        let inner_len_at = outer.len();
+        outer.extend_from_slice(&[0u8; 4]);
+        pad(&mut outer, 8);
+        let inner_start = outer.len();
+        for (k, vals) in [
+            ("xesam:title", vec!["My Song"]),
+            ("xesam:artist", vec!["The Band"]),
+        ] {
+            pad(&mut outer, 8);
+            put_str(&mut outer, k);
+            put_sig(&mut outer, "as");
+            let mut els = Vec::new();
+            for v in &vals {
+                put_str(&mut els, v);
+            }
+            put_u32(&mut outer, els.len() as u32);
+            outer.extend_from_slice(&els);
+        }
+        let inner_len = (outer.len() - (inner_len_at + 4)) as u32;
+        outer[inner_len_at..inner_len_at + 4].copy_from_slice(&inner_len.to_le_bytes());
+        let _ = inner_start;
+
+        let outer_len = (outer.len() - entries_start) as u32;
+        outer[len_at..len_at + 4].copy_from_slice(&outer_len.to_le_bytes());
+
+        let (title, artist) = parse_metadata(&outer, false).expect("metadata should parse");
+        assert_eq!(title, "My Song");
+        assert_eq!(artist, "The Band");
+    }
 }
