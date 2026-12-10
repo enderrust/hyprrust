@@ -9,6 +9,13 @@
 - Bluetooth toggle from the control center verified working (the
   earlier failure was a wrong ObjectManager path plus stale click
   calibration). Async property-set errors are now logged.
+- Launcher usability: visible search header, hover-to-highlight,
+  exclusive keyboard focus while open.
+- Everything riceable: launcher prompt/placeholder/terminal/limits,
+  OSD duration/bar/labels/titles, control-center row order and
+  labels, and calendar month names are all config keys now.
+- Service unit: dropped hardening directives that persist across
+  execve and silently killed launched applications.
 
 ## [0.2.1] - 2026-12-10
 - Media hover card with clickable Previous/Play-Pause/Next rows;

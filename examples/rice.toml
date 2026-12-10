@@ -269,6 +269,7 @@ name = "launcher"
 source = "launcher"
 title = "Launcher"
 empty = "No applications found"
+search_placeholder = "search apps"
 max_rows = 14
 background = "#0a0a0af2"
 border_color = "$border"

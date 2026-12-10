@@ -273,7 +273,14 @@ layout and colors (`title`, `format`, `padding_x`, `max_rows`, `radius`,
 | `name` | string | Name referenced by a module's `popup` or `toggle_popup:<name>` |
 | `source` | string | `bluetooth`, `exec:<command>`, `static`, `notifications`, `media` (now-playing card), `volume`/`brightness` (OSDs), `calendar`, `control` (toggles), or `launcher` (application search) |
 | `interval` | integer | `exec:` refresh period in seconds; default `30` |
-| `lines` | array | Rows for `source = "static"` |
+| `lines` | array | Rows for `source = "static"`; label templates (aligned with `rows`, `{value}` = live value) for `control`; 12 month names + optional weekday header for `calendar` |
+| `rows` | array | `control` only: row keys in display order (any subset/order): `volume`, `volume-down`, `volume-up`, `brightness`, `brightness-down`, `brightness-up`, `wifi`, `bluetooth`, `idle`, `notifications` |
+| `terminal` | string | `launcher` only: program for `Terminal=true` entries (e.g. `"kitty -e"`); unset uses `$TERMINAL`, then the first terminal on PATH |
+| `search_prompt` | string | `launcher` only: search-header prefix; default `"> "` |
+| `search_placeholder` | string | `launcher` only: header text when the query is empty; default `"type to search"` |
+| `max_apps` | integer | `launcher` only: catalogue cap; default `512` |
+| `rescan_secs` | integer | `launcher` only: catalogue rescan age in seconds; default `30` |
+| `max_query_chars` | integer | `launcher` only: query length cap; default `64` |
 
 `format` supports `{name}`, `{line}`, and the 1-based `{index}`. `exec:` output
 is split into one row per non-empty line. One popup is open at a time and it
@@ -297,12 +304,29 @@ popup = "calendar"
 ```
 
 The `launcher` source scans XDG `applications` directories (first directory
-wins per `.desktop` filename, capped at 512 entries, `NoDisplay`/`Hidden`
-skipped). Typing while it is open filters by name prefix, then word prefix,
-then substring over name/GenericName/Keywords; Enter or a click launches the
-row directly (field codes stripped, `Terminal=true` goes through `$TERMINAL`).
-Give it `max_rows` of 12 or more. The built-in name `launcher` works without
-defining a popup.
+wins per `.desktop` filename, `NoDisplay`/`Hidden` skipped). It opens with
+exclusive keyboard focus: just start typing. The first row is the search
+header (`search_prompt` + query, or the placeholder when empty); typing
+filters by name prefix, then word prefix, then substring over
+name/GenericName/Keywords. Hovering a row highlights it; Enter or a click
+launches it directly (field codes stripped, `Terminal=true` goes through
+the `terminal` key, `$TERMINAL`, or the first terminal on PATH). Arrow
+keys move the selection, Backspace edits, Esc closes. Give it `max_rows`
+of 12 or more. The built-in name `launcher` works without defining a popup.
+
+The `control` source builds toggle rows from live state. Its display
+order and labels are configuration: `rows` picks keys in any order, and
+`lines` templates (aligned with `rows`) replace labels, with `{value}`
+holding the live value (`50%`, `On`, `muted`, ...). Defaults without
+either key reproduce the canonical layout.
+
+The `calendar` source accepts 12 month names in `lines` plus an optional
+13th weekday-header line; English defaults otherwise.
+
+Volume/brightness OSDs are popups named `volume`/`brightness` (built in
+when undefined). Their duration, bar glyphs/cells, label formats, and
+built-in titles come from the `[panel]` OSD keys below — or from a user
+`[[popup]]` with the same name, like every other popup.
 
 A module opens its popup on left click unless `on_click` is set. Bluetooth also
 opens on hover by default; set `popup_hover = false` to require a click.
@@ -409,6 +433,14 @@ patterns are allowed.
 | `shadow_color` | color | `#00000000` | Drop shadow color |
 | `shadow_offset_y` | integer | `0` | Vertical shadow offset |
 | `animation_ms` | integer | `320` | Open/close reveal duration; `0` disables it |
+| `osd_ms` | integer | `1400` | Volume/brightness OSD auto-close delay |
+| `osd_bar` | string | `"█░"` | OSD bar glyphs: first char filled, second empty |
+| `osd_bar_cells` | integer | `20` | OSD bar cell count |
+| `osd_volume_format` | string | `"Volume {value}%"` | Volume OSD label template |
+| `osd_muted_format` | string | `"Muted"` | Muted OSD label template |
+| `osd_brightness_format` | string | `"Brightness {value}%"` | Brightness OSD label template |
+| `volume_title` | string | `"Volume"` | Built-in volume OSD title |
+| `brightness_title` | string | `"Brightness"` | Built-in brightness OSD title |
 
 The panel width follows its longest visible line, capped by `max_width`. The
 panel follows the first rendered Bluetooth module when the bar is resized,

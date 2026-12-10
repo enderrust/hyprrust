@@ -388,7 +388,8 @@ pub fn run(
             match (state.osd_brightness, state.metrics.brightness) {
                 (None, Some(v)) => state.osd_brightness = Some(v),
                 (Some(prev), Some(v)) if v != prev => {
-                    state.brightness_rows = crate::panel::brightness_osd_rows(v);
+                    let panel = crate::panel::osd_panel_config(state, "brightness");
+                    state.brightness_rows = crate::panel::brightness_osd_rows(v, &panel);
                     crate::panel::show_osd(state, "brightness", &qh);
                     state.osd_brightness = Some(v);
                 }
@@ -403,7 +404,9 @@ pub fn run(
             match state.osd_volume {
                 None => state.osd_volume = Some(audio_now),
                 Some(prev) if prev != audio_now => {
-                    state.volume_rows = crate::panel::volume_osd_rows(audio_now.0, audio_now.1);
+                    let panel = crate::panel::osd_panel_config(state, "volume");
+                    state.volume_rows =
+                        crate::panel::volume_osd_rows(audio_now.0, audio_now.1, &panel);
                     crate::panel::show_osd(state, "volume", &qh);
                     state.osd_volume = Some(audio_now);
                 }

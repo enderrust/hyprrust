@@ -353,6 +353,19 @@ pub struct PanelConfig {
     pub shadow_offset_y: i32,
     /// Open/close reveal duration in milliseconds.
     pub animation_ms: u64,
+    /// OSD (volume/brightness) auto-close delay in milliseconds.
+    pub osd_ms: u64,
+    /// OSD bar glyphs: first char filled cell, second char empty cell.
+    pub osd_bar: String,
+    /// OSD bar cell count.
+    pub osd_bar_cells: u32,
+    /// OSD label templates; `{value}` is the percentage.
+    pub osd_volume_format: String,
+    pub osd_muted_format: String,
+    pub osd_brightness_format: String,
+    /// Built-in OSD titles (used when no `[[popup]]` defines the name).
+    pub volume_title: String,
+    pub brightness_title: String,
 }
 
 impl PanelConfig {
@@ -371,6 +384,11 @@ impl PanelConfig {
         self.offset_x = self.offset_x.clamp(-16_384, 16_384);
         self.offset_y = self.offset_y.clamp(-16_384, 16_384);
         self.animation_ms = self.animation_ms.clamp(0, 10_000);
+        self.osd_ms = self.osd_ms.clamp(0, 30_000);
+        self.osd_bar_cells = self.osd_bar_cells.clamp(1, 100);
+        if self.osd_bar.chars().count() < 2 {
+            self.osd_bar = "█░".to_string();
+        }
     }
 }
 
@@ -401,6 +419,14 @@ impl Default for PanelConfig {
             shadow_color: Color::new(0, 0, 0, 0),
             shadow_offset_y: 0,
             animation_ms: 320,
+            osd_ms: 1400,
+            osd_bar: "█░".to_string(),
+            osd_bar_cells: 20,
+            osd_volume_format: "Volume {value}%".to_string(),
+            osd_muted_format: "Muted".to_string(),
+            osd_brightness_format: "Brightness {value}%".to_string(),
+            volume_title: "Volume".to_string(),
+            brightness_title: "Brightness".to_string(),
         }
     }
 }
@@ -418,8 +444,26 @@ pub struct PopupConfig {
     pub source: String,
     /// Refresh period for `exec:` popups, in seconds.
     pub interval: Option<u64>,
-    /// Static rows for `source = "static"`.
+    /// Static rows for `source = "static"`. For `control`, label
+    /// templates aligned with `rows` (`{value}` = live value). For
+    /// `calendar`, 12 month names plus an optional weekday header.
     pub lines: Option<Vec<String>>,
+    /// Launcher: terminal program for `Terminal=true` entries
+    /// (`$TERMINAL`-style words, e.g. `"kitty -e"`). Unset uses the
+    /// environment, then the first terminal found on PATH.
+    pub terminal: Option<String>,
+    /// Launcher: search header prompt and empty-query placeholder.
+    pub search_prompt: Option<String>,
+    pub search_placeholder: Option<String>,
+    /// Launcher limits (defaults: 512 apps, 30s rescan, 64 query chars).
+    pub max_apps: Option<usize>,
+    pub rescan_secs: Option<u64>,
+    pub max_query_chars: Option<usize>,
+    /// Control center: row keys in display order (any subset/order).
+    /// Keys: volume, volume-down, volume-up, brightness,
+    /// brightness-down, brightness-up, wifi, bluetooth, idle,
+    /// notifications.
+    pub rows: Option<Vec<String>>,
     #[serde(flatten)]
     pub panel: PanelConfig,
     #[serde(default)]
@@ -427,6 +471,21 @@ pub struct PopupConfig {
     #[serde(rename = "output", default)]
     pub output_overrides: Vec<OutputOverride>,
 }
+
+/// Control-center row keys in canonical order; a control popup may
+/// reorder/subset them via `rows`.
+pub(crate) const CONTROL_ROW_KEYS: [&str; 10] = [
+    "volume",
+    "volume-down",
+    "volume-up",
+    "brightness",
+    "brightness-down",
+    "brightness-up",
+    "wifi",
+    "bluetooth",
+    "idle",
+    "notifications",
+];
 
 /// Popup content selection, borrowed from the active configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1043,6 +1102,12 @@ impl Config {
         self.popup(name).map(|(panel, _)| panel)
     }
 
+    /// Full popup definition by name (source-specific options), if the
+    /// user defined one. Built-in fallbacks have no definition.
+    pub(crate) fn popup_spec(&self, name: &str) -> Option<&PopupConfig> {
+        self.popups.iter().find(|popup| popup.name == name)
+    }
+
     /// Builds a flattened runtime view while preserving the source config tree.
     ///
     /// Each module keeps the stack of group ids that enclose it, outermost
@@ -1184,6 +1249,27 @@ impl Config {
                     "popup {} uses static source without lines",
                     popup.name
                 ));
+            }
+            if let Some(rows) = &popup.rows {
+                for row in rows {
+                    if !CONTROL_ROW_KEYS.contains(&row.as_str()) {
+                        return Err(format!(
+                            "popup {} has unknown control row {:?}; use {}",
+                            popup.name,
+                            row,
+                            CONTROL_ROW_KEYS.join(", ")
+                        ));
+                    }
+                }
+            }
+            if let Some(value) = &mut popup.max_apps {
+                *value = (*value).clamp(1, 8192);
+            }
+            if let Some(value) = &mut popup.rescan_secs {
+                *value = (*value).min(3600);
+            }
+            if let Some(value) = &mut popup.max_query_chars {
+                *value = (*value).clamp(1, 1024);
             }
             popup.interval = popup.interval.map(|seconds| seconds.clamp(1, 86_400));
             popup.panel.normalize();
@@ -1572,6 +1658,60 @@ mod tests {
 
             [[popup]]
             name = "dup"
+            "##,
+        )
+        .unwrap();
+        assert!(config.normalize().is_err());
+    }
+
+    #[test]
+    fn launcher_and_control_popup_options_parse() {
+        let mut config: Config = toml::from_str(
+            r##"
+            [panel]
+            osd_ms = 900
+            osd_bar = "#-"
+            osd_bar_cells = 10
+            volume_title = "Sound"
+
+            [[popup]]
+            name = "launcher"
+            source = "launcher"
+            terminal = "kitty -e"
+            search_prompt = "find: "
+            search_placeholder = "apps"
+            max_apps = 99
+            rescan_secs = 5
+            max_query_chars = 12
+
+            [[popup]]
+            name = "ctrl"
+            source = "control"
+            rows = ["bluetooth", "volume"]
+            lines = ["BT {value}", "Vol {value}"]
+            "##,
+        )
+        .unwrap();
+        config.normalize().unwrap();
+        assert_eq!(config.panel.osd_ms, 900);
+        assert_eq!(config.panel.volume_title, "Sound");
+        let spec = config.popup_spec("launcher").unwrap();
+        assert_eq!(spec.terminal.as_deref(), Some("kitty -e"));
+        assert_eq!(spec.search_prompt.as_deref(), Some("find: "));
+        assert_eq!(spec.max_apps, Some(99));
+        let spec = config.popup_spec("ctrl").unwrap();
+        assert_eq!(
+            spec.rows.as_deref(),
+            Some(["bluetooth".to_string(), "volume".to_string()].as_slice())
+        );
+
+        // Unknown control row keys are rejected at load.
+        let mut config: Config = toml::from_str(
+            r##"
+            [[popup]]
+            name = "ctrl"
+            source = "control"
+            rows = ["bogus"]
             "##,
         )
         .unwrap();
