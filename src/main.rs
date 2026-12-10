@@ -26,6 +26,7 @@ mod draw;
 mod hypr;
 mod metrics;
 mod panel;
+mod png;
 mod render;
 mod runtime;
 mod session;

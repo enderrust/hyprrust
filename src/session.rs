@@ -815,21 +815,13 @@ fn decode_png_icon(
     if bytes.len() >= (1 << 20) {
         return None;
     }
-    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
-    let mut reader = decoder.read_info().ok()?;
-    let (width, height) = (reader.info().width, reader.info().height);
-    if width == 0 || height == 0 || width > 512 || height > 512 {
-        return None;
-    }
-    let mut buf = vec![0u8; reader.output_buffer_size()?];
-    reader.next_frame(&mut buf).ok()?;
+    let (width, height, rgba) = crate::png::decode_rgba(&bytes, 512)?;
     Some(crate::metrics::TrayIcon {
         service: service.to_owned(),
         title: title.to_owned(),
         width,
         height,
-        rgba: std::rc::Rc::new(buf),
+        rgba: std::rc::Rc::new(rgba),
     })
 }
 
