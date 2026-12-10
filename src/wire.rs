@@ -150,6 +150,17 @@ pub(crate) fn body_strings_u32(values: &[&str], number: u32) -> Vec<u8> {
     body
 }
 
+/// Body for `ActionInvoked(u, s, v)` with an empty-string variant value.
+pub(crate) fn body_action_invoked(id: u32, action: &str) -> Vec<u8> {
+    let mut body = Vec::new();
+    put_u32(&mut body, id);
+    put_string(&mut body, action);
+    // Variant: signature "s" then an empty string value.
+    body.extend_from_slice(&[1, b's', 0]);
+    put_string(&mut body, "");
+    body
+}
+
 /// Body for `BecomeMonitor(as, u)` with no flags.
 pub(crate) fn body_monitor_rules(rules: &[&str]) -> Vec<u8> {
     let mut elements = Vec::new();

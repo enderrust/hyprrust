@@ -401,6 +401,7 @@ pub(crate) enum PopupSource<'a> {
     Bluetooth,
     Exec(&'a str),
     Static(&'a [String]),
+    Notifications,
 }
 
 /// One bar module. Order in the file is render order inside its zone.
@@ -833,6 +834,8 @@ impl Config {
                 }
             } else if source == "bluetooth" {
                 PopupSource::Bluetooth
+            } else if source == "notifications" {
+                PopupSource::Notifications
             } else if let Some(command) = source.strip_prefix("exec:") {
                 PopupSource::Exec(command.trim())
             } else {
@@ -927,10 +930,11 @@ impl Config {
             if !source.is_empty()
                 && source != "bluetooth"
                 && source != "static"
+                && source != "notifications"
                 && !source.starts_with("exec:")
             {
                 return Err(format!(
-                    "popup {} has unknown source {:?}; use bluetooth, exec:<command>, or static",
+                    "popup {} has unknown source {:?}; use bluetooth, exec:<command>, static, or notifications",
                     popup.name, popup.source
                 ));
             }

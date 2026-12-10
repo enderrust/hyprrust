@@ -183,9 +183,26 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 state: button_state,
                 ..
             } => {
-                if button_state != WEnum::Value(wl_pointer::ButtonState::Pressed)
-                    || !state.pointer_on_bar
-                {
+                if button_state != WEnum::Value(wl_pointer::ButtonState::Pressed) {
+                    return;
+                }
+                // Panel row clicks (e.g. dismiss a notification).
+                if state.pointer_on_panel && state.panel_open {
+                    if button == BTN_LEFT
+                        && let Some(row) =
+                            crate::panel::panel_row_at(state, state.pointer_x, state.pointer_y)
+                        && matches!(
+                            state.config.popup(&state.popup_name).map(|(_, s)| s),
+                            Some(crate::config::PopupSource::Notifications)
+                        )
+                        && let Some(monitor) = state.dbus_monitor.as_mut()
+                        && monitor.dismiss_notification(row)
+                    {
+                        state.dirty = true;
+                    }
+                    return;
+                }
+                if !state.pointer_on_bar {
                     return;
                 }
 
@@ -680,11 +697,13 @@ pub fn pump_session_bus(state: &mut State) {
             monitor.notif_latest(),
             monitor.media_snapshot(),
             monitor.tray_icons(),
+            monitor.notif_summaries(),
         )
     };
-    let (count, latest, media, tray) = snapshot;
+    let (count, latest, media, tray, rows) = snapshot;
     state.notifications = count;
     state.notif_latest = latest;
+    state.notif_rows = rows;
     state.media = media;
     if tray != state.tray_icons {
         state.tray_icons = tray;

@@ -67,6 +67,7 @@ pub(crate) struct NotifEntry {
     pub(crate) app: String,
     pub(crate) summary: String,
     pub(crate) expire_at: Option<Instant>,
+    pub(crate) actions: Vec<(String, String)>,
 }
 
 pub(crate) struct MediaPlayer {
