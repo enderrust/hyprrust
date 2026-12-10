@@ -129,23 +129,23 @@ pub(crate) fn panel_left_margin(
 
 /// Popup layout and rows currently selected by the panel.
 fn active_panel(state: &State) -> Option<&PanelConfig> {
-    if state.popup_name == "__tray_menu" {
+    if state.panel.popup_name == "__tray_menu" {
         return Some(&state.config.panel);
     }
-    state.config.popup_panel(&state.popup_name)
+    state.config.popup_panel(&state.panel.popup_name)
 }
 
 /// Rows currently selected by the panel. The caller must keep the config alive.
 fn active_rows(state: &State) -> &[String] {
-    if state.popup_name == "__tray_menu" {
+    if state.panel.popup_name == "__tray_menu" {
         return &state.tray_menu_rows;
     }
     match state
         .config
-        .popup(&state.popup_name)
+        .popup(&state.panel.popup_name)
         .map(|(_, source)| source)
     {
-        Some(PopupSource::Exec(_)) => &state.popup_lines,
+        Some(PopupSource::Exec(_)) => &state.panel.popup_lines,
         Some(PopupSource::Static(lines)) => lines,
         Some(PopupSource::Notifications) => &state.notif_rows,
         _ => &state.bluetooth_devices,
@@ -154,7 +154,7 @@ fn active_rows(state: &State) -> &[String] {
 
 /// Applies the current trigger position without resizing the panel.
 pub(crate) fn update_panel_margin(state: &mut State) {
-    let Some(layer_surface) = state.panel_layer.as_ref() else {
+    let Some(layer_surface) = state.panel.panel_layer.as_ref() else {
         return;
     };
     let Some(panel) = active_panel(state) else {
@@ -166,12 +166,12 @@ pub(crate) fn update_panel_margin(state: &mut State) {
         &state.config,
         panel,
         state.output_width(),
-        state.panel_width,
+        state.panel.panel_width,
         trigger,
     );
     layer_surface.set_margin(top, right, bottom, left);
 
-    if let Some(surface) = state.panel_surface.as_ref() {
+    if let Some(surface) = state.panel.panel_surface.as_ref() {
         surface.commit();
     }
 }
@@ -226,22 +226,22 @@ pub(crate) fn resize_panel(state: &mut State) {
         (pixel_h as f32 / scale).ceil() as u32,
     );
 
-    if width == state.panel_width
-        && height == state.panel_height
-        && trigger == state.panel_trigger_x
+    if width == state.panel.panel_width
+        && height == state.panel.panel_height
+        && trigger == state.panel.panel_trigger_x
     {
         return;
     }
 
-    state.panel_width = width;
-    state.panel_height = height;
-    state.panel_trigger_x = trigger;
+    state.panel.panel_width = width;
+    state.panel.panel_height = height;
+    state.panel.panel_trigger_x = trigger;
 
     // A size request invalidates the old configure. Do not attach the old
     // buffer until the compositor acknowledges the new size.
-    state.panel_configured = false;
+    state.panel.panel_configured = false;
 
-    if let Some(layer_surface) = state.panel_layer.as_ref() {
+    if let Some(layer_surface) = state.panel.panel_layer.as_ref() {
         let (top, right, bottom, left) =
             panel_margins(&state.config, &panel, state.output_width(), width, trigger);
         layer_surface.set_size(width, height);
@@ -250,7 +250,7 @@ pub(crate) fn resize_panel(state: &mut State) {
 
     // Commit with no new buffer so the compositor applies the size and sends
     // a `Configure`; the buffer is reallocated in that handler.
-    if let Some(surface) = state.panel_surface.as_ref() {
+    if let Some(surface) = state.panel.panel_surface.as_ref() {
         surface.commit();
     }
 }
@@ -264,30 +264,30 @@ pub(crate) fn refresh_popup(state: &mut State, now: Instant, force: bool) {
     // Apply any completed worker result first. Results that arrive while the
     // popup is closed are dropped rather than shown under a different popup.
     let mut latest = None;
-    while let Ok(lines) = state.popup_results.try_recv() {
-        state.popup_running = false;
+    while let Ok(lines) = state.panel.popup_results.try_recv() {
+        state.panel.popup_running = false;
         latest = Some(lines);
     }
 
-    if !state.panel_open {
+    if !state.panel.panel_open {
         return;
     }
 
     if let Some(lines) = latest
-        && lines != state.popup_lines
+        && lines != state.panel.popup_lines
     {
-        state.popup_lines = lines;
+        state.panel.popup_lines = lines;
         state.dirty = true;
         resize_panel(state);
     }
 
-    let (command, interval) = match state.config.popup(&state.popup_name) {
+    let (command, interval) = match state.config.popup(&state.panel.popup_name) {
         Some((_, PopupSource::Exec(command))) => {
             let interval = state
                 .config
                 .popups
                 .iter()
-                .find(|popup| popup.name == state.popup_name)
+                .find(|popup| popup.name == state.panel.popup_name)
                 .and_then(|popup| popup.interval)
                 .unwrap_or(30);
             (command.to_string(), interval)
@@ -295,16 +295,16 @@ pub(crate) fn refresh_popup(state: &mut State, now: Instant, force: bool) {
         _ => return,
     };
 
-    if state.popup_running {
+    if state.panel.popup_running {
         return;
     }
-    if !force && now < state.popup_next {
+    if !force && now < state.panel.popup_next {
         return;
     }
-    state.popup_next = now + Duration::from_secs(interval);
+    state.panel.popup_next = now + Duration::from_secs(interval);
 
-    state.popup_running = true;
-    let sender = state.popup_sender.clone();
+    state.panel.popup_running = true;
+    let sender = state.panel.popup_sender.clone();
     std::thread::spawn(move || {
         let lines = actions::capture_lines(&command).unwrap_or_default();
         let _ = sender.send(lines);
@@ -352,16 +352,19 @@ pub(crate) fn open_popup(
         }
     }
 
-    if state.panel_open && state.popup_name == name && state.popup_module == module {
+    if state.panel.panel_open
+        && state.panel.popup_name == name
+        && state.panel.popup_module == module
+    {
         return;
     }
 
-    state.popup_name = name.to_string();
-    state.popup_module = module;
-    state.panel_open = true;
-    state.animation_deadline = Some(Instant::now());
-    state.panel_close_deadline = None;
-    state.popup_next = Instant::now();
+    state.panel.popup_name = name.to_string();
+    state.panel.popup_module = module;
+    state.panel.panel_open = true;
+    state.panel.animation_deadline = Some(Instant::now());
+    state.panel.panel_close_deadline = None;
+    state.panel.popup_next = Instant::now();
     state.dirty = true;
 
     if let Some((_, PopupSource::Bluetooth)) = state.config.popup(name) {
@@ -380,12 +383,12 @@ pub(crate) fn open_popup(
 
 /// Closes the current popup and starts the reveal animation.
 pub(crate) fn close_panel(state: &mut State) {
-    if !state.panel_open {
+    if !state.panel.panel_open {
         return;
     }
-    state.panel_open = false;
-    state.animation_deadline = Some(Instant::now());
-    state.panel_close_deadline = None;
+    state.panel.panel_open = false;
+    state.panel.animation_deadline = Some(Instant::now());
+    state.panel.panel_close_deadline = None;
     state.dirty = true;
 }
 
@@ -412,8 +415,11 @@ pub(crate) fn panel_row_at(state: &State, x: f64, y: f64) -> Option<usize> {
         return None;
     }
     let left = margin.saturating_add(panel.padding_x) as f64;
-    let right = (state.panel_width.saturating_sub(margin + panel.padding_x)) as f64;
-    if x < left || (state.panel_width > 0 && x > right) {
+    let right = (state
+        .panel
+        .panel_width
+        .saturating_sub(margin + panel.padding_x)) as f64;
+    if x < left || (state.panel.panel_width > 0 && x > right) {
         return None;
     }
     let row = (rel / stride) as usize;

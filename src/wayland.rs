@@ -187,18 +187,21 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     return;
                 }
                 // Panel row clicks (dismiss a notification, activate a menu item).
-                if state.pointer_on_panel && state.panel_open {
+                if state.input.pointer_on_panel && state.panel.panel_open {
                     if button == BTN_LEFT
-                        && let Some(row) =
-                            crate::panel::panel_row_at(state, state.pointer_x, state.pointer_y)
+                        && let Some(row) = crate::panel::panel_row_at(
+                            state,
+                            state.input.pointer_x,
+                            state.input.pointer_y,
+                        )
                     {
-                        if state.popup_name == "__tray_menu" {
+                        if state.panel.popup_name == "__tray_menu" {
                             if let Some(monitor) = state.dbus_monitor.as_mut() {
                                 monitor.tray_menu_activate(row);
                             }
                             close_panel(state);
                         } else if matches!(
-                            state.config.popup(&state.popup_name).map(|(_, s)| s),
+                            state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
                             Some(crate::config::PopupSource::Notifications)
                         ) && let Some(monitor) = state.dbus_monitor.as_mut()
                             && monitor.dismiss_notification(row)
@@ -208,19 +211,23 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     }
                     return;
                 }
-                if !state.pointer_on_bar {
+                if !state.input.pointer_on_bar {
                     return;
                 }
 
-                let index = state.pointer_module_at(state.pointer_x, state.pointer_y);
+                let index = state.pointer_module_at(state.input.pointer_x, state.input.pointer_y);
 
                 if let Some(index) = index {
                     // Tray icons activate their item directly.
                     if button == BTN_LEFT
-                        && let Some(item) = state.pointer_tray_hit(index, state.pointer_x)
+                        && let Some(item) = state.pointer_tray_hit(index, state.input.pointer_x)
                         && let Some(monitor) = state.dbus_monitor.as_mut()
                     {
-                        monitor.tray_activate(item, state.pointer_x as i32, state.pointer_y as i32);
+                        monitor.tray_activate(
+                            item,
+                            state.input.pointer_x as i32,
+                            state.input.pointer_y as i32,
+                        );
                         return;
                     }
 
@@ -243,7 +250,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
 
                     // Right-click on a tray icon fetches its dbusmenu.
                     if button == BTN_RIGHT
-                        && let Some(item) = state.pointer_tray_hit(index, state.pointer_x)
+                        && let Some(item) = state.pointer_tray_hit(index, state.input.pointer_x)
                         && let Some(monitor) = state.dbus_monitor.as_mut()
                     {
                         monitor.request_tray_menu(item);
@@ -272,8 +279,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                             .and_then(config::ModuleConfig::popup_name)
                             .map(str::to_string)
                     {
-                        if state.panel_open && state.popup_name == popup {
-                            state.hover_suppressed = true;
+                        if state.panel.panel_open && state.panel.popup_name == popup {
+                            state.panel.hover_suppressed = true;
                             close_panel(state);
                         } else {
                             open_popup(state, &popup, Some(index), qh);
@@ -282,15 +289,19 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 }
             }
             wl_pointer::Event::Axis { axis, value, .. } => {
-                if !state.pointer_on_bar || axis != WEnum::Value(wl_pointer::Axis::VerticalScroll) {
+                if !state.input.pointer_on_bar
+                    || axis != WEnum::Value(wl_pointer::Axis::VerticalScroll)
+                {
                     return;
                 }
 
-                let Some(index) = state.pointer_module_at(state.pointer_x, state.pointer_y) else {
+                let Some(index) =
+                    state.pointer_module_at(state.input.pointer_x, state.input.pointer_y)
+                else {
                     return;
                 };
                 // Tray scroll goes to the item under the pointer.
-                if let Some(item) = state.pointer_tray_hit(index, state.pointer_x)
+                if let Some(item) = state.pointer_tray_hit(index, state.input.pointer_x)
                     && let Some(monitor) = state.dbus_monitor.as_mut()
                 {
                     monitor.tray_scroll(item, if value > 0.0 { -1 } else { 1 }, "vertical");
@@ -358,21 +369,21 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     .iter()
                     .find(|b| b.surface.as_ref() == Some(&surface))
                     .map(|b| b.id);
-                state.pointer_on_bar = state.pointer_bar.is_some();
-                state.pointer_on_panel = state.panel_surface.as_ref() == Some(&surface);
+                state.input.pointer_on_bar = state.pointer_bar.is_some();
+                state.input.pointer_on_panel = state.panel.panel_surface.as_ref() == Some(&surface);
                 // Entering the bar or panel cancels a pending leave-close so the
                 // pointer can travel between them.
-                state.panel_close_deadline = None;
+                state.panel.panel_close_deadline = None;
             }
             wl_pointer::Event::Motion {
                 surface_x,
                 surface_y,
                 ..
             } => {
-                state.pointer_x = surface_x;
-                state.pointer_y = surface_y;
+                state.input.pointer_x = surface_x;
+                state.input.pointer_y = surface_y;
 
-                let hovered = if state.pointer_on_bar {
+                let hovered = if state.input.pointer_on_bar {
                     state.pointer_module_at(surface_x, surface_y)
                 } else {
                     None
@@ -399,7 +410,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 }
 
                 // Motion over the panel must not apply bar-local hit testing.
-                if state.pointer_on_bar {
+                if state.input.pointer_on_bar {
                     let hover_popup = hovered.and_then(|index| {
                         let module = state.config.runtime_modules.get(index)?;
                         module
@@ -409,23 +420,24 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                             .map(|name| (index, name.to_string()))
                     });
 
-                    let over_active_trigger =
-                        state.panel_open && hovered.is_some() && hovered == state.popup_module;
+                    let over_active_trigger = state.panel.panel_open
+                        && hovered.is_some()
+                        && hovered == state.panel.popup_module;
 
                     if let Some((index, name)) = hover_popup {
-                        if !state.hover_suppressed {
-                            state.panel_close_deadline = None;
+                        if !state.panel.hover_suppressed {
+                            state.panel.panel_close_deadline = None;
                             open_popup(state, &name, Some(index), qh);
                         }
                     } else if over_active_trigger {
                         // A click-opened popup stays while the pointer is on
                         // its trigger, even when hover opening is disabled.
-                        state.panel_close_deadline = None;
+                        state.panel.panel_close_deadline = None;
                     } else {
-                        state.hover_suppressed = false;
-                        if state.panel_open && state.panel_close_deadline.is_none() {
+                        state.panel.hover_suppressed = false;
+                        if state.panel.panel_open && state.panel.panel_close_deadline.is_none() {
                             // Let the pointer cross the gap from the bar to the panel.
-                            state.panel_close_deadline =
+                            state.panel.panel_close_deadline =
                                 Some(Instant::now() + Duration::from_millis(180));
                         }
                     }
@@ -437,19 +449,23 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     .iter()
                     .position(|b| b.surface.as_ref() == Some(&surface))
                 {
-                    state.pointer_on_bar = false;
+                    state.input.pointer_on_bar = false;
                     state.pointer_bar = None;
-                    state.hover_suppressed = false;
+                    state.panel.hover_suppressed = false;
                     if state.bars[idx].hover_module.take().is_some() {
                         state.bars[idx].dirty = true;
                     }
                 }
-                if state.panel_surface.as_ref() == Some(&surface) {
-                    state.pointer_on_panel = false;
+                if state.panel.panel_surface.as_ref() == Some(&surface) {
+                    state.input.pointer_on_panel = false;
                 }
-                if state.panel_open && !state.pointer_on_bar && !state.pointer_on_panel {
+                if state.panel.panel_open
+                    && !state.input.pointer_on_bar
+                    && !state.input.pointer_on_panel
+                {
                     // Give the pointer time to reach the other surface.
-                    state.panel_close_deadline = Some(Instant::now() + Duration::from_millis(180));
+                    state.panel.panel_close_deadline =
+                        Some(Instant::now() + Duration::from_millis(180));
                 }
             }
             _ => {}
@@ -626,6 +642,7 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, PanelRole> for State {
                     (height as f32 * scale).round().max(1.0) as u32,
                 );
                 let needs_buffer = state
+                    .panel
                     .panel_buffer
                     .as_ref()
                     .is_none_or(|buffer| buffer.width != bw || buffer.height != bh);
@@ -633,7 +650,7 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, PanelRole> for State {
                 if needs_buffer {
                     // Hyprland sends an initial full-size configure before the
                     // requested size, so replace the buffer instead of keeping it.
-                    if let Some(old) = state.panel_buffer.take() {
+                    if let Some(old) = state.panel.panel_buffer.take() {
                         old.proxy.destroy();
                     }
 
@@ -641,8 +658,8 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, PanelRole> for State {
                     // released the mutable borrow of the buffer field.
                     match create_buffer(state, bw, bh, qh, PanelRole) {
                         Ok(buffer) => {
-                            state.panel_buffer = Some(buffer);
-                            state.panel_released = true;
+                            state.panel.panel_buffer = Some(buffer);
+                            state.panel.panel_released = true;
                         }
                         Err(error) => {
                             eprintln!("Panel buffer creation failed: {error}");
@@ -652,11 +669,11 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, PanelRole> for State {
                     }
                 }
 
-                state.panel_configured = true;
+                state.panel.panel_configured = true;
                 state.dirty = true;
             }
             zwlr_layer_surface_v1::Event::Closed => {
-                state.panel_configured = false;
+                state.panel.panel_configured = false;
             }
             _ => {}
         }
@@ -692,7 +709,7 @@ impl Dispatch<wl_buffer::WlBuffer, PanelRole> for State {
         _: &QueueHandle<Self>,
     ) {
         if let wl_buffer::Event::Release = event {
-            state.panel_released = true;
+            state.panel.panel_released = true;
         }
     }
 }
@@ -729,20 +746,20 @@ pub fn pump_session_bus(state: &mut State, qh: &QueueHandle<State>) {
     // Open the tray context menu popup when a dbusmenu reply arrived.
     if let Some((labels, _ids)) = menu {
         state.tray_menu_rows = labels;
-        state.popup_name = "__tray_menu".to_string();
-        state.popup_module = state
+        state.panel.popup_name = "__tray_menu".to_string();
+        state.panel.popup_module = state
             .config
             .runtime_modules
             .iter()
             .position(|m| m.kind == config::ModuleKind::Tray);
-        state.panel_open = true;
-        state.animation_deadline = Some(std::time::Instant::now());
-        state.panel_close_deadline = None;
+        state.panel.panel_open = true;
+        state.panel.animation_deadline = Some(std::time::Instant::now());
+        state.panel.panel_close_deadline = None;
         state.dirty = true;
         let trigger_bar = state
             .bars
             .iter()
-            .find(|b| b.layout.module_left(state.popup_module).is_some())
+            .find(|b| b.layout.module_left(state.panel.popup_module).is_some())
             .map(|b| b.id)
             .or_else(|| state.bars.first().map(|b| b.id));
         if let Some(id) = trigger_bar {
@@ -789,7 +806,7 @@ pub fn sync_bluetooth(state: &mut State) {
     state.bluetooth_devices = snapshot.devices;
     state.dirty = true;
 
-    if devices_changed && state.panel_open {
+    if devices_changed && state.panel.panel_open {
         crate::panel::resize_panel(state);
     }
 }
@@ -921,7 +938,7 @@ pub(crate) fn destroy_bar(state: &mut State, idx: usize) {
     }
     if state.pointer_bar == Some(bar.id) {
         state.pointer_bar = None;
-        state.pointer_on_bar = false;
+        state.input.pointer_on_bar = false;
     }
 }
 
@@ -1016,7 +1033,7 @@ where
 /// (Re)creates the popup panel surface bound to `output_id` when the
 /// trigger module lives on a different output than the current panel.
 pub(crate) fn ensure_panel_output(state: &mut State, output_id: u32, qh: &QueueHandle<State>) {
-    if state.panel_output == Some(output_id) && state.panel_layer.is_some() {
+    if state.panel.panel_output == Some(output_id) && state.panel.panel_layer.is_some() {
         return;
     }
     let Some(out) = state.outputs.iter().find(|o| o.id == output_id) else {
@@ -1027,13 +1044,13 @@ pub(crate) fn ensure_panel_output(state: &mut State, output_id: u32, qh: &QueueH
     else {
         return;
     };
-    if let Some(buffer) = state.panel_buffer.take() {
+    if let Some(buffer) = state.panel.panel_buffer.take() {
         buffer.proxy.destroy();
     }
-    if let Some(layer) = state.panel_layer.take() {
+    if let Some(layer) = state.panel.panel_layer.take() {
         layer.destroy();
     }
-    if let Some(surface) = state.panel_surface.take() {
+    if let Some(surface) = state.panel.panel_surface.take() {
         surface.destroy();
     }
     let output_obj = out.obj.clone();
@@ -1046,16 +1063,16 @@ pub(crate) fn ensure_panel_output(state: &mut State, output_id: u32, qh: &QueueH
         qh,
         PanelRole,
     );
-    layer.set_size(state.panel_width, state.panel_height);
+    layer.set_size(state.panel.panel_width, state.panel.panel_height);
     layer.set_anchor(crate::panel::panel_anchor(&state.config.panel));
     layer.set_exclusive_zone(0);
     layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
-    state.panel_surface = Some(surface);
-    state.panel_layer = Some(layer);
-    state.panel_output = Some(output_id);
-    state.panel_configured = false;
-    state.panel_released = false;
-    if let Some(surface) = state.panel_surface.as_ref() {
+    state.panel.panel_surface = Some(surface);
+    state.panel.panel_layer = Some(layer);
+    state.panel.panel_output = Some(output_id);
+    state.panel.panel_configured = false;
+    state.panel.panel_released = false;
+    if let Some(surface) = state.panel.panel_surface.as_ref() {
         surface.commit();
     }
 }
@@ -1069,8 +1086,8 @@ fn run_action(state: &mut State, action: &str, source: Option<usize>, qh: &Queue
             state.config_mtime = None;
         }
         Some(Action::TogglePopup(name)) => {
-            if state.panel_open && state.popup_name == name {
-                state.hover_suppressed = true;
+            if state.panel.panel_open && state.panel.popup_name == name {
+                state.panel.hover_suppressed = true;
                 close_panel(state);
             } else {
                 open_popup(state, &name, source, qh);

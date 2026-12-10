@@ -97,6 +97,51 @@ pub(crate) struct CommandState {
     pub(crate) generation: u64,
 }
 
+/// Popup panel surface, content, and interaction state.
+pub(crate) struct PanelState {
+    pub(crate) panel_surface: Option<wl_surface::WlSurface>,
+    pub(crate) panel_layer: Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
+    pub(crate) panel_buffer: Option<ShmBuffer>,
+    pub(crate) panel_released: bool,
+    pub(crate) panel_configured: bool,
+    /// Current panel surface size, driven by its text content.
+    pub(crate) panel_width: u32,
+    pub(crate) panel_height: u32,
+    /// x of the module that anchors the open popup.
+    pub(crate) panel_trigger_x: Option<u32>,
+    /// Output the panel surface is bound to, if created.
+    pub(crate) panel_output: Option<u32>,
+    /// A change could not be drawn because the panel buffer was still busy.
+    pub(crate) panel_dirty: bool,
+    /// Name and module index of the popup currently shown by the panel.
+    pub(crate) popup_name: String,
+    pub(crate) popup_module: Option<usize>,
+    /// Rows and next refresh deadline for `exec:` popups.
+    pub(crate) popup_lines: Vec<String>,
+    pub(crate) popup_next: Instant,
+    /// Completed `exec:` popup output awaiting application.
+    pub(crate) popup_results: std::sync::mpsc::Receiver<Vec<String>>,
+    pub(crate) popup_sender: std::sync::mpsc::Sender<Vec<String>>,
+    /// True while a popup command is running on its worker thread.
+    pub(crate) popup_running: bool,
+    pub(crate) panel_open: bool,
+    pub(crate) panel_progress: f32,
+    pub(crate) animation_deadline: Option<Instant>,
+    pub(crate) panel_close_deadline: Option<Instant>,
+    /// True after a click closes the panel; hover cannot reopen until leave.
+    pub(crate) hover_suppressed: bool,
+    /// Empty region applied to the panel while it is closed, so it takes no input.
+    pub(crate) panel_input_region: Option<wl_region::WlRegion>,
+}
+
+/// Pointer position and hover flags for the bar/panel surfaces.
+pub(crate) struct InputState {
+    pub(crate) pointer_x: f64,
+    pub(crate) pointer_y: f64,
+    pub(crate) pointer_on_bar: bool,
+    pub(crate) pointer_on_panel: bool,
+}
+
 /// All runtime state owned by the single-threaded event loop.
 pub(crate) struct State {
     /// False when the compositor closes the surface or setup fails.
@@ -123,23 +168,10 @@ pub(crate) struct State {
     pub(crate) pointer: Option<wl_pointer::WlPointer>,
     /// Bar surface the pointer is currently on, if any.
     pub(crate) pointer_bar: Option<u32>,
-    // Separate overlay surface for the expandable Bluetooth panel.
-    pub(crate) panel_surface: Option<wl_surface::WlSurface>,
-    pub(crate) panel_layer: Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
-    pub(crate) panel_buffer: Option<ShmBuffer>,
-    pub(crate) panel_released: bool,
-    pub(crate) panel_configured: bool,
-    /// Current panel surface size, driven by its text content.
-    pub(crate) panel_width: u32,
-    pub(crate) panel_height: u32,
-    /// x of the module that anchors the open popup.
-    pub(crate) panel_trigger_x: Option<u32>,
-    /// Output the panel surface is bound to, if created.
-    pub(crate) panel_output: Option<u32>,
+    pub(crate) panel: PanelState,
+    pub(crate) input: InputState,
     // True when visible text changed and a redraw is pending.
     pub(crate) dirty: bool,
-    /// A change could not be drawn because the panel buffer was still busy.
-    pub(crate) panel_dirty: bool,
     pub(crate) argb8888_supported: bool,
     // Text sampled on the periodic tick, grouped by source subsystem.
     pub(crate) workspace: WorkspaceState,
@@ -176,32 +208,9 @@ pub(crate) struct State {
     pub(crate) audio_sender: Option<std::sync::mpsc::Sender<crate::audio::AudioCmd>>,
     pub(crate) idle_manager: Option<wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1>,
     pub(crate) idle_inhibitor: Option<wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1>,
-    /// Name and module index of the popup currently shown by the panel.
-    pub(crate) popup_name: String,
-    pub(crate) popup_module: Option<usize>,
-    /// Rows and next refresh deadline for `exec:` popups.
-    pub(crate) popup_lines: Vec<String>,
-    pub(crate) popup_next: Instant,
-    /// Completed `exec:` popup output awaiting application.
-    pub(crate) popup_results: std::sync::mpsc::Receiver<Vec<String>>,
-    pub(crate) popup_sender: std::sync::mpsc::Sender<Vec<String>>,
-    /// True while a popup command is running on its worker thread.
-    pub(crate) popup_running: bool,
-    pub(crate) panel_open: bool,
-    pub(crate) panel_progress: f32,
-    pub(crate) animation_deadline: Option<Instant>,
-    pub(crate) panel_close_deadline: Option<Instant>,
-    /// True after a click closes the panel; hover cannot reopen until leave.
-    pub(crate) hover_suppressed: bool,
-    pub(crate) pointer_x: f64,
-    pub(crate) pointer_y: f64,
-    pub(crate) pointer_on_bar: bool,
-    pub(crate) pointer_on_panel: bool,
     // Notification and Bluetooth state from D-Bus.
     pub(crate) notifications: u32,
     pub(crate) dbus_monitor: Option<DbusMonitor>,
-    /// Empty region applied to the panel while it is closed, so it takes no input.
-    pub(crate) panel_input_region: Option<wl_region::WlRegion>,
     // Shaping, measurement, and raster cache for all text.
     pub(crate) text: TextRenderer,
 }
@@ -260,6 +269,7 @@ impl State {
 
     pub(crate) fn panel_scale(&self) -> f32 {
         match self
+            .panel
             .panel_output
             .and_then(|id| self.bars.iter().find(|b| b.id == id))
             .or_else(|| self.bars.first())

@@ -26,10 +26,10 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         for bar in &mut state.bars {
             bar.dirty = true;
         }
-        state.panel_dirty = true;
+        state.panel.panel_dirty = true;
     }
 
-    if !state.panel_dirty && state.bars.iter().all(|b| !b.dirty) {
+    if !state.panel.panel_dirty && state.bars.iter().all(|b| !b.dirty) {
         return Ok(());
     }
 
@@ -122,14 +122,14 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
     // The panel follows its trigger module on whichever bar rendered it.
     // (The panel surface itself lives on the first output; see docs.)
     let trigger = trigger_x(state);
-    if state.panel_open && trigger.is_none() && state.popup_module.is_some() {
+    if state.panel.panel_open && trigger.is_none() && state.panel.popup_module.is_some() {
         // Only close when no bar has the trigger anymore.
         close_panel(state);
     }
-    if state.panel_trigger_x != trigger {
-        state.panel_trigger_x = trigger;
+    if state.panel.panel_trigger_x != trigger {
+        state.panel.panel_trigger_x = trigger;
         update_panel_margin(state);
-        if state.panel_open {
+        if state.panel.panel_open {
             resize_panel(state);
         }
     }
@@ -138,10 +138,10 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         false,
         true,
         true,
-        state.panel_dirty,
-        state.panel_buffer.is_some() && state.panel_surface.is_some(),
-        state.panel_configured,
-        state.panel_released,
+        state.panel.panel_dirty,
+        state.panel.panel_buffer.is_some() && state.panel.panel_surface.is_some(),
+        state.panel.panel_configured,
+        state.panel.panel_released,
     );
 
     let panel_scale = state.panel_scale();
@@ -149,27 +149,27 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
     // Re-check `panel_configured`: drawing the bar above can resize the panel,
     // which invalidates its configure and must defer this frame.
     if plan.draw_panel
-        && state.panel_configured
-        && let Some(surface) = state.panel_surface.as_ref()
-        && let Some(buffer) = state.panel_buffer.as_mut()
+        && state.panel.panel_configured
+        && let Some(surface) = state.panel.panel_surface.as_ref()
+        && let Some(buffer) = state.panel.panel_buffer.as_mut()
     {
         // Draw at zero progress too: `draw_panel` clears the buffer first, so a
         // closed panel leaves a fully transparent frame attached. A closed
         // panel also takes no input, so it cannot swallow clicks.
-        let input_region = if state.panel_progress > 0.0 {
+        let input_region = if state.panel.panel_progress > 0.0 {
             None
         } else {
-            state.panel_input_region.as_ref()
+            state.panel.panel_input_region.as_ref()
         };
         surface.set_input_region(input_region);
 
         let (panel, rows): (&crate::config::PanelConfig, &[String]) =
-            match state.config.popup(&state.popup_name) {
-                Some((panel, PopupSource::Exec(_))) => (panel, &state.popup_lines),
+            match state.config.popup(&state.panel.popup_name) {
+                Some((panel, PopupSource::Exec(_))) => (panel, &state.panel.popup_lines),
                 Some((panel, PopupSource::Static(lines))) => (panel, lines),
                 Some((panel, PopupSource::Bluetooth)) => (panel, &state.bluetooth_devices),
                 Some((panel, PopupSource::Notifications)) => (panel, &state.notif_rows),
-                None if state.popup_name == "__tray_menu" => {
+                None if state.panel.popup_name == "__tray_menu" => {
                     (&state.config.panel, &state.tray_menu_rows)
                 }
                 None => (&state.config.panel, [].as_slice()),
@@ -180,7 +180,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             buffer.width,
             buffer.height,
             &mut state.text,
-            state.panel_progress,
+            state.panel.panel_progress,
             &state.config,
             panel,
             rows,
@@ -191,8 +191,8 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         surface.attach(Some(&buffer.proxy), 0, 0);
         surface.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
         surface.commit();
-        state.panel_released = false;
-        state.panel_dirty = false;
+        state.panel.panel_released = false;
+        state.panel.panel_dirty = false;
     }
 
     Ok(())
@@ -201,11 +201,13 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
 /// X of the popup trigger module on whichever bar rendered it.
 pub(crate) fn trigger_x(state: &State) -> Option<u32> {
     state.bars.iter().find_map(|bar| {
-        bar.layout.module_left(state.popup_module).or_else(|| {
-            (state.popup_name == "bluetooth")
-                .then(|| bar.layout.bluetooth_trigger())
-                .flatten()
-        })
+        bar.layout
+            .module_left(state.panel.popup_module)
+            .or_else(|| {
+                (state.panel.popup_name == "bluetooth")
+                    .then(|| bar.layout.bluetooth_trigger())
+                    .flatten()
+            })
     })
 }
 

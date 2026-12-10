@@ -114,17 +114,38 @@ fn main() -> Result<(), Box<dyn Error>> {
         global_outputs: std::collections::HashMap::new(),
         pointer: None,
         pointer_bar: None,
-        panel_surface: None,
-        panel_layer: None,
-        panel_buffer: None,
-        panel_released: false,
-        panel_configured: false,
-        panel_width: 0,
-        panel_height: 0,
-        panel_trigger_x: None,
-        panel_output: None,
+        panel: crate::state::PanelState {
+            panel_surface: None,
+            panel_layer: None,
+            panel_buffer: None,
+            panel_released: false,
+            panel_configured: false,
+            panel_width: 0,
+            panel_height: 0,
+            panel_trigger_x: None,
+            panel_output: None,
+            panel_dirty: false,
+            popup_name: "bluetooth".to_string(),
+            popup_module: None,
+            popup_lines: Vec::new(),
+            popup_next: Instant::now(),
+            popup_results,
+            popup_sender,
+            popup_running: false,
+            panel_open: false,
+            panel_progress: 0.0,
+            animation_deadline: None,
+            panel_close_deadline: None,
+            hover_suppressed: false,
+            panel_input_region: None,
+        },
+        input: crate::state::InputState {
+            pointer_x: -1.0,
+            pointer_y: -1.0,
+            pointer_on_bar: false,
+            pointer_on_panel: false,
+        },
         dirty: true,
-        panel_dirty: false,
         argb8888_supported: false,
         workspace: crate::state::WorkspaceState {
             name: workspace.name,
@@ -167,25 +188,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         idle_inhibitor: None,
         bluetooth_on: initial_bluetooth.powered,
         bluetooth_devices: initial_bluetooth.devices,
-        popup_name: "bluetooth".to_string(),
-        popup_module: None,
-        popup_lines: Vec::new(),
-        popup_next: Instant::now(),
-        popup_results,
-        popup_sender,
-        popup_running: false,
-        panel_open: false,
-        panel_progress: 0.0,
-        animation_deadline: None,
-        panel_close_deadline: None,
-        hover_suppressed: false,
-        pointer_x: -1.0,
-        pointer_y: -1.0,
-        pointer_on_bar: false,
-        pointer_on_panel: false,
         notifications: initial_notifications,
         dbus_monitor,
-        panel_input_region: None,
         text,
     };
 
@@ -220,7 +224,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let empty_region = compositor.create_region(&qh, ());
-    state.panel_input_region = Some(empty_region);
+    state.panel.panel_input_region = Some(empty_region);
 
     // One bar per output (created here for outputs that are already done;
     // later outputs are created by the wl_output Done handler).
@@ -241,8 +245,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         PanelRole,
     );
     let (panel_width, panel_height) = initial_panel;
-    state.panel_width = panel_width;
-    state.panel_height = panel_height;
+    state.panel.panel_width = panel_width;
+    state.panel.panel_height = panel_height;
     panel_layer.set_size(panel_width, panel_height);
     panel_layer.set_anchor(panel_anchor(&initial_panel_config));
     let (top, right, bottom, left) = panel_margins(
@@ -250,16 +254,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         &initial_panel_config,
         state.output_width(),
         panel_width,
-        state.panel_trigger_x,
+        state.panel.panel_trigger_x,
     );
     panel_layer.set_margin(top, right, bottom, left);
     panel_layer.set_exclusive_zone(0);
     panel_layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
-    state.panel_surface = Some(panel_surface);
-    state.panel_layer = Some(panel_layer);
-    state.panel_output = state.outputs.first().map(|o| o.id);
+    state.panel.panel_surface = Some(panel_surface);
+    state.panel.panel_layer = Some(panel_layer);
+    state.panel.panel_output = state.outputs.first().map(|o| o.id);
 
-    state.panel_surface.as_ref().unwrap().commit();
+    state.panel.panel_surface.as_ref().unwrap().commit();
     println!("Hyprrust: waiting for initial layer-shell configure.");
 
     run(&mut state, &conn, &mut queue)?;
@@ -271,16 +275,16 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 /// Destroys surfaces in role-safe order, then drops the remaining globals.
 fn teardown(state: &mut State) {
-    if let Some(region) = state.panel_input_region.take() {
+    if let Some(region) = state.panel.panel_input_region.take() {
         region.destroy();
     }
-    if let Some(buffer) = state.panel_buffer.take() {
+    if let Some(buffer) = state.panel.panel_buffer.take() {
         buffer.proxy.destroy();
     }
-    if let Some(layer_surface) = state.panel_layer.take() {
+    if let Some(layer_surface) = state.panel.panel_layer.take() {
         layer_surface.destroy();
     }
-    if let Some(surface) = state.panel_surface.take() {
+    if let Some(surface) = state.panel.panel_surface.take() {
         surface.destroy();
     }
     while let Some(bar) = state.bars.pop() {
