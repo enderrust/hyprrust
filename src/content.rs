@@ -50,12 +50,16 @@ pub(crate) fn metric_index(module: &ModuleConfig) -> Option<usize> {
     crate::metrics::MetricKind::of(module).map(crate::metrics::MetricKind::history_index)
 }
 
+/// Named placeholder values available to state-rule predicates
+/// (e.g. network `state`/`interface`/`ssid`/`strength`).
+pub(crate) type NamedValues<'a> = &'a [(&'a str, &'a str)];
+
 /// Applies `[[module.state]]` rules in order; the last match wins.
 pub(crate) fn apply_state_rules(
     module: &ModuleConfig,
     run: &mut Run,
     value: Option<u32>,
-    named: Option<&str>,
+    named: NamedValues<'_>,
 ) {
     for rule in &module.states {
         if !predicate_matches(&rule.when, value, named) {
@@ -70,35 +74,46 @@ pub(crate) fn apply_state_rules(
         if let Some(border) = rule.border_color {
             run.border_color = border;
         }
+        if let Some(icon) = &rule.icon {
+            run.icon = Some(icon.clone());
+        }
     }
 }
 
+fn named_lookup<'a>(named: NamedValues<'a>, key: &str, value: Option<u32>) -> Option<String> {
+    if key == "value" {
+        return value.map(|v| v.to_string());
+    }
+    named
+        .iter()
+        .find(|(name, _)| *name == key)
+        .map(|(_, v)| (*v).to_owned())
+}
+
 /// Evaluates the small predicate language used by state rules.
-pub(crate) fn predicate_matches(when: &str, value: Option<u32>, named: Option<&str>) -> bool {
+/// Supports `key == "v"`, `key != "v"`, `key *= "substr"` (contains,
+/// for named keys like network `interface`), and `value` comparisons.
+pub(crate) fn predicate_matches(when: &str, value: Option<u32>, named: NamedValues<'_>) -> bool {
     let when = when.trim();
+
+    if let Some((left, right)) = when.split_once("*=") {
+        let left = left.trim();
+        let right = right.trim().trim_matches('"');
+        return named_lookup(named, left, value).is_some_and(|v| v.contains(right));
+    }
 
     if let Some((left, right)) = when.split_once("==") {
         let left = left.trim();
         let right = right.trim().trim_matches('"');
-        if left == "state" {
-            return named == Some(right);
-        }
-        if let Some(value) = value {
-            return value.to_string() == right;
-        }
-        return false;
+        return named_lookup(named, left, value).as_deref() == Some(right);
     }
 
     if let Some((left, right)) = when.split_once("!=") {
         let left = left.trim();
         let right = right.trim().trim_matches('"');
-        if left == "state" {
-            return named != Some(right);
-        }
-        if let Some(value) = value {
-            return value.to_string() != right;
-        }
-        return false;
+        // Missing keys count as "not equal" (matches the old behavior
+        // for `state` when no named value was available).
+        return named_lookup(named, left, value).as_deref() != Some(right);
     }
 
     for operator in [">=", "<=", ">", "<"] {
@@ -572,13 +587,36 @@ mod tests {
     use super::*;
     #[test]
     fn state_predicates_compare_values_and_named_states() {
-        assert!(predicate_matches("value < 15", Some(10), None));
-        assert!(!predicate_matches("value < 15", Some(15), None));
-        assert!(predicate_matches("value >= 90", Some(90), None));
-        assert!(!predicate_matches("value > 90", None, None));
-        assert!(predicate_matches("state == \"on\"", None, Some("on")));
-        assert!(predicate_matches("state != \"off\"", None, Some("on")));
-        assert!(!predicate_matches("nonsense", Some(1), None));
+        assert!(predicate_matches("value < 15", Some(10), &[]));
+        assert!(!predicate_matches("value < 15", Some(15), &[]));
+        assert!(predicate_matches("value >= 90", Some(90), &[]));
+        assert!(!predicate_matches("value > 90", None, &[]));
+        assert!(predicate_matches(
+            "state == \"on\"",
+            None,
+            &[("state", "on")]
+        ));
+        assert!(predicate_matches(
+            "state != \"off\"",
+            None,
+            &[("state", "on")]
+        ));
+        assert!(!predicate_matches("nonsense", Some(1), &[]));
+        assert!(predicate_matches(
+            "interface *= \"wl\"",
+            None,
+            &[("interface", "wlan0")]
+        ));
+        assert!(!predicate_matches(
+            "interface *= \"wl\"",
+            None,
+            &[("interface", "enp2s0")]
+        ));
+        assert!(predicate_matches(
+            "ssid == \"Home\"",
+            None,
+            &[("ssid", "Home")]
+        ));
     }
 
     #[test]

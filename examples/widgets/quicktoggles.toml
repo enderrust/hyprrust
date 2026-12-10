@@ -60,6 +60,18 @@ popup = "dashboard"
 on_scroll_up = "audio:up"
 on_scroll_down = "audio:down"
 
+[[row.state]]
+when = 'state == "connected"'
+icon = "\uf0c1"
+
+[[row.state]]
+when = 'interface *= "wl"'
+icon = "\uf1eb"
+
+[[row.state]]
+when = 'state != "connected"'
+icon = "\uf127"
+
 [[row]]
 source = "bluetooth.state"
 icon = "\uf294"

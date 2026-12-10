@@ -249,8 +249,13 @@ when = "value >= 95"
 color = "#a6e3a1"
 ```
 
-Predicates compare `value` (`<`, `<=`, `>`, `>=`, `==`, `!=`) or a named
-`state` (`state == "on"`, used by Bluetooth).
+Predicates compare `value` (`<`, `<=`, `>`, `>=`, `==`, `!=`) or named values
+with `==`, `!=`, and `*=` (contains): Bluetooth `state` (`on`/`off`),
+network `state`/`interface`/`ssid`/`strength`, and media
+`state`/`title`/`artist`/`player`. Rules may set `color`, `background`,
+`border_color`, and `icon` — the last swaps the module's icon glyph while
+the rule matches (the example rice uses it for wifi/ethernet/disconnected
+network icons).
 
 ### Popups
 
