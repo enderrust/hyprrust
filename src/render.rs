@@ -93,6 +93,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             active_by_monitor: &state.workspace.active_by_monitor,
             occupied_by_monitor: &state.workspace.occupied_by_monitor,
             clock_cache: &state.clock_cache,
+            idle_active: state.idle_inhibitor.is_some(),
         };
         let layout = draw_bar(
             buffer.mapping.bytes_mut(),

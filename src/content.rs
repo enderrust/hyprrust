@@ -231,6 +231,34 @@ pub(crate) fn module_content(
             }
         }
         ModuleKind::Tray => Some(fill(format, &[("count", &data.tray.len().to_string())])),
+        ModuleKind::Mic => {
+            if !data.audio.source_available && module.hide_if_missing {
+                None
+            } else {
+                Some(fill(
+                    format,
+                    &[
+                        ("value", &data.audio.source_volume.to_string()),
+                        ("volume", &data.audio.source_volume.to_string()),
+                        ("muted", if data.audio.source_muted { "muted" } else { "" }),
+                        (
+                            "state",
+                            if data.audio.source_muted {
+                                "muted"
+                            } else if data.audio.source_available {
+                                "on"
+                            } else {
+                                "--"
+                            },
+                        ),
+                    ],
+                ))
+            }
+        }
+        ModuleKind::Idle => Some(fill(
+            format,
+            &[("state", if data.idle_active { "on" } else { "off" })],
+        )),
         ModuleKind::Bluetooth => {
             let state = match data.bluetooth_on {
                 Some(true) => "ON",

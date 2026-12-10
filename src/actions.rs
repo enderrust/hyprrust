@@ -21,6 +21,10 @@ pub(crate) enum Action {
     Media(String),
     /// Audio volume/mute control handled by the PulseAudio worker.
     Audio(crate::audio::AudioCmd),
+    /// Backlight adjustment by percent delta.
+    Brightness(i32),
+    /// Toggle the Wayland idle inhibitor.
+    IdleToggle,
 }
 
 /// Parses `exec:...`, `reload_config`, `toggle_popup:bluetooth`, and
@@ -49,6 +53,12 @@ pub(crate) fn parse(action: &str) -> Option<Action> {
         "audio:up" | "volume:up" => Some(Action::Audio(crate::audio::AudioCmd::Adjust(5))),
         "audio:down" | "volume:down" => Some(Action::Audio(crate::audio::AudioCmd::Adjust(-5))),
         "audio:mute" | "volume:mute" => Some(Action::Audio(crate::audio::AudioCmd::ToggleMute)),
+        "mic:up" => Some(Action::Audio(crate::audio::AudioCmd::AdjustSource(5))),
+        "mic:down" => Some(Action::Audio(crate::audio::AudioCmd::AdjustSource(-5))),
+        "mic:mute" => Some(Action::Audio(crate::audio::AudioCmd::ToggleSourceMute)),
+        "brightness:up" => Some(Action::Brightness(5)),
+        "brightness:down" => Some(Action::Brightness(-5)),
+        "idle:toggle" => Some(Action::IdleToggle),
         "reload_config" => Some(Action::Reload),
         "workspace:next" => Some(Action::WorkspaceNext),
         "workspace:prev" => Some(Action::WorkspacePrevious),
