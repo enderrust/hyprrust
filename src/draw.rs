@@ -1434,9 +1434,22 @@ mod vertical_widget_tests {
             idle_active: false,
         };
         let mut buf = vec![0u8; 48 * 400 * 4];
-        let layout = draw_bar(&mut buf, 48, 400, &mut text, &config, &data, None, 1.0, true);
-        eprintln!("modules={} boxes={:?}", config.runtime_modules.len(), layout.module_boxes.iter().map(|(m,_,y,_,_)| (*m,*y)).collect::<Vec<_>>());
-        assert!(layout.module_boxes.len() >= 5, "expected widget rows + clock boxed");
+        let layout = draw_bar(
+            &mut buf, 48, 400, &mut text, &config, &data, None, 1.0, true,
+        );
+        eprintln!(
+            "modules={} boxes={:?}",
+            config.runtime_modules.len(),
+            layout
+                .module_boxes
+                .iter()
+                .map(|(m, _, y, _, _)| (*m, *y))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            layout.module_boxes.len() >= 5,
+            "expected widget rows + clock boxed"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
