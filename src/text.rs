@@ -24,7 +24,7 @@ use swash::{
 
 use crate::{
     config::{FontConfig, TextStyle},
-    draw::blend_pixel,
+    paint::blend_pixel,
 };
 
 /// Bundled UI font, so every checkout renders the same thick, neutral text.
