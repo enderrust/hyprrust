@@ -475,7 +475,7 @@ fn is_relevant_network_change(message: &Message) -> bool {
 fn get_managed_objects() -> Call<'static> {
     Call {
         destination: "org.bluez",
-        path: "/org/bluez",
+        path: "/",
         interface: "org.freedesktop.DBus.ObjectManager",
         member: "GetManagedObjects",
         signature: "",
