@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-10
+- Media hover card with clickable Previous/Play-Pause/Next rows;
+  playback position from MPRIS Position/mpris:length.
+- Transient volume and brightness OSDs on change.
+- Calendar popup (hover the clock) with today highlighted.
+- Control-center popup (dashboard source = control): volume,
+  brightness, Wi-Fi, Bluetooth, idle inhibitor and notification
+  DND toggles with live rows.
+- Network icon reflects reality: wifi/ethernet/disconnected by
+  NetworkManager state, plus a VPN lock indicator from tunnel
+  device state.
+- Brightness actions fall back to logind SetBrightness when sysfs
+  is not user-writable (plus a uaccess udev rule in packaging/).
+- Memory: fallback fonts open one face per family instead of every
+  weight (32MB -> 16MB RSS in btop), heap trimmed after font scan.
+- Fixes: widget rows infer kind from source (media/audio/network
+  discovery), players enumerated at startup, vertical panel top
+  clamped to screen, D-Bus dict parsing tolerates godbus array
+  layout, audio worker refreshes snapshot on subscription events,
+  xesam:title as plain string accepted.
+
+
 ## [0.2.0] - 2026-12-10
 - Fractional HiDPI scaling via `wp_fractional_scale_v1` + viewporter when
   advertised (integer `wl_output.scale` otherwise).
