@@ -98,6 +98,9 @@ pub(crate) struct BluetoothState {
 /// and the NetworkManager snapshot.
 pub(crate) struct DbusMonitor {
     /// Normal session connection: notification server, MPRIS, tray host.
+    pub(crate) needs: BusNeeds,
+    pub(crate) session_retry: Instant,
+    pub(crate) system_retry: Instant,
     pub(crate) session: Option<Bus>,
     /// Fallback notification counter (monitor mode) when the
     /// `org.freedesktop.Notifications` name is owned by another server.
@@ -131,60 +134,7 @@ impl DbusMonitor {
             return None;
         }
 
-        let mut session = None;
-        let mut session_monitor = None;
-        let mut notif_owned = false;
-
-        if needs.notifications || needs.media || needs.tray {
-            match Bus::open(&session_addresses()) {
-                Ok(mut bus) => {
-                    if needs.notifications {
-                        notif_owned = request_name(&mut bus, "org.freedesktop.Notifications");
-                    }
-                    if needs.media {
-                        for rule in [
-                            "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/mpris/MediaPlayer2',arg0='org.mpris.MediaPlayer2.Player'",
-                            "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0prefix='org.mpris.MediaPlayer2.'",
-                        ] {
-                            let _ =
-                                bus.request(&add_match(rule), Instant::now() + HANDSHAKE_TIMEOUT);
-                        }
-                    }
-                    if needs.tray {
-                        for rule in [
-                            "type='signal',interface='org.kde.StatusNotifierWatcher',member='StatusNotifierItemRegistered'",
-                            "type='signal',interface='org.kde.StatusNotifierWatcher',member='StatusNotifierItemUnregistered'",
-                            "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/kde/StatusNotifierItem',arg0='org.kde.StatusNotifierItem'",
-                        ] {
-                            let _ =
-                                bus.request(&add_match(rule), Instant::now() + HANDSHAKE_TIMEOUT);
-                        }
-                        let host = bus.unique_name.clone();
-                        let _ = bus.call(&Call {
-                            destination: "org.kde.StatusNotifierWatcher",
-                            path: "/org/kde/StatusNotifierWatcher",
-                            interface: "org.kde.StatusNotifierWatcher",
-                            member: "RegisterStatusNotifierHost",
-                            signature: "s",
-                            body: wire::body_string(&host),
-                        });
-                    }
-                    session = Some(bus);
-                }
-                Err(error) => {
-                    eprintln!("Hyprrust: session bus unavailable: {error}");
-                }
-            }
-        }
-
-        if needs.notifications && !notif_owned {
-            match open_session_monitor() {
-                Ok(bus) => session_monitor = Some(bus),
-                Err(error) => {
-                    eprintln!("Hyprrust: notification monitor unavailable: {error}");
-                }
-            }
-        }
+        let (session, session_monitor, notif_owned) = open_session_buses(needs);
 
         let (system, bluetooth) = if needs.bluetooth || needs.network {
             match crate::system::open_system(needs) {
@@ -198,14 +148,13 @@ impl DbusMonitor {
             (None, BluetoothState::default())
         };
 
-        if session.is_none() && session_monitor.is_none() && system.is_none() {
-            return None;
-        }
-
         let monitor = Self {
             session,
             session_monitor,
             system,
+            needs,
+            session_retry: Instant::now() + Duration::from_secs(5),
+            system_retry: Instant::now() + Duration::from_secs(5),
             notifications: 0,
             bluetooth,
             notif_owned,
@@ -245,6 +194,59 @@ impl DbusMonitor {
             .map(|system| system.bus.stream.as_raw_fd())
     }
 
+    /// Reconnects buses that died (or were unavailable at startup),
+    /// throttled to one attempt per 5 s per bus. Returns true when the
+    /// Bluetooth snapshot changed as a side effect.
+    pub(crate) fn tick_reconnect(&mut self, now: Instant) -> bool {
+        let mut bt_changed = false;
+        let wants_session = self.needs.notifications || self.needs.media || self.needs.tray;
+        if wants_session && self.session.is_none() && now >= self.session_retry {
+            let (session, monitor_bus, owned) = open_session_buses(self.needs);
+            if session.is_some() || monitor_bus.is_some() {
+                eprintln!("Hyprrust: session bus reconnected.");
+                self.session = session;
+                self.session_monitor = monitor_bus;
+                self.notif_owned = owned;
+            } else {
+                self.session_retry = now + Duration::from_secs(5);
+            }
+        } else if self.needs.notifications
+            && !self.notif_owned
+            && self.session_monitor.is_none()
+            && self.session.is_some()
+            && now >= self.session_retry
+        {
+            match open_session_monitor() {
+                Ok(bus) => {
+                    eprintln!("Hyprrust: session monitor reconnected.");
+                    self.session_monitor = Some(bus);
+                }
+                Err(_) => {
+                    self.session_retry = now + Duration::from_secs(5);
+                }
+            }
+        }
+        if (self.needs.bluetooth || self.needs.network)
+            && self.system.is_none()
+            && now >= self.system_retry
+        {
+            match crate::system::open_system(self.needs) {
+                Ok((system, bluetooth)) => {
+                    eprintln!("Hyprrust: system bus reconnected.");
+                    self.system = Some(system);
+                    if bluetooth != self.bluetooth {
+                        self.bluetooth = bluetooth;
+                        bt_changed = true;
+                    }
+                }
+                Err(_) => {
+                    self.system_retry = now + Duration::from_secs(5);
+                }
+            }
+        }
+        bt_changed
+    }
+
     /// Reads pending session-bus traffic. Returns true when any session
     /// snapshot (notifications, media, tray) changed.
     pub(crate) fn pump_session(&mut self) -> bool {
@@ -258,8 +260,9 @@ impl DbusMonitor {
                 changed = true;
             }
             if dead {
-                eprintln!("Hyprrust: session monitor closed; count stops.");
+                eprintln!("Hyprrust: session monitor closed; will reconnect.");
                 self.session_monitor = None;
+                self.session_retry = Instant::now() + Duration::from_secs(5);
             }
         }
 
@@ -288,8 +291,13 @@ impl DbusMonitor {
             changed |= self.handle_session_message(message);
         }
         if dead {
-            eprintln!("Hyprrust: session bus closed.");
+            eprintln!("Hyprrust: session bus closed; will reconnect.");
             self.session = None;
+            self.session_retry = Instant::now() + Duration::from_secs(5);
+            self.notif_entries.clear();
+            self.media_players.clear();
+            self.tray_entries.clear();
+            self.session_pending.clear();
         }
         changed
     }
@@ -317,7 +325,8 @@ impl DbusMonitor {
         }
         let changed = bt_before != self.bluetooth || net_before != system.network;
         if dead {
-            eprintln!("Hyprrust: system bus closed; state stays as it was.");
+            eprintln!("Hyprrust: system bus closed; will reconnect.");
+            self.system_retry = Instant::now() + Duration::from_secs(5);
         } else {
             self.system = Some(system);
         }
@@ -418,6 +427,65 @@ pub(crate) fn add_match(rule: &str) -> Call<'static> {
 /// Connects to the session bus as a monitor that only receives `Notify`
 /// calls. Used as the notification fallback when another server owns the
 /// well-known name.
+/// Opens the normal session bus (notification server name, MPRIS/tray
+/// matches) plus the monitor-mode fallback when the name is taken.
+fn open_session_buses(needs: BusNeeds) -> (Option<Bus>, Option<Bus>, bool) {
+    let mut session = None;
+    let mut session_monitor = None;
+    let mut notif_owned = false;
+
+    if needs.notifications || needs.media || needs.tray {
+        match Bus::open(&session_addresses()) {
+            Ok(mut bus) => {
+                if needs.notifications {
+                    notif_owned = request_name(&mut bus, "org.freedesktop.Notifications");
+                }
+                if needs.media {
+                    for rule in [
+                        "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/mpris/MediaPlayer2',arg0='org.mpris.MediaPlayer2.Player'",
+                        "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0prefix='org.mpris.MediaPlayer2.'",
+                    ] {
+                        let _ = bus.request(&add_match(rule), Instant::now() + HANDSHAKE_TIMEOUT);
+                    }
+                }
+                if needs.tray {
+                    for rule in [
+                        "type='signal',interface='org.kde.StatusNotifierWatcher',member='StatusNotifierItemRegistered'",
+                        "type='signal',interface='org.kde.StatusNotifierWatcher',member='StatusNotifierItemUnregistered'",
+                        "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/kde/StatusNotifierItem',arg0='org.kde.StatusNotifierItem'",
+                    ] {
+                        let _ = bus.request(&add_match(rule), Instant::now() + HANDSHAKE_TIMEOUT);
+                    }
+                    let host = bus.unique_name.clone();
+                    let _ = bus.call(&Call {
+                        destination: "org.kde.StatusNotifierWatcher",
+                        path: "/org/kde/StatusNotifierWatcher",
+                        interface: "org.kde.StatusNotifierWatcher",
+                        member: "RegisterStatusNotifierHost",
+                        signature: "s",
+                        body: wire::body_string(&host),
+                    });
+                }
+                session = Some(bus);
+            }
+            Err(error) => {
+                eprintln!("Hyprrust: session bus unavailable: {error}");
+            }
+        }
+    }
+
+    if needs.notifications && !notif_owned {
+        match open_session_monitor() {
+            Ok(bus) => session_monitor = Some(bus),
+            Err(error) => {
+                eprintln!("Hyprrust: notification monitor unavailable: {error}");
+            }
+        }
+    }
+
+    (session, session_monitor, notif_owned)
+}
+
 fn open_session_monitor() -> io::Result<Bus> {
     let mut bus = Bus::open(&session_addresses())?;
     let rules = ["type='method_call',interface='org.freedesktop.Notifications',member='Notify'"];
