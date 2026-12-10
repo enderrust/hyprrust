@@ -2,4 +2,6 @@
 # hyprrust's brightness actions/OSD work from a user service.
 # Install once: sudo install -Dm644 90-hyprrust-backlight.rules /etc/udev/rules.d/
 # then: sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=backlight
-SUBSYSTEM=="backlight", TAG+="uaccess"
+# (TAG+="uaccess" alone only ACLs /dev nodes; backlight has none, so
+# grant the file to the video group explicitly.)
+SUBSYSTEM=="backlight", ACTION=="add|change", TAG+="uaccess", RUN+="/usr/bin/chgrp video /sys/class/backlight/%k/brightness", RUN+="/usr/bin/chgrp video /sys/class/backlight/%k/max_brightness", RUN+="/usr/bin/chmod 0664 /sys/class/backlight/%k/brightness"
