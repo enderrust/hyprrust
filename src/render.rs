@@ -97,50 +97,17 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             idle_active: state.idle_inhibitor.is_some(),
         };
         let vertical = state.bar_vertical(out_id);
-        let right = state.bar_is_right(out_id);
-        let layout = if vertical {
-            // Render horizontally into scratch (length x thickness), then
-            // rotate 90 degrees into the vertical buffer. Text therefore
-            // reads bottom-to-top on a left bar.
-            let (len_px, thick_px) = (buffer.height, buffer.width);
-            let scratch = &mut state.bars[idx].scratch;
-            scratch.resize((len_px * thick_px * 4) as usize, 0);
-            let layout = draw_bar(
-                scratch,
-                len_px,
-                thick_px,
-                &mut state.text,
-                cfg_rc.as_deref().unwrap_or(&state.config),
-                &data,
-                state.config_error.as_deref(),
-                scale,
-            );
-            let dst = buffer.mapping.bytes_mut();
-            for sy in 0..thick_px {
-                for sx in 0..len_px {
-                    let src = ((sy * len_px + sx) * 4) as usize;
-                    let (dx, dy) = if right {
-                        (thick_px - 1 - sy, sx)
-                    } else {
-                        (sy, sx)
-                    };
-                    let dst_off = ((dy * thick_px + dx) * 4) as usize;
-                    dst[dst_off..dst_off + 4].copy_from_slice(&scratch[src..src + 4]);
-                }
-            }
-            layout
-        } else {
-            draw_bar(
-                buffer.mapping.bytes_mut(),
-                buffer.width,
-                buffer.height,
-                &mut state.text,
-                cfg_rc.as_deref().unwrap_or(&state.config),
-                &data,
-                state.config_error.as_deref(),
-                scale,
-            )
-        };
+        let layout = draw_bar(
+            buffer.mapping.bytes_mut(),
+            buffer.width,
+            buffer.height,
+            &mut state.text,
+            cfg_rc.as_deref().unwrap_or(&state.config),
+            &data,
+            state.config_error.as_deref(),
+            scale,
+            vertical,
+        );
         if let Some(vp) = viewport.as_ref() {
             vp.set_source(0.0, 0.0, buffer.width as f64, buffer.height as f64);
             vp.set_destination(logical.0 as i32, logical.1 as i32);
@@ -239,6 +206,21 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
 /// X of the popup trigger module on whichever bar rendered it.
 pub(crate) fn trigger_x(state: &State) -> Option<u32> {
     state.bars.iter().find_map(|bar| {
+        if state.bar_vertical(bar.id) {
+            // Along-bar position is the box top on vertical bars.
+            let by_module = state.panel.popup_module.and_then(|m| {
+                bar.layout
+                    .module_boxes
+                    .iter()
+                    .find(|(module, _, _, _, _)| *module == m)
+                    .map(|(_, _, top, _, _)| *top)
+            });
+            return by_module.or_else(|| {
+                (state.panel.popup_name == "bluetooth")
+                    .then(|| bar.layout.bluetooth_trigger())
+                    .flatten()
+            });
+        }
         bar.layout
             .module_left(state.panel.popup_module)
             .or_else(|| {

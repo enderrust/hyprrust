@@ -5,9 +5,9 @@ use crate::content::{
 };
 use crate::{
     config::{Color, Config, ModuleConfig, ModuleKind, RenderKind, TextStyle, Zone},
-    layout::{draw_nodes, layout_zone},
+    layout::{draw_nodes, draw_nodes_vertical, layout_zone, layout_zone_vertical},
     metrics::SystemMetrics,
-    paint::{blend_pixel, draw_pill, fill_rect, fill_round_rect},
+    paint::{blend_pixel, draw_pill, draw_pill_rect, fill_rect, fill_round_rect},
     text::TextRenderer,
 };
 
@@ -108,6 +108,7 @@ pub(crate) struct Run {
     /// Full pill height.
     pub(crate) height: u32,
     pub(crate) x: u32,
+    pub(crate) y: u32,
     pub(crate) family: Option<String>,
     pub(crate) module: usize,
     pub(crate) background: Color,
@@ -149,6 +150,7 @@ fn base_run(module: &ModuleConfig, style: TextStyle, gap: u32, index: usize) -> 
         content_width: 0,
         height: 0,
         x: 0,
+        y: 0,
         family: None,
         module: index,
         background: Color::new(0, 0, 0, 0),
@@ -183,6 +185,7 @@ pub(crate) fn draw_bar(
     data: &BarData<'_>,
     config_error: Option<&str>,
     scale: f32,
+    vertical: bool,
 ) -> BarLayout {
     let scale = scale.max(1.0);
     // A square, fully opaque background covers every pixel, so the clear is
@@ -241,41 +244,92 @@ pub(crate) fn draw_bar(
 
     let padding = spx(config.bar.padding, scale);
     let groups = &config.groups;
-    let left_nodes = layout_zone(&mut left, Zone::Left, width, padding, groups);
-    let center_nodes = layout_zone(&mut center, Zone::Center, width, padding, groups);
-    let right_nodes = layout_zone(&mut right, Zone::Right, width, padding, groups);
+    let left_nodes = if vertical {
+        layout_zone_vertical(&mut left, Zone::Left, height, width, padding, groups)
+    } else {
+        layout_zone(&mut left, Zone::Left, width, padding, groups)
+    };
+    let center_nodes = if vertical {
+        layout_zone_vertical(&mut center, Zone::Center, height, width, padding, groups)
+    } else {
+        layout_zone(&mut center, Zone::Center, width, padding, groups)
+    };
+    let right_nodes = if vertical {
+        layout_zone_vertical(&mut right, Zone::Right, height, width, padding, groups)
+    } else {
+        layout_zone(&mut right, Zone::Right, width, padding, groups)
+    };
 
     let mut layout = BarLayout::default();
-    draw_nodes(
-        &left,
-        &left_nodes,
-        pixels,
-        width,
-        height,
-        text,
-        &mut layout,
-        groups,
-    );
-    draw_nodes(
-        &center,
-        &center_nodes,
-        pixels,
-        width,
-        height,
-        text,
-        &mut layout,
-        groups,
-    );
-    draw_nodes(
-        &right,
-        &right_nodes,
-        pixels,
-        width,
-        height,
-        text,
-        &mut layout,
-        groups,
-    );
+    if vertical {
+        draw_nodes_vertical(
+            &left,
+            &left_nodes,
+            pixels,
+            width,
+            height,
+            text,
+            &mut layout,
+            groups,
+        );
+    } else {
+        draw_nodes(
+            &left,
+            &left_nodes,
+            pixels,
+            width,
+            height,
+            text,
+            &mut layout,
+            groups,
+        );
+    }
+    if vertical {
+        draw_nodes_vertical(
+            &center,
+            &center_nodes,
+            pixels,
+            width,
+            height,
+            text,
+            &mut layout,
+            groups,
+        );
+    } else {
+        draw_nodes(
+            &center,
+            &center_nodes,
+            pixels,
+            width,
+            height,
+            text,
+            &mut layout,
+            groups,
+        );
+    }
+    if vertical {
+        draw_nodes_vertical(
+            &right,
+            &right_nodes,
+            pixels,
+            width,
+            height,
+            text,
+            &mut layout,
+            groups,
+        );
+    } else {
+        draw_nodes(
+            &right,
+            &right_nodes,
+            pixels,
+            width,
+            height,
+            text,
+            &mut layout,
+            groups,
+        );
+    }
 
     layout
 }
@@ -288,8 +342,13 @@ pub(crate) fn draw_run(
     height: u32,
     text: &mut TextRenderer,
     layout: &mut BarLayout,
+    vertical: bool,
 ) {
-    let pill_y = height.saturating_sub(run.height) / 2;
+    let pill_y = if vertical {
+        run.y
+    } else {
+        height.saturating_sub(run.height) / 2
+    };
 
     if run.kind == ModuleKind::Separator {
         fill_rect(
@@ -311,18 +370,34 @@ pub(crate) fn draw_run(
         } else {
             run.background
         };
-        draw_pill(
-            pixels,
-            width,
-            height,
-            run.x,
-            run,
-            run.width,
-            background,
-            run.border_color,
-            run.border_width,
-            run.radius,
-        );
+        if vertical {
+            draw_pill_rect(
+                pixels,
+                width,
+                height,
+                run.x,
+                run.y,
+                run.width,
+                run.height,
+                background,
+                run.border_color,
+                run.border_width,
+                run.radius,
+            );
+        } else {
+            draw_pill(
+                pixels,
+                width,
+                height,
+                run.x,
+                run,
+                run.width,
+                background,
+                run.border_color,
+                run.border_width,
+                run.radius,
+            );
+        }
     }
 
     if let (Some(item), Some((src_w, src_h, rgba))) = (run.tray_index, run.tray_image.as_ref()) {
@@ -343,13 +418,28 @@ pub(crate) fn draw_run(
     }
 
     let line_height = run.style.line_height.ceil() as u32;
-    let text_y = height.saturating_sub(line_height) / 2;
+    let text_y = if vertical {
+        run.y
+            .saturating_add(run.height.saturating_sub(line_height) / 2)
+    } else {
+        height.saturating_sub(line_height) / 2
+    };
     let color = if run.hovered {
         run.hover_color.unwrap_or(run.color)
     } else {
         run.color
     };
-    let mut text_x = run.x.saturating_add(run.padding_x);
+    let mut text_x = if vertical {
+        let label_w = if run.render == RenderKind::Label {
+            run.content_width
+        } else {
+            0
+        };
+        let total = run.icon_width.saturating_add(label_w);
+        run.x.saturating_add(run.width.saturating_sub(total) / 2)
+    } else {
+        run.x.saturating_add(run.padding_x)
+    };
 
     if let Some(icon) = run.icon.as_deref().filter(|icon| !icon.is_empty()) {
         text.draw(
@@ -366,7 +456,9 @@ pub(crate) fn draw_run(
         text_x = text_x.saturating_add(run.icon_width);
     }
 
-    draw_value(run, pixels, width, height, text, text_x, text_y, color);
+    draw_value(
+        run, pixels, width, height, text, text_x, text_y, color, vertical,
+    );
 
     layout.module_boxes.push((
         run.module,
@@ -377,9 +469,15 @@ pub(crate) fn draw_run(
     ));
 
     if run.kind == ModuleKind::Bluetooth {
-        layout
-            .bluetooth_boxes
-            .push((run.x, run.x.saturating_add(run.width)));
+        if vertical {
+            layout
+                .bluetooth_boxes
+                .push((run.y, run.y.saturating_add(run.height)));
+        } else {
+            layout
+                .bluetooth_boxes
+                .push((run.x, run.x.saturating_add(run.width)));
+        }
     }
 }
 
@@ -394,7 +492,76 @@ fn draw_value(
     x: u32,
     text_y: u32,
     color: Color,
+    vertical: bool,
 ) {
+    if vertical && run.render != RenderKind::Label {
+        let area_x = run.x.saturating_add(run.padding_x);
+        let area_y = run.y.saturating_add(run.padding_y);
+        let area_w = run.width.saturating_sub(2 * run.padding_x);
+        let area_h = run.height.saturating_sub(2 * run.padding_y);
+        let radius = area_w.min(area_h) / 2;
+        match run.render {
+            RenderKind::Bar => {
+                fill_round_rect(
+                    pixels,
+                    width,
+                    height,
+                    area_x,
+                    area_y,
+                    area_w,
+                    area_h,
+                    radius,
+                    Color::new(color.r, color.g, color.b, 48),
+                );
+                let filled_h =
+                    (area_h as f32 * run.fraction.unwrap_or(0.0).clamp(0.0, 1.0)).round() as u32;
+                if filled_h > 0 {
+                    fill_round_rect(
+                        pixels,
+                        width,
+                        height,
+                        area_x,
+                        area_y.saturating_add(area_h.saturating_sub(filled_h)),
+                        area_w.max(1),
+                        filled_h,
+                        radius,
+                        color,
+                    );
+                }
+            }
+            RenderKind::Graph => {
+                let n = run.history.len();
+                if n == 0 {
+                    return;
+                }
+                let step = if n > 1 {
+                    area_h as f32 / (n - 1) as f32
+                } else {
+                    area_h as f32
+                };
+                for (index, value) in run.history.iter().enumerate() {
+                    let frac = (*value as f32 / 100.0).clamp(0.0, 1.0);
+                    let w = (area_w as f32 * frac).round() as u32;
+                    if w == 0 {
+                        continue;
+                    }
+                    let y = area_y.saturating_add((index as f32 * step).round() as u32);
+                    fill_rect(
+                        pixels,
+                        width,
+                        height,
+                        area_x,
+                        y,
+                        w,
+                        step.ceil() as u32,
+                        color,
+                    );
+                }
+            }
+            RenderKind::Label => unreachable!(),
+        }
+        return;
+    }
     let line_height = run.style.line_height.ceil() as u32;
     let content_width = run
         .width
@@ -1067,6 +1234,7 @@ mod tests {
             content_width: 0,
             height: 12,
             x: 0,
+            y: 0,
             family: None,
             module: 0,
             background: Color::new(0, 0, 0, 0),
