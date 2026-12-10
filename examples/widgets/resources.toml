@@ -4,6 +4,7 @@
 [[row]]
 source = "sys.cpu"
 render = "circle"
+height = 28
 icon = "\uf2db"
 icon_color = "$muted"
 family = "JetBrainsMono Nerd Font"
@@ -17,6 +18,7 @@ color = "$error"
 [[row]]
 source = "sys.ram"
 render = "circle"
+height = 28
 icon = "\uf0e4"
 icon_color = "$muted"
 family = "JetBrainsMono Nerd Font"
@@ -26,6 +28,7 @@ color = "$text"
 [[row]]
 source = "sys.temp"
 render = "circle"
+height = 28
 icon = "\uf2c8"
 icon_color = "$text"
 family = "JetBrainsMono Nerd Font"
@@ -35,6 +38,7 @@ color = "$muted"
 [[row]]
 source = "sys.storage"
 render = "circle"
+height = 28
 icon = "\uf1c0"
 icon_color = "$muted"
 family = "JetBrainsMono Nerd Font"
