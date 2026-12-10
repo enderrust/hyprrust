@@ -60,11 +60,13 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         if !plan.draw_bar {
             continue;
         }
-        let scale = state.output_scale(out_id).max(1) as u32;
+        let scale = state.bar_scale(out_id);
         let Some(surface) = state.bars[idx].surface.clone() else {
             continue;
         };
         let out_name = state.output_name(out_id).to_owned();
+        let viewport = state.bars[idx].viewport.clone();
+        let logical = (state.bars[idx].logical_w, state.bars[idx].logical_h);
         let Some(buffer) = state.bars[idx].buffer.as_mut() else {
             continue;
         };
@@ -102,7 +104,12 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             state.config_error.as_deref(),
             scale,
         );
-        surface.set_buffer_scale(scale as i32);
+        if let Some(vp) = viewport.as_ref() {
+            vp.set_source(0.0, 0.0, buffer.width as f64, buffer.height as f64);
+            vp.set_destination(logical.0 as i32, logical.1 as i32);
+        } else {
+            surface.set_buffer_scale(scale.round() as i32);
+        }
         surface.attach(Some(&buffer.proxy), 0, 0);
         surface.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
         surface.commit();
@@ -136,11 +143,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         state.panel_released,
     );
 
-    let panel_scale = state
-        .bars
-        .first()
-        .map(|b| state.output_scale(b.id) as u32)
-        .unwrap_or(1);
+    let panel_scale = state.panel_scale();
 
     // Re-check `panel_configured`: drawing the bar above can resize the panel,
     // which invalidates its configure and must defer this frame.
@@ -179,7 +182,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             panel_scale,
         );
 
-        surface.set_buffer_scale(panel_scale as i32);
+        surface.set_buffer_scale(panel_scale.round() as i32);
         surface.attach(Some(&buffer.proxy), 0, 0);
         surface.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
         surface.commit();

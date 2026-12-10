@@ -128,6 +128,11 @@ pub(crate) struct Run {
     pub(crate) tray_image: Option<(u32, u32, std::rc::Rc<Vec<u8>>)>,
 }
 
+/// Scales a logical-pixel value to buffer pixels (round to nearest).
+fn spx(v: u32, scale: f32) -> u32 {
+    (v as f32 * scale).round().max(0.0) as u32
+}
+
 /// Default run for a module; callers override the fields they set.
 /// Keeps the three construction sites from drifting apart.
 fn base_run(module: &ModuleConfig, style: TextStyle, gap: u32, index: usize) -> Run {
@@ -174,9 +179,9 @@ pub(crate) fn draw_bar(
     config: &Config,
     data: &BarData<'_>,
     config_error: Option<&str>,
-    scale: u32,
+    scale: f32,
 ) -> BarLayout {
-    let scale = scale.max(1);
+    let scale = scale.max(1.0);
     // A square, fully opaque background covers every pixel, so the clear is
     // only needed for rounded corners or transparency.
     let covers_all = config.bar.radius == 0
@@ -189,8 +194,8 @@ pub(crate) fn draw_bar(
 
     if let Some(error) = config_error.filter(|error| !error.is_empty()) {
         let mut style = config.font.style(None);
-        style.size *= scale as f32;
-        style.line_height *= scale as f32;
+        style.size *= scale;
+        style.line_height *= scale;
         let label = text.fit(
             &format!("CONFIG ERROR: {error}"),
             width.saturating_sub(2 * config.bar.padding),
@@ -231,7 +236,7 @@ pub(crate) fn draw_bar(
         zone.append(&mut runs);
     }
 
-    let padding = config.bar.padding.saturating_mul(scale);
+    let padding = spx(config.bar.padding, scale);
     let groups = &config.groups;
     let left_nodes = layout_zone(&mut left, Zone::Left, width, padding, groups);
     let center_nodes = layout_zone(&mut center, Zone::Center, width, padding, groups);
@@ -835,27 +840,20 @@ fn measure_module(
     module: &ModuleConfig,
     data: &BarData<'_>,
     index: usize,
-    scale: u32,
+    scale: f32,
 ) -> Option<Vec<Run>> {
-    let scale = scale.max(1);
+    let scale = scale.max(1.0);
     let mut style = config.font.style(Some(module));
-    style.size *= scale as f32;
-    style.line_height *= scale as f32;
-    let gap = module.gap.unwrap_or(config.bar.gap).saturating_mul(scale);
+    style.size *= scale;
+    style.line_height *= scale;
+    let gap = spx(module.gap.unwrap_or(config.bar.gap), scale);
 
     if module.kind.is_separator() {
         let mut run = base_run(module, style, gap, index);
-        run.width = module.width.unwrap_or(1).saturating_mul(scale);
-        run.height = module
-            .height
-            .map(|h| h.saturating_mul(scale))
-            .unwrap_or_else(|| {
-                config
-                    .bar
-                    .height
-                    .saturating_mul(scale)
-                    .saturating_sub(2 * config.bar.padding.saturating_mul(scale))
-            });
+        run.width = spx(module.width.unwrap_or(1), scale);
+        run.height = module.height.map(|h| spx(h, scale)).unwrap_or_else(|| {
+            spx(config.bar.height, scale).saturating_sub(2 * spx(config.bar.padding, scale))
+        });
         return Some(vec![run]);
     }
 
@@ -875,7 +873,7 @@ fn measure_module(
     let content = match module.max_width {
         Some(max_width) => text.fit(
             &content,
-            max_width.saturating_mul(scale),
+            spx(max_width, scale),
             style,
             module.family.as_deref(),
         ),
@@ -916,11 +914,11 @@ fn build_run(
     color: Color,
     background: Color,
     extra_width: u32,
-    scale: u32,
+    scale: f32,
 ) -> Run {
-    let scale = scale.max(1);
-    let padding_x = module.padding_x.unwrap_or(0).saturating_mul(scale);
-    let padding_y = module.padding_y.unwrap_or(0).saturating_mul(scale);
+    let scale = scale.max(1.0);
+    let padding_x = spx(module.padding_x.unwrap_or(0), scale);
+    let padding_y = spx(module.padding_y.unwrap_or(0), scale);
     let value = metric_value(module, data);
     let icon = resolve_icon(module, data, value);
     let icon_width = icon
@@ -932,7 +930,7 @@ fn build_run(
     let render = module.render.unwrap_or(RenderKind::Label);
     let graph_width = match render {
         RenderKind::Label => 0,
-        RenderKind::Bar | RenderKind::Graph => module.width.unwrap_or(80).saturating_mul(scale),
+        RenderKind::Bar | RenderKind::Graph => spx(module.width.unwrap_or(80), scale),
     };
     let width = content_width
         .max(graph_width)
@@ -941,7 +939,7 @@ fn build_run(
         .saturating_add(extra_width);
     let height = (style.line_height.ceil() as u32)
         .saturating_add(2 * padding_y)
-        .max(module.bar_height.unwrap_or(0).saturating_mul(scale));
+        .max(spx(module.bar_height.unwrap_or(0), scale));
 
     let named = match module.kind {
         ModuleKind::Bluetooth => data.bluetooth_on.map(|on| if on { "on" } else { "off" }),
@@ -1068,7 +1066,7 @@ fn workspace_runs(
     index: usize,
     style: TextStyle,
     gap: u32,
-    scale: u32,
+    scale: f32,
 ) -> Option<Vec<Run>> {
     let mut names = data
         .occupied_by_monitor
@@ -1163,7 +1161,7 @@ fn workspace_runs(
             content,
             color,
             background,
-            extra.saturating_mul(scale),
+            spx(extra, scale),
             scale,
         ));
     }
@@ -1172,10 +1170,10 @@ fn workspace_runs(
 }
 
 /// Paints the bar background and optional border.
-fn draw_background(pixels: &mut [u8], width: u32, height: u32, config: &Config, scale: u32) {
+fn draw_background(pixels: &mut [u8], width: u32, height: u32, config: &Config, scale: f32) {
     let bar = &config.bar;
-    let radius = bar.radius.saturating_mul(scale);
-    let border_width = bar.border_width.saturating_mul(scale);
+    let radius = spx(bar.radius, scale);
+    let border_width = spx(bar.border_width, scale);
 
     if border_width > 0 {
         fill_round_rect(
@@ -1232,20 +1230,20 @@ pub(crate) fn draw_panel(
     config: &Config,
     panel: &crate::config::PanelConfig,
     rows: &[String],
-    scale: u32,
+    scale: f32,
 ) {
-    let scale = scale.max(1);
+    let scale = scale.max(1.0);
     let mut scaled_panel;
-    let panel = if scale > 1 {
+    let panel = if scale > 1.0 {
         scaled_panel = panel.clone();
-        scaled_panel.padding_x = scaled_panel.padding_x.saturating_mul(scale);
-        scaled_panel.padding_y = scaled_panel.padding_y.saturating_mul(scale);
-        scaled_panel.title_gap = scaled_panel.title_gap.saturating_mul(scale);
-        scaled_panel.row_gap = scaled_panel.row_gap.saturating_mul(scale);
-        scaled_panel.radius = scaled_panel.radius.saturating_mul(scale);
-        scaled_panel.border_width = scaled_panel.border_width.saturating_mul(scale);
-        scaled_panel.shadow_size = scaled_panel.shadow_size.saturating_mul(scale);
-        scaled_panel.shadow_offset_y = scaled_panel.shadow_offset_y.saturating_mul(scale as i32);
+        scaled_panel.padding_x = spx(scaled_panel.padding_x, scale);
+        scaled_panel.padding_y = spx(scaled_panel.padding_y, scale);
+        scaled_panel.title_gap = spx(scaled_panel.title_gap, scale);
+        scaled_panel.row_gap = spx(scaled_panel.row_gap, scale);
+        scaled_panel.radius = spx(scaled_panel.radius, scale);
+        scaled_panel.border_width = spx(scaled_panel.border_width, scale);
+        scaled_panel.shadow_size = spx(scaled_panel.shadow_size, scale);
+        scaled_panel.shadow_offset_y = (scaled_panel.shadow_offset_y as f32 * scale).round() as i32;
         &scaled_panel
     } else {
         panel
@@ -1257,8 +1255,8 @@ pub(crate) fn draw_panel(
     }
 
     let mut style = config.font.style(None);
-    style.size *= scale as f32;
-    style.line_height *= scale as f32;
+    style.size *= scale;
+    style.line_height *= scale;
     let line_height = style.line_height.ceil() as u32;
     let margin = panel.shadow_size;
     let content_width = width.saturating_sub(2 * margin);

@@ -63,6 +63,12 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     });
                     state.global_outputs.insert(name, id);
                 }
+                "wp_fractional_scale_manager_v1" if state.fractional_manager.is_none() => {
+                    state.fractional_manager = Some(registry.bind(name, version.min(1), qh, ()));
+                }
+                "wp_viewporter" if state.viewporter.is_none() => {
+                    state.viewporter = Some(registry.bind(name, version.min(1), qh, ()));
+                }
                 "zwlr_layer_shell_v1" if state.layer_shell.is_none() => {
                     state.layer_shell = Some(registry.bind(name, version.min(1), qh, ()));
                 }
@@ -166,7 +172,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
         event: wl_pointer::Event,
         _: &(),
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         match event {
             wl_pointer::Event::Button {
@@ -205,7 +211,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                             });
 
                     if let Some(action) = action.map(str::to_string) {
-                        run_action(state, &action, Some(index));
+                        run_action(state, &action, Some(index), qh);
                         return;
                     }
 
@@ -223,7 +229,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                             state.hover_suppressed = true;
                             close_panel(state);
                         } else {
-                            open_popup(state, &popup, Some(index));
+                            open_popup(state, &popup, Some(index), qh);
                         }
                     }
                 }
@@ -266,7 +272,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     }
                 });
                 if let Some(action) = action.map(str::to_string) {
-                    run_action(state, &action, Some(index));
+                    run_action(state, &action, Some(index), qh);
                 }
             }
             wl_pointer::Event::Enter { surface, .. } => {
@@ -310,7 +316,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                             .and_then(|module| module.on_hover.as_deref())
                             .map(str::to_string);
                         if let Some(action) = action {
-                            run_action(state, &action, Some(index));
+                            run_action(state, &action, Some(index), qh);
                         }
                     }
                 }
@@ -332,7 +338,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     if let Some((index, name)) = hover_popup {
                         if !state.hover_suppressed {
                             state.panel_close_deadline = None;
-                            open_popup(state, &name, Some(index));
+                            open_popup(state, &name, Some(index), qh);
                         }
                     } else if over_active_trigger {
                         // A click-opened popup stays while the pointer is on
@@ -373,6 +379,65 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
         }
     }
 }
+/// Tracks fractional-scale changes and reallocates the bar buffer at the
+/// new preferred scale (the compositor does not always reconfigure).
+impl Dispatch<wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1, BarRole>
+    for State
+{
+    fn event(
+        state: &mut Self,
+        _: &wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1,
+        event: wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::Event,
+        role: &BarRole,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        let wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::Event::PreferredScale { scale } =
+            event
+        else {
+            return;
+        };
+        let Some(idx) = state.bar_index(role.id) else {
+            return;
+        };
+        if state.bars[idx].frac120 == scale || scale == 0 {
+            return;
+        }
+        state.bars[idx].frac120 = scale;
+        let (lw, lh) = (state.bars[idx].logical_w, state.bars[idx].logical_h);
+        if lw == 0 || lh == 0 {
+            return;
+        }
+        let f = scale as f32 / 120.0;
+        let (bw, bh) = (
+            (lw as f32 * f).round().max(1.0) as u32,
+            (lh as f32 * f).round().max(1.0) as u32,
+        );
+        if state.bars[idx]
+            .buffer
+            .as_ref()
+            .is_some_and(|b| b.width == bw && b.height == bh)
+        {
+            state.bars[idx].dirty = true;
+            return;
+        }
+        if let Some(old) = state.bars[idx].buffer.take() {
+            old.proxy.destroy();
+        }
+        match create_buffer(state, bw, bh, qh, BarRole { id: role.id }) {
+            Ok(buffer) => {
+                state.bars[idx].buffer = Some(buffer);
+                state.bars[idx].released = true;
+                state.bars[idx].dirty = true;
+            }
+            Err(error) => {
+                eprintln!("Shared-memory buffer creation failed: {error}");
+                state.running = false;
+            }
+        }
+    }
+}
+
 /// Handles configure and close events for one bar's layer surface.
 impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, BarRole> for State {
     fn event(
@@ -397,8 +462,11 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, BarRole> for State {
                     return;
                 }
 
-                let scale = state.output_scale(role.id).max(1) as u32;
-                let (bw, bh) = (width.saturating_mul(scale), height.saturating_mul(scale));
+                let scale = state.bar_scale(role.id);
+                let (bw, bh) = (
+                    (width as f32 * scale).round().max(1.0) as u32,
+                    (height as f32 * scale).round().max(1.0) as u32,
+                );
                 let Some(idx) = state.bar_index(role.id) else {
                     return;
                 };
@@ -415,6 +483,8 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, BarRole> for State {
 
                     match create_buffer(state, bw, bh, qh, BarRole { id: role.id }) {
                         Ok(buffer) => {
+                            state.bars[idx].logical_w = width;
+                            state.bars[idx].logical_h = height;
                             let bar = &mut state.bars[idx];
                             bar.buffer = Some(buffer);
                             bar.released = true;
@@ -474,7 +544,10 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, PanelRole> for State {
                 }
 
                 let scale = state.panel_scale();
-                let (bw, bh) = (width.saturating_mul(scale), height.saturating_mul(scale));
+                let (bw, bh) = (
+                    (width as f32 * scale).round().max(1.0) as u32,
+                    (height as f32 * scale).round().max(1.0) as u32,
+                );
                 let needs_buffer = state
                     .panel_buffer
                     .as_ref()
@@ -685,6 +758,14 @@ pub(crate) fn create_bar(
     };
     let output_obj = out.obj.clone();
     let surface = compositor.create_surface(qh, ());
+    let fractional = state
+        .fractional_manager
+        .as_ref()
+        .map(|m| m.get_fractional_scale(&surface, qh, BarRole { id: output_id }));
+    let viewport = state
+        .viewporter
+        .as_ref()
+        .map(|v| v.get_viewport(&surface, qh, ()));
     let layer = layer_shell.get_layer_surface(
         &surface,
         Some(&output_obj),
@@ -709,6 +790,11 @@ pub(crate) fn create_bar(
         layout: Default::default(),
         hover_module: None,
         printed: false,
+        logical_w: 0,
+        logical_h: 0,
+        frac120: 120,
+        fractional,
+        viewport,
     });
     if let Some(surface) = state.bars.last().and_then(|b| b.surface.as_ref()) {
         surface.commit();
@@ -822,8 +908,55 @@ where
     create_shm_buffer(shm, width, height, qh, user_data)
 }
 
+/// (Re)creates the popup panel surface bound to `output_id` when the
+/// trigger module lives on a different output than the current panel.
+pub(crate) fn ensure_panel_output(state: &mut State, output_id: u32, qh: &QueueHandle<State>) {
+    if state.panel_output == Some(output_id) && state.panel_layer.is_some() {
+        return;
+    }
+    let Some(out) = state.outputs.iter().find(|o| o.id == output_id) else {
+        return;
+    };
+    let (Some(compositor), Some(layer_shell)) =
+        (state.compositor.clone(), state.layer_shell.clone())
+    else {
+        return;
+    };
+    if let Some(buffer) = state.panel_buffer.take() {
+        buffer.proxy.destroy();
+    }
+    if let Some(layer) = state.panel_layer.take() {
+        layer.destroy();
+    }
+    if let Some(surface) = state.panel_surface.take() {
+        surface.destroy();
+    }
+    let output_obj = out.obj.clone();
+    let surface = compositor.create_surface(qh, ());
+    let layer = layer_shell.get_layer_surface(
+        &surface,
+        Some(&output_obj),
+        zwlr_layer_shell_v1::Layer::Overlay,
+        format!("{APP_ID}-panel").to_string(),
+        qh,
+        PanelRole,
+    );
+    layer.set_size(state.panel_width, state.panel_height);
+    layer.set_anchor(crate::panel::panel_anchor(&state.config.panel));
+    layer.set_exclusive_zone(0);
+    layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
+    state.panel_surface = Some(surface);
+    state.panel_layer = Some(layer);
+    state.panel_output = Some(output_id);
+    state.panel_configured = false;
+    state.panel_released = false;
+    if let Some(surface) = state.panel_surface.as_ref() {
+        surface.commit();
+    }
+}
+
 /// Runs one parsed pointer action. `source` is the module that triggered it.
-fn run_action(state: &mut State, action: &str, source: Option<usize>) {
+fn run_action(state: &mut State, action: &str, source: Option<usize>, qh: &QueueHandle<State>) {
     match actions::parse(action) {
         Some(Action::Shell(command)) => actions::spawn_shell(&command),
         Some(Action::Reload) => {
@@ -835,7 +968,7 @@ fn run_action(state: &mut State, action: &str, source: Option<usize>) {
                 state.hover_suppressed = true;
                 close_panel(state);
             } else {
-                open_popup(state, &name, source);
+                open_popup(state, &name, source, qh);
             }
         }
         Some(Action::WorkspaceNext) => actions::dispatch_workspace(true),
@@ -859,3 +992,7 @@ delegate_noop!(State: ignore wl_region::WlRegion);
 delegate_noop!(State: ignore wl_surface::WlSurface);
 delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(State: ignore zwlr_layer_shell_v1::ZwlrLayerShellV1);
+
+delegate_noop!(State: ignore wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
+delegate_noop!(State: ignore wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter);
+delegate_noop!(State: ignore wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport);

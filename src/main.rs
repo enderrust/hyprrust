@@ -102,6 +102,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         config_mtime,
         config_error,
         compositor: None,
+        fractional_manager: None,
+        viewporter: None,
         shm: None,
         layer_shell: None,
         seat: None,
@@ -119,6 +121,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         panel_width: 0,
         panel_height: 0,
         panel_trigger_x: None,
+        panel_output: None,
         dirty: true,
         panel_dirty: false,
         argb8888_supported: false,
@@ -249,6 +252,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     panel_layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
     state.panel_surface = Some(panel_surface);
     state.panel_layer = Some(panel_layer);
+    state.panel_output = state.outputs.first().map(|o| o.id);
 
     state.panel_surface.as_ref().unwrap().commit();
     println!("Hyprrust: waiting for initial layer-shell configure.");
