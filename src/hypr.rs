@@ -447,8 +447,6 @@ fn json_strings(json: &str, key: &str) -> Vec<String> {
     values
 }
 
-/// Returns every workspace name Hyprland currently knows about.
-
 /// Unescapes the JSON string escapes that can appear in a window title.
 fn unescape_json(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
