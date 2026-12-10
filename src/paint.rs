@@ -250,7 +250,7 @@ pub(crate) fn draw_arc_ring(
         return;
     }
     let frac = fraction.clamp(0.0, 1.0);
-    let track = Color::new(color.r, color.g, color.b, 48);
+    let track = Color::new(color.r, color.g, color.b, 76);
     for dy in -radius..=radius {
         for dx in -radius..=radius {
             let dist = ((dx * dx + dy * dy) as f32).sqrt();

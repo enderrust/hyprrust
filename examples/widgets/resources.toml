@@ -4,12 +4,13 @@
 [[row]]
 source = "sys.cpu"
 render = "circle"
-height = 28
+height = 40
 icon = "\uf2db"
 icon_color = "$muted"
+size = 15
 family = "JetBrainsMono Nerd Font"
 format = " "
-color = "$muted"
+color = "$text"
 
 [[row.state]]
 when = "value >= 85"
@@ -18,9 +19,10 @@ color = "$error"
 [[row]]
 source = "sys.ram"
 render = "circle"
-height = 28
+height = 40
 icon = "\uf0e4"
 icon_color = "$muted"
+size = 15
 family = "JetBrainsMono Nerd Font"
 format = " "
 color = "$text"
@@ -28,19 +30,21 @@ color = "$text"
 [[row]]
 source = "sys.temp"
 render = "circle"
-height = 28
+height = 40
 icon = "\uf2c8"
-icon_color = "$text"
+icon_color = "$muted"
+size = 15
 family = "JetBrainsMono Nerd Font"
 format = " "
-color = "$muted"
+color = "$text"
 
 [[row]]
 source = "sys.storage"
 render = "circle"
-height = 28
+height = 40
 icon = "\uf1c0"
 icon_color = "$muted"
+size = 15
 family = "JetBrainsMono Nerd Font"
 format = " "
-color = "$muted"
+color = "$text"
