@@ -483,7 +483,7 @@ pub fn run(
             // Any event on a bus socket, including HUP and ERR, goes to the
             // pump: its read reports EOF or the error and closes that bus.
             if fds[1].revents != 0 || fds[4].revents != 0 {
-                pump_session_bus(state);
+                pump_session_bus(state, &qh);
             }
 
             if fds[2].revents != 0 {

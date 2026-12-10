@@ -129,11 +129,17 @@ pub(crate) fn panel_left_margin(
 
 /// Popup layout and rows currently selected by the panel.
 fn active_panel(state: &State) -> Option<&PanelConfig> {
+    if state.popup_name == "__tray_menu" {
+        return Some(&state.config.panel);
+    }
     state.config.popup_panel(&state.popup_name)
 }
 
 /// Rows currently selected by the panel. The caller must keep the config alive.
 fn active_rows(state: &State) -> &[String] {
+    if state.popup_name == "__tray_menu" {
+        return &state.tray_menu_rows;
+    }
     match state
         .config
         .popup(&state.popup_name)

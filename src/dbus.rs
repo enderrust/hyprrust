@@ -80,11 +80,15 @@ pub(crate) struct TrayEntry {
     pub(crate) service: String,
     pub(crate) path: String,
     pub(crate) icon: Option<crate::metrics::TrayIcon>,
+    pub(crate) icon_name: Option<String>,
+    pub(crate) attention_icon_name: Option<String>,
+    pub(crate) menu_path: Option<String>,
 }
 
 pub(crate) enum SessionPending {
     MediaInfo(String),
     TrayInfo(String),
+    TrayMenu(String),
 }
 
 #[derive(Debug, PartialEq)]
@@ -122,6 +126,10 @@ pub(crate) struct DbusMonitor {
     pub(crate) session_pending: std::collections::HashMap<u32, SessionPending>,
     // Tray entries keep connection details; only icon-bearing ones surface.
     pub(crate) tray_entries: Vec<TrayEntry>,
+    pub(crate) menu_return: Option<(String, Vec<String>, Vec<u32>)>,
+    pub(crate) menu_return_ids: Vec<u32>,
+    pub(crate) menu_target: Option<(String, String)>,
+    pub(crate) menu_queued: Option<usize>,
 }
 
 impl DbusMonitor {
@@ -216,6 +224,10 @@ impl DbusMonitor {
             media_queued: Vec::new(),
             session_pending: std::collections::HashMap::new(),
             tray_entries: Vec::new(),
+            menu_return: None,
+            menu_return_ids: Vec::new(),
+            menu_target: None,
+            menu_queued: None,
         };
         Some(monitor)
     }

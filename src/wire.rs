@@ -161,6 +161,26 @@ pub(crate) fn body_action_invoked(id: u32, action: &str) -> Vec<u8> {
     body
 }
 
+/// Body for dbusmenu `GetLayout(0, -1, [])`.
+pub(crate) fn body_menu_getlayout() -> Vec<u8> {
+    let mut body = Vec::new();
+    put_u32(&mut body, 0);
+    put_u32(&mut body, u32::MAX);
+    put_u32(&mut body, 0);
+    body
+}
+
+/// Body for dbusmenu `Event(id, "clicked", variant(i32 0), timestamp)`.
+pub(crate) fn body_menu_event(id: u32, event: &str, timestamp: u32) -> Vec<u8> {
+    let mut body = Vec::new();
+    put_u32(&mut body, id);
+    put_string(&mut body, event);
+    body.extend_from_slice(&[1, b'i', 0]);
+    put_u32(&mut body, 0);
+    body.extend_from_slice(&timestamp.to_le_bytes());
+    body
+}
+
 /// Body for `BecomeMonitor(as, u)` with no flags.
 pub(crate) fn body_monitor_rules(rules: &[&str]) -> Vec<u8> {
     let mut elements = Vec::new();
