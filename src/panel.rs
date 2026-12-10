@@ -92,6 +92,32 @@ pub(crate) fn panel_margins(
     panel_width: u32,
     trigger_x: Option<u32>,
 ) -> (i32, i32, i32, i32) {
+    // Vertical bars: the trigger position runs along the bar (becomes the
+    // panel's top offset) and the panel sits beside the bar thickness.
+    if matches!(
+        config.bar.position,
+        crate::config::BarPosition::Left | crate::config::BarPosition::Right
+    ) {
+        let top = trigger_x.map(|x| x as i32).unwrap_or(0) + panel.offset_y;
+        let left = match config.bar.position {
+            crate::config::BarPosition::Left => {
+                config.bar.margin_x as i32 + config.bar.width as i32 + panel.offset_x
+            }
+            _ => {
+                output_width
+                    - config.bar.margin_x as i32
+                    - config.bar.width as i32
+                    - panel_width as i32
+                    + panel.offset_x
+            }
+        };
+        return (
+            top,
+            0,
+            0,
+            left.clamp(0, (output_width - panel_width as i32).max(0)),
+        );
+    }
     let vertical = match panel.position {
         PanelPosition::Below => (panel.offset_y, 0),
         PanelPosition::Above => (0, panel.offset_y),

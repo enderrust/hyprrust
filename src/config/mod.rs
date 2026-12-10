@@ -27,6 +27,8 @@ pub enum BarPosition {
     #[default]
     Top,
     Bottom,
+    Left,
+    Right,
 }
 
 /// How the bar is placed along its edge.

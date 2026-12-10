@@ -68,7 +68,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         let viewport = state.bars[idx].viewport.clone();
         let cfg_rc = state.bars[idx].config_override.clone();
         let logical = (state.bars[idx].logical_w, state.bars[idx].logical_h);
-        let Some(buffer) = state.bars[idx].buffer.as_mut() else {
+        let Some(mut buffer) = state.bars[idx].buffer.take() else {
             continue;
         };
         let data = BarData {
@@ -96,16 +96,51 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             clock_cache: &state.clock_cache,
             idle_active: state.idle_inhibitor.is_some(),
         };
-        let layout = draw_bar(
-            buffer.mapping.bytes_mut(),
-            buffer.width,
-            buffer.height,
-            &mut state.text,
-            cfg_rc.as_deref().unwrap_or(&state.config),
-            &data,
-            state.config_error.as_deref(),
-            scale,
-        );
+        let vertical = state.bar_vertical(out_id);
+        let right = state.bar_is_right(out_id);
+        let layout = if vertical {
+            // Render horizontally into scratch (length x thickness), then
+            // rotate 90 degrees into the vertical buffer. Text therefore
+            // reads bottom-to-top on a left bar.
+            let (len_px, thick_px) = (buffer.height, buffer.width);
+            let scratch = &mut state.bars[idx].scratch;
+            scratch.resize((len_px * thick_px * 4) as usize, 0);
+            let layout = draw_bar(
+                scratch,
+                len_px,
+                thick_px,
+                &mut state.text,
+                cfg_rc.as_deref().unwrap_or(&state.config),
+                &data,
+                state.config_error.as_deref(),
+                scale,
+            );
+            let dst = buffer.mapping.bytes_mut();
+            for sy in 0..thick_px {
+                for sx in 0..len_px {
+                    let src = ((sy * len_px + sx) * 4) as usize;
+                    let (dx, dy) = if right {
+                        (thick_px - 1 - sy, sx)
+                    } else {
+                        (sy, sx)
+                    };
+                    let dst_off = ((dy * thick_px + dx) * 4) as usize;
+                    dst[dst_off..dst_off + 4].copy_from_slice(&scratch[src..src + 4]);
+                }
+            }
+            layout
+        } else {
+            draw_bar(
+                buffer.mapping.bytes_mut(),
+                buffer.width,
+                buffer.height,
+                &mut state.text,
+                cfg_rc.as_deref().unwrap_or(&state.config),
+                &data,
+                state.config_error.as_deref(),
+                scale,
+            )
+        };
         if let Some(vp) = viewport.as_ref() {
             vp.set_source(0.0, 0.0, buffer.width as f64, buffer.height as f64);
             vp.set_destination(logical.0 as i32, logical.1 as i32);
@@ -115,6 +150,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         surface.attach(Some(&buffer.proxy), 0, 0);
         surface.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
         surface.commit();
+        state.bars[idx].buffer = Some(buffer);
         state.bars[idx].released = false;
         state.bars[idx].dirty = false;
         state.bars[idx].layout = layout;

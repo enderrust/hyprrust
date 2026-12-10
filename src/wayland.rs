@@ -385,11 +385,26 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 surface_y,
                 ..
             } => {
-                state.input.pointer_x = surface_x;
-                state.input.pointer_y = surface_y;
+                // Vertical bars render rotated: map surface coords back
+                // into horizontal layout coords (x along length).
+                let bar_id_and_w = state
+                    .pointer_bar_idx()
+                    .map(|i| (state.bars[i].id, state.bars[i].logical_w));
+                let (lx, ly) = match bar_id_and_w {
+                    Some((id, logical_w)) if state.bar_vertical(id) => {
+                        if state.bar_is_right(id) {
+                            (surface_y, logical_w as f64 - surface_x)
+                        } else {
+                            (surface_y, surface_x)
+                        }
+                    }
+                    _ => (surface_x, surface_y),
+                };
+                state.input.pointer_x = lx;
+                state.input.pointer_y = ly;
 
                 let hovered = if state.input.pointer_on_bar {
-                    state.pointer_module_at(surface_x, surface_y)
+                    state.pointer_module_at(lx, ly)
                 } else {
                     None
                 };
@@ -902,16 +917,33 @@ pub(crate) fn layer_from_setting(setting: LayerSetting) -> zwlr_layer_shell_v1::
 
 /// Anchor bits for the configured bar edge and alignment.
 pub(crate) fn bar_anchor(config: &Config) -> zwlr_layer_surface_v1::Anchor {
-    let vertical = match config.bar.position {
-        BarPosition::Top => zwlr_layer_surface_v1::Anchor::Top,
-        BarPosition::Bottom => zwlr_layer_surface_v1::Anchor::Bottom,
-    };
-    let horizontal = match config.bar.align {
-        BarAlign::Left => zwlr_layer_surface_v1::Anchor::Left,
-        BarAlign::Center => zwlr_layer_surface_v1::Anchor::empty(),
-        BarAlign::Right => zwlr_layer_surface_v1::Anchor::Right,
-    };
-    vertical | horizontal
+    use zwlr_layer_surface_v1::Anchor;
+    match config.bar.position {
+        BarPosition::Top | BarPosition::Bottom => {
+            let vertical = match config.bar.position {
+                BarPosition::Top => Anchor::Top,
+                _ => Anchor::Bottom,
+            };
+            let horizontal = match config.bar.align {
+                BarAlign::Left => Anchor::Left,
+                BarAlign::Center => Anchor::empty(),
+                BarAlign::Right => Anchor::Right,
+            };
+            vertical | horizontal
+        }
+        BarPosition::Left | BarPosition::Right => {
+            let horizontal = match config.bar.position {
+                BarPosition::Left => Anchor::Left,
+                _ => Anchor::Right,
+            };
+            let vertical = match config.bar.align {
+                BarAlign::Left => Anchor::Top,
+                BarAlign::Center => Anchor::empty(),
+                BarAlign::Right => Anchor::Bottom,
+            };
+            horizontal | vertical
+        }
+    }
 }
 
 /// Margins `(top, right, bottom, left)` for the bar.
@@ -926,6 +958,18 @@ pub(crate) fn bar_margins(config: &Config) -> (i32, i32, i32, i32) {
         },
         BarPosition::Bottom => match config.bar.align {
             BarAlign::Left | BarAlign::Center => (0, 0, vertical, margin),
+            BarAlign::Right => (0, margin, vertical, 0),
+        },
+        // Vertical bars: margin_x is the gap from the screen edge,
+        // margin_y is the inset from the aligned end.
+        BarPosition::Left => match config.bar.align {
+            BarAlign::Left => (vertical, 0, 0, margin),
+            BarAlign::Center => (0, 0, 0, margin),
+            BarAlign::Right => (0, 0, vertical, margin),
+        },
+        BarPosition::Right => match config.bar.align {
+            BarAlign::Left => (vertical, margin, 0, 0),
+            BarAlign::Center => (0, margin, 0, 0),
             BarAlign::Right => (0, margin, vertical, 0),
         },
     }
@@ -998,6 +1042,7 @@ pub(crate) fn create_bar(
         fractional,
         viewport,
         config_override,
+        scratch: Vec::new(),
     });
     if let Some(surface) = state.bars.last().and_then(|b| b.surface.as_ref()) {
         surface.commit();
