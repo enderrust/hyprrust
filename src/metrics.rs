@@ -16,12 +16,16 @@ use crate::config::{ModuleConfig, ModuleKind};
 /// Uses libc directly to avoid a date/time crate. If the pattern or
 /// `localtime_r` fails, returns a fixed placeholder so the bar keeps rendering.
 pub(crate) fn format_clock(format: &str) -> String {
+    format_clock_with(format, "--:--:--")
+}
+
+pub(crate) fn format_clock_with(format: &str, fallback: &str) -> String {
     if format.is_empty() {
         return String::new();
     }
 
     let Ok(format) = std::ffi::CString::new(format) else {
-        return "--:--:--".to_string();
+        return fallback.to_string();
     };
 
     unsafe {
@@ -31,7 +35,7 @@ pub(crate) fn format_clock(format: &str) -> String {
         let mut local: libc::tm = std::mem::zeroed();
 
         if libc::localtime_r(&timestamp, &mut local).is_null() {
-            return "--:--:--".to_string();
+            return fallback.to_string();
         }
 
         let mut buffer = [0u8; 256];
@@ -43,7 +47,7 @@ pub(crate) fn format_clock(format: &str) -> String {
         );
 
         if length == 0 {
-            return "--:--:--".to_string();
+            return fallback.to_string();
         }
 
         String::from_utf8_lossy(&buffer[..length]).into_owned()
@@ -68,8 +72,8 @@ pub(crate) fn clock_signature(modules: &[crate::config::ModuleConfig]) -> String
 /// Used memory is `MemTotal - MemAvailable`, matching what tools such as
 /// `free` report as used memory. Any read or parse failure returns `None` so
 /// the bar can show `R--` instead of terminating.
-fn memory_percent_now() -> Option<u8> {
-    let contents = fs::read_to_string("/proc/meminfo").ok()?;
+fn memory_percent_now(path: &str) -> Option<u8> {
+    let contents = fs::read_to_string(path).ok()?;
     let (total, available) = parse_meminfo(&contents)?;
     memory_percent(total, available)
 }
@@ -130,6 +134,9 @@ pub(crate) struct SystemMetrics {
     pub(crate) storage: Option<u32>,
     pub(crate) battery: Option<u32>,
     pub(crate) brightness: Option<u32>,
+    pub(crate) gpu: Option<u32>,
+    pub(crate) cpu_freq: Option<u32>,
+    pub(crate) privacy_camera: bool,
 }
 
 /// Network snapshot from NetworkManager (empty when unavailable).
@@ -173,7 +180,7 @@ pub(crate) struct TrayIcon {
 }
 
 /// Metrics that configured modules actually display.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MetricNeeds {
     cpu: bool,
     ram: bool,
@@ -181,11 +188,18 @@ pub(crate) struct MetricNeeds {
     storage: bool,
     battery: bool,
     brightness: bool,
+    gpu: bool,
+    cpu_freq: bool,
+    privacy: bool,
+    battery_scope: String,
+    battery_device: Option<String>,
+    brightness_device: Option<String>,
+    gpu_device: Option<String>,
 }
 
 /// Allocates histories only for metrics used by graph modules.
 pub(crate) fn graph_history_slots(modules: &[ModuleConfig]) -> Vec<VecDeque<u8>> {
-    let mut slots = vec![false; 6];
+    let mut slots = vec![false; 8];
     for module in modules {
         if module.render == Some(crate::config::RenderKind::Graph)
             && let Some(index) = metric_history_index(module)
@@ -215,6 +229,8 @@ pub(crate) enum MetricKind {
     Storage,
     Battery,
     Brightness,
+    Gpu,
+    CpuFreq,
 }
 
 impl MetricKind {
@@ -227,6 +243,8 @@ impl MetricKind {
             Some("sys.storage") => Some(Storage),
             Some("sys.battery") => Some(Battery),
             Some("sys.brightness") => Some(Brightness),
+            Some("sys.gpu") => Some(Gpu),
+            Some("sys.cpu_freq") => Some(CpuFreq),
             Some(_) => None,
             None => match module.kind {
                 ModuleKind::Cpu => Some(Cpu),
@@ -235,6 +253,8 @@ impl MetricKind {
                 ModuleKind::Storage => Some(Storage),
                 ModuleKind::Battery => Some(Battery),
                 ModuleKind::Brightness => Some(Brightness),
+                ModuleKind::Gpu => Some(Gpu),
+                ModuleKind::CpuFreq => Some(CpuFreq),
                 _ => None,
             },
         }
@@ -248,6 +268,8 @@ impl MetricKind {
             Self::Storage => 3,
             Self::Battery => 4,
             Self::Brightness => 5,
+            Self::Gpu => 6,
+            Self::CpuFreq => 7,
         }
     }
 }
@@ -267,7 +289,7 @@ mod graph_history_tests {
         cpu.render = Some(crate::config::RenderKind::Graph);
         let ram: ModuleConfig = toml::from_str("zone='right'\ntype='ram'\n").unwrap();
         let slots = graph_history_slots(&[cpu, ram]);
-        assert_eq!(slots.len(), 6);
+        assert_eq!(slots.len(), 8);
         assert!(slots[0].capacity() >= 60);
         assert!(slots[1].is_empty());
     }
@@ -285,6 +307,8 @@ impl MetricNeeds {
                 Some(Storage) => needs.storage = true,
                 Some(Battery) => needs.battery = true,
                 Some(Brightness) => needs.brightness = true,
+                Some(Gpu) => needs.gpu = true,
+                Some(CpuFreq) => needs.cpu_freq = true,
                 None => {}
             }
         }
@@ -297,7 +321,19 @@ impl MetricNeeds {
 pub(crate) struct MetricPaths {
     thermal: Option<Vec<(PathBuf, bool)>>,
     battery: Option<PathBuf>,
-    backlight: Option<PathBuf>,
+    battery_key: Option<(String, String)>,
+    backlight: Option<(String, PathBuf)>,
+    gpu: Option<(String, PathBuf)>,
+    pub(crate) sensors: crate::config::SensorsConfig,
+}
+
+impl MetricPaths {
+    pub(crate) fn with_sensors(sensors: crate::config::SensorsConfig) -> Self {
+        Self {
+            sensors,
+            ..Default::default()
+        }
+    }
 }
 
 /// Slow metrics are refreshed at this cadence, in ticks.
@@ -334,7 +370,11 @@ pub(crate) fn sample_metrics(
     tick: u64,
     paths: &mut MetricPaths,
 ) -> SystemMetrics {
-    let current = if needs.cpu { cpu_sample() } else { None };
+    let current = if needs.cpu {
+        cpu_sample(&paths.sensors.proc_stat)
+    } else {
+        None
+    };
     let cpu = match (*cpu_prev, current) {
         (Some(previous), Some(current)) => cpu_percent(previous, current).map(u32::from),
         _ => None,
@@ -348,14 +388,14 @@ pub(crate) fn sample_metrics(
         ram: if !needs.ram {
             None
         } else if tick.is_multiple_of(RAM_METRIC_TICKS) || tick == 1 {
-            memory_percent_now().map(u32::from)
+            memory_percent_now(&paths.sensors.proc_meminfo).map(u32::from)
         } else {
             previous.ram
         },
         temp: if !needs.temp {
             None
         } else if tick.is_multiple_of(SLOW_METRIC_TICKS) || tick == 1 {
-            temperature_celsius(&mut paths.thermal)
+            temperature_celsius(&mut paths.thermal, &paths.sensors.thermal_dir)
         } else {
             previous.temp
         },
@@ -369,16 +409,37 @@ pub(crate) fn sample_metrics(
         battery: if !needs.battery {
             None
         } else if tick.is_multiple_of(SLOW_METRIC_TICKS) || tick == 1 {
-            battery_percent(&mut paths.battery).map(u32::from)
+            battery_percent(paths, &needs).map(u32::from)
         } else {
             previous.battery
         },
         brightness: if !needs.brightness {
             None
         } else if tick.is_multiple_of(SLOW_METRIC_TICKS) || tick == 1 {
-            brightness_percent(&mut paths.backlight)
+            brightness_percent(paths, &needs)
         } else {
             previous.brightness
+        },
+        gpu: if !needs.gpu {
+            None
+        } else if tick.is_multiple_of(SLOW_METRIC_TICKS) || tick == 1 {
+            gpu_percent(paths, &needs)
+        } else {
+            previous.gpu
+        },
+        cpu_freq: if !needs.cpu_freq {
+            None
+        } else if tick.is_multiple_of(SLOW_METRIC_TICKS) || tick == 1 {
+            cpu_freq_mhz(&paths.sensors.cpu_freq_path)
+        } else {
+            previous.cpu_freq
+        },
+        privacy_camera: if !needs.privacy {
+            false
+        } else if tick.is_multiple_of(SLOW_METRIC_TICKS) || tick == 1 {
+            camera_in_use()
+        } else {
+            previous.privacy_camera
         },
     }
 }
@@ -388,9 +449,9 @@ pub(crate) fn sample_metrics(
 /// Fields are `user nice system idle iowait irq softirq steal ...`. Only the
 /// first eight are summed so guest time is not counted twice. Idle includes
 /// `idle` and `iowait`.
-pub(crate) fn cpu_sample() -> Option<(u64, u64)> {
+pub(crate) fn cpu_sample(path: &str) -> Option<(u64, u64)> {
     let mut line = String::new();
-    BufReader::new(File::open("/proc/stat").ok()?)
+    BufReader::new(File::open(path).ok()?)
         .read_line(&mut line)
         .ok()?;
     let mut fields = line.split_whitespace();
@@ -433,7 +494,7 @@ fn cpu_percent(previous: (u64, u64), current: (u64, u64)) -> Option<u8> {
 /// Prefers a package/CPU thermal zone (`x86_pkg_temp`, `k10temp`, or a zone
 /// whose type mentions `cpu`). If none is present, uses the hottest zone so
 /// the metric still works on other hardware. Missing zones return `None`.
-fn temperature_celsius(cache: &mut Option<Vec<(PathBuf, bool)>>) -> Option<u32> {
+fn temperature_celsius(cache: &mut Option<Vec<(PathBuf, bool)>>, root: &str) -> Option<u32> {
     if let Some(zones) = cache.as_ref() {
         if let Some(degrees) = read_thermal(zones) {
             return Some(degrees);
@@ -441,7 +502,7 @@ fn temperature_celsius(cache: &mut Option<Vec<(PathBuf, bool)>>) -> Option<u32> 
         *cache = None;
     }
 
-    let zones = scan_thermal_zones()?;
+    let zones = scan_thermal_zones(root)?;
     let degrees = read_thermal(&zones);
     *cache = Some(zones);
     degrees
@@ -472,8 +533,8 @@ fn read_thermal(zones: &[(PathBuf, bool)]) -> Option<u32> {
 }
 
 /// Resolves thermal zone paths and their preferred status once.
-fn scan_thermal_zones() -> Option<Vec<(PathBuf, bool)>> {
-    let entries = fs::read_dir("/sys/class/thermal").ok()?;
+fn scan_thermal_zones(root: &str) -> Option<Vec<(PathBuf, bool)>> {
+    let entries = fs::read_dir(root).ok()?;
     let mut zones = Vec::new();
 
     for entry in entries.flatten() {
@@ -512,22 +573,26 @@ fn storage_percent() -> Option<u8> {
     Some(percent.min(100) as u8)
 }
 
-/// Returns the system battery charge percentage, if the machine has one.
-///
-/// Only supplies whose `type` is `Battery` and whose `scope` is `System` are
-/// accepted. This avoids reporting a wireless mouse or keyboard battery as the
-/// system battery. Desktops without a battery return `None`.
-fn battery_percent(cache: &mut Option<PathBuf>) -> Option<u8> {
-    if let Some(path) = cache.as_ref() {
-        if let Some(capacity) = read_battery(path) {
-            return Some(capacity);
-        }
-        *cache = None;
+/// Returns the battery charge percentage for the configured scope/device.
+fn battery_percent(paths: &mut MetricPaths, needs: &MetricNeeds) -> Option<u8> {
+    let key = (
+        needs.battery_scope.clone(),
+        needs.battery_device.clone().unwrap_or_default(),
+    );
+    if paths.battery_key.as_ref() == Some(&key)
+        && let Some(path) = paths.battery.as_ref()
+        && let Some(capacity) = read_battery(path)
+    {
+        return Some(capacity);
     }
-
-    let path = scan_battery()?;
+    let path = scan_battery(
+        &paths.sensors.power_supply_dir,
+        &needs.battery_scope,
+        needs.battery_device.as_deref(),
+    )?;
     let capacity = read_battery(&path);
-    *cache = Some(path);
+    paths.battery = Some(path);
+    paths.battery_key = Some(key);
     capacity
 }
 
@@ -540,21 +605,41 @@ fn read_battery(path: &Path) -> Option<u8> {
         .map(|capacity| capacity.min(100))
 }
 
-/// Resolves the system battery path once.
-/// Returns backlight brightness as a rounded percentage, like the battery
-/// reader: resolve the device once, then read two small files per sample.
-fn brightness_percent(cache: &mut Option<PathBuf>) -> Option<u32> {
-    if let Some(path) = cache.as_ref() {
-        if let Some(percent) = read_brightness(path) {
-            return Some(percent);
+/// Resolves a battery by scope/device under the configured power-supply root.
+fn scan_battery(root: &str, scope: &str, device: Option<&str>) -> Option<PathBuf> {
+    let entries = fs::read_dir(root).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Some(name) = device
+            && path.file_name().is_none_or(|n| n != name)
+        {
+            continue;
         }
-        *cache = None;
+        let is_battery =
+            fs::read_to_string(path.join("type")).is_ok_and(|kind| kind.trim() == "Battery");
+        if !is_battery && device.is_none() {
+            continue;
+        }
+        let is_system = fs::read_to_string(path.join("scope"))
+            .map(|scope| scope.trim() == "System")
+            .unwrap_or(true);
+        let scope_ok = match scope {
+            "any" => true,
+            "device" => !is_system,
+            _ => is_system,
+        };
+        if scope_ok && path.join("capacity").exists() {
+            return Some(path);
+        }
     }
+    None
+}
 
-    let path = scan_backlight()?;
-    let percent = read_brightness(&path);
-    *cache = Some(path);
-    percent
+/// Returns backlight brightness as a rounded percentage for the configured
+/// device (first found when unset).
+fn brightness_percent(paths: &mut MetricPaths, needs: &MetricNeeds) -> Option<u32> {
+    let path = resolve_backlight(paths, needs.brightness_device.as_deref())?;
+    read_brightness(&path)
 }
 
 fn read_brightness(path: &Path) -> Option<u32> {
@@ -574,11 +659,10 @@ fn read_brightness(path: &Path) -> Option<u32> {
     Some(((current as u64 * 100 + max as u64 / 2) / max as u64).min(100) as u32)
 }
 
-/// Resolves the first usable backlight device once.
 /// Adjusts backlight brightness by `delta` percent (writes sysfs when
 /// permitted) and returns the new percentage.
 pub(crate) fn adjust_brightness(paths: &mut MetricPaths, delta: i32) -> Option<u32> {
-    let path = paths.backlight.clone().or_else(scan_backlight)?;
+    let path = resolve_backlight(paths, None)?;
     let current: u32 = fs::read_to_string(path.join("brightness"))
         .ok()?
         .trim()
@@ -596,14 +680,19 @@ pub(crate) fn adjust_brightness(paths: &mut MetricPaths, delta: i32) -> Option<u
     let new_pct = (pct + delta).clamp(0, 100);
     let new_raw = (new_pct as u64 * max as u64 / 100) as u32;
     fs::write(path.join("brightness"), new_raw.to_string()).ok()?;
-    paths.backlight = Some(path);
     Some(new_pct as u32)
 }
 
-fn scan_backlight() -> Option<PathBuf> {
-    let entries = fs::read_dir("/sys/class/backlight").ok()?;
+/// Resolves a backlight device (by name when given) under the configured root.
+fn scan_backlight(root: &str, device: Option<&str>) -> Option<PathBuf> {
+    let entries = fs::read_dir(root).ok()?;
     for entry in entries.flatten() {
         let path = entry.path();
+        if let Some(name) = device
+            && path.file_name().is_none_or(|n| n != name)
+        {
+            continue;
+        }
         if path.join("brightness").exists() && path.join("max_brightness").exists() {
             return Some(path);
         }
@@ -611,27 +700,100 @@ fn scan_backlight() -> Option<PathBuf> {
     None
 }
 
-fn scan_battery() -> Option<PathBuf> {
-    let entries = fs::read_dir("/sys/class/power_supply").ok()?;
+fn resolve_backlight(paths: &mut MetricPaths, device: Option<&str>) -> Option<PathBuf> {
+    let want = device.unwrap_or_default().to_string();
+    if let Some((name, path)) = &paths.backlight
+        && *name == want
+        && read_brightness(path).is_some()
+    {
+        return Some(path.clone());
+    }
+    let path = scan_backlight(&paths.sensors.backlight_dir, device)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    paths.backlight = Some((name, path.clone()));
+    Some(path)
+}
 
+/// GPU busy percent from the first AMD DRM card exposing
+/// `gpu_busy_percent` (other vendors report None; use `exec:` there).
+fn gpu_percent(paths: &mut MetricPaths, needs: &MetricNeeds) -> Option<u32> {
+    let want = needs.gpu_device.clone().unwrap_or_default();
+    let path = match &paths.gpu {
+        Some((name, p)) if *name == want => p.clone(),
+        _ => {
+            let found = scan_gpu(&paths.sensors.drm_dir, needs.gpu_device.as_deref())?;
+            let name = found
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string();
+            paths.gpu = Some((name, found.clone()));
+            found
+        }
+    };
+    fs::read_to_string(path.join("gpu_busy_percent"))
+        .ok()?
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .map(|v| v.min(100))
+}
+
+fn scan_gpu(root: &str, device: Option<&str>) -> Option<PathBuf> {
+    let entries = fs::read_dir(root).ok()?;
     for entry in entries.flatten() {
         let path = entry.path();
-
-        let is_battery =
-            fs::read_to_string(path.join("type")).is_ok_and(|kind| kind.trim() == "Battery");
-        if !is_battery {
+        if let Some(name) = device
+            && path.file_name().is_none_or(|n| n != name)
+        {
             continue;
         }
-
-        let is_system = fs::read_to_string(path.join("scope"))
-            .map(|scope| scope.trim() == "System")
-            .unwrap_or(true);
-        if is_system && path.join("capacity").exists() {
-            return Some(path);
+        let dev = path.join("device");
+        if dev.join("gpu_busy_percent").exists() {
+            return Some(dev);
         }
     }
-
     None
+}
+
+/// Current CPU frequency in MHz from the configured cpufreq path.
+fn cpu_freq_mhz(path: &str) -> Option<u32> {
+    let khz: u32 = fs::read_to_string(path).ok()?.trim().parse().ok()?;
+    Some((khz + 500) / 1000)
+}
+
+/// True when any process holds a `/dev/video*` device open. Bounded scan;
+/// runs only on the slow tick when a privacy module exists.
+fn camera_in_use() -> bool {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return false;
+    };
+    let mut checked = 0usize;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        checked += 1;
+        if checked > 1024 {
+            break;
+        }
+        let Ok(fds) = fs::read_dir(entry.path().join("fd")) else {
+            continue;
+        };
+        for fd in fds.flatten() {
+            if let Ok(target) = fd.path().read_link()
+                && target.to_string_lossy().starts_with("/dev/video")
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]

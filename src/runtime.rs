@@ -61,6 +61,7 @@ fn apply_config(state: &mut State, next: config::Config, qh: &wayland_client::Qu
 
     state.clock = clock_signature(&state.config.runtime_modules);
     state.clock_cache.clear();
+    state.metric_paths.sensors = state.config.sensors.clone();
     state.tick_interval = tick_interval(&state.config.runtime_modules);
     state.metrics_tick = 0;
     state
@@ -157,6 +158,8 @@ fn push_history(state: &mut State) {
         state.metrics.storage,
         state.metrics.battery,
         state.metrics.brightness,
+        state.metrics.gpu,
+        state.metrics.cpu_freq,
     ];
 
     for (history, value) in state.histories.iter_mut().zip(values) {
