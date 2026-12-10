@@ -1,6 +1,6 @@
 pkgbase = hyprrust-bar
 	pkgdesc = A small, resource-conscious Wayland status bar for Hyprland
-	pkgver = 0.2.0
+	pkgver = 0.2.1
 	pkgrel = 1
 	url = https://github.com/enderrust/hyprrust
 	arch = x86_64
@@ -11,7 +11,7 @@ pkgbase = hyprrust-bar
 	depends = harfbuzz
 	depends = libpulse
 	optdepends = networkmanager: NetworkManager network module
-	source = hyprrust-bar-0.2.0.tar.gz::https://github.com/enderrust/hyprrust/archive/refs/tags/v0.2.0.tar.gz
-	sha256sums = 7c8dcbd3cd0e51c8561497d158ac6cf70ee13137d24d707673b3feeaff5ad070
+	source = hyprrust-bar-0.2.1.tar.gz::https://github.com/enderrust/hyprrust/archive/refs/tags/v0.2.1.tar.gz
+	sha256sums = 27416407b34850e79fd7229c14dabb92b299fbfd691b158e92d505b1857ddd36
 
 pkgname = hyprrust-bar
