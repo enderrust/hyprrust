@@ -177,8 +177,7 @@ impl SystemBus {
         let Some(path) = self.login_session_path() else {
             return;
         };
-        let mut body = wire::body_string("backlight");
-        body.extend(wire::body_string(device));
+        let mut body = wire::body_two_strings("backlight", device);
         body.extend(wire::body_u32(raw));
         let _ = self.bus.call(&Call {
             destination: "org.freedesktop.login1",

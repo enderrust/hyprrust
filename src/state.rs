@@ -141,6 +141,8 @@ pub(crate) struct PanelState {
 /// Pointer position and hover flags for the bar/panel surfaces.
 pub(crate) struct InputState {
     pub(crate) keyboard: Option<wl_keyboard::WlKeyboard>,
+    /// Layout-correct key text from the compositor keymap, when live.
+    pub(crate) xkb: Option<crate::xkb::Xkb>,
     pub(crate) pointer_x: f64,
     pub(crate) pointer_y: f64,
     pub(crate) pointer_on_bar: bool,

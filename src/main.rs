@@ -41,6 +41,7 @@ mod text;
 mod wayland;
 mod widget;
 mod wire;
+mod xkb;
 
 use std::{error::Error, io, time::Instant};
 
@@ -67,6 +68,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     {
         let args: Vec<String> = std::env::args().collect();
         match args.get(1).map(|s| s.as_str()) {
+            Some("--version" | "-V") => {
+                println!("hyprrust {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
             Some("check") => {
                 let path = args
                     .get(2)
@@ -225,6 +230,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         },
         input: crate::state::InputState {
             keyboard: None,
+            xkb: None,
             pointer_x: -1.0,
             pointer_y: -1.0,
             pointer_on_bar: false,

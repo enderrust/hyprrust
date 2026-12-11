@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-11
+
+- Launcher typing is layout-correct: text comes from the compositor
+  keymap via libxkbcommon (hand-written FFI, like libpulse), so DE
+  and other layouts type what the keycap says. The hardcoded US
+  table remains only as a no-keymap fallback.
+- Fix clicks/panel anchoring at output scale > 1 (fractional or
+  integer): hitboxes are now normalized by the full buffer scale,
+  not just the supersample factor.
+- Tray: items registered before the bar starts now appear (watcher
+  enumeration at startup/reconnect); context menus parse correctly
+  against real Qt/Steam replies.
+- Fix malformed two-string D-Bus bodies (misaligned second string
+  made the broker drop the connection): tray enumeration and the
+  logind `SetBrightness` fallback both used concatenations.
+- Notifications: when another daemon owns
+  `org.freedesktop.Notifications`, no passive count is shown (it
+  could not be backed by listable notifications and never decremented).
+- `hyprrust --version` prints the version instead of launching the bar.
+- Vertical bars wrap CONFIG ERROR text instead of truncating it.
+
 ## [0.3.1] - 2026-12-11
 
 - Fix launcher/panel keyboard: wl_keyboard delivers raw evdev

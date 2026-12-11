@@ -133,6 +133,25 @@ impl DbusMonitor {
                         message.kind == wire::METHOD_RETURN
                             && self.apply_tray_menu_reply(&key, parent, message)
                     }
+                    Some(SessionPending::TrayList) => {
+                        if message.kind != wire::METHOD_RETURN {
+                            false
+                        } else {
+                            let mut reader = wire::Reader::new(&message.body, message.big_endian);
+                            match reader.variant() {
+                                Some(wire::Basic::Texts(keys)) => {
+                                    let keys: Vec<String> =
+                                        keys.iter().map(|k| k.to_string()).collect();
+                                    let mut changed = false;
+                                    for key in &keys {
+                                        changed |= self.register_tray_item(key);
+                                    }
+                                    changed
+                                }
+                                _ => false,
+                            }
+                        }
+                    }
                     None => false,
                 }
             }
@@ -490,6 +509,32 @@ impl DbusMonitor {
 
     /// Starts a dbusmenu fetch for the tray item at `index` (right-click).
     /// The reply is delivered via `take_tray_menu` on a later pump.
+    /// Asks the watcher which items already exist (startup/reconnect):
+    /// items registered before we became a host never re-signal.
+    pub(crate) fn enumerate_tray(&mut self) {
+        let Some(bus) = self.session.as_mut() else {
+            return;
+        };
+        let body = wire::body_two_strings(
+            "org.kde.StatusNotifierWatcher",
+            "RegisteredStatusNotifierItems",
+        );
+        match bus.call(&Call {
+            destination: "org.kde.StatusNotifierWatcher",
+            path: "/StatusNotifierWatcher",
+            interface: "org.freedesktop.DBus.Properties",
+            member: "Get",
+            signature: "ss",
+            body,
+        }) {
+            Ok(serial) => {
+                self.session_pending
+                    .insert(serial, SessionPending::TrayList);
+            }
+            Err(error) => eprintln!("Hyprrust: tray enumeration failed: {error}"),
+        }
+    }
+
     pub(crate) fn request_tray_menu(&mut self, index: usize) {
         let Some(entry) = self
             .tray_entries
@@ -584,6 +629,7 @@ impl DbusMonitor {
 
     fn apply_tray_menu_reply(&mut self, key: &str, parent_id: i32, message: &Message) -> bool {
         let Some(nodes) = parse_menu_layout(&message.body, message.big_endian) else {
+            eprintln!("Hyprrust: tray menu parse failed");
             return false;
         };
         let Some(entry) = self.tray_entries.iter().find(|e| e.key == key) else {
@@ -888,10 +934,19 @@ pub(crate) struct MenuNode {
     pub(crate) visible: bool,
 }
 
-/// Parses a dbusmenu `GetLayout` reply `(revision, root, children[])`
-/// into a flat node list (root first, then descendants in wire order).
+/// Parses a dbusmenu `GetLayout` reply `(revision, root)` where each
+/// node is `(id, properties, children)` and children are variants of
+/// the same struct, recursively. Returns a flat node list.
 fn parse_menu_layout(body: &[u8], big_endian: bool) -> Option<Vec<MenuNode>> {
-    fn read_node(reader: &mut Reader<'_>) -> Option<MenuNode> {
+    fn read_node(
+        reader: &mut Reader<'_>,
+        depth: usize,
+        out: &mut Vec<MenuNode>,
+        children_align: usize,
+    ) -> Option<MenuNode> {
+        if depth > 32 || out.len() > 256 {
+            return None;
+        }
         reader.align(8)?;
         let id = reader.i32()?;
         let props = reader.dict()?;
@@ -905,27 +960,41 @@ fn parse_menu_layout(body: &[u8], big_endian: bool) -> Option<Vec<MenuNode>> {
             match (k.as_str(), v) {
                 ("label", Basic::Text(text)) => node.label = cap_device_label(text),
                 ("visible", Basic::Bool(b)) => node.visible = *b,
-                ("children-display", Basic::Ints(ids)) => {
-                    node.children.clone_from(ids);
-                }
                 _ => {}
             }
         }
-        Some(node)
-    }
-    let mut reader = wire::Reader::new(body, big_endian);
-    let _revision = reader.u32()?;
-    let mut nodes = vec![read_node(&mut reader)?];
-    reader.align(8)?;
-    let len = reader.u32()? as usize;
-    let end = reader.pos().checked_add(len)?;
-    while reader.pos() < end {
-        nodes.push(read_node(&mut reader)?);
-        if nodes.len() > 128 {
+        // Children: `av` of variant-wrapped `(ia{sv}av)` structs.
+        // Array-length alignment is 4 in Qt-marshaled replies (the
+        // variant element alignment is 1, writers pad to 4); the
+        // caller retries with 8 for other writers.
+        reader.align(children_align)?;
+        let len = reader.u32()? as usize;
+        let end = reader.pos().checked_add(len)?;
+        while reader.pos() < end {
+            if reader.signature() != Some("(ia{sv}av)") {
+                return None;
+            }
+            let child = read_node(reader, depth + 1, out, children_align)?;
+            node.children.push(child.id);
+        }
+        if reader.pos() != end {
             return None;
         }
+        out.push(node.clone());
+        Some(node)
     }
-    (reader.pos() == end).then_some(nodes)
+    for children_align in [4usize, 8] {
+        let mut reader = wire::Reader::new(body, big_endian);
+        reader.u32()?;
+        let mut nodes = Vec::new();
+        if read_node(&mut reader, 0, &mut nodes, children_align).is_some()
+            && reader.pos() <= body.len()
+            && !nodes.is_empty()
+        {
+            return Some(nodes);
+        }
+    }
+    None
 }
 
 /// Flattens the children of `parent_id` depth-first (depth cap 3),
@@ -1077,6 +1146,58 @@ mod tests {
         buf.push(0);
     }
     /// Writes an `a{sv}` dict at the cursor (len placeholder, pad 8, entries).
+
+    #[test]
+    fn menu_layout_parses_nested_variants() {
+        // Qt-layout GetLayout reply: revision, root struct, children as
+        // variants of (ia{sv}av); children array length 4-aligned.
+        fn put_dict_str(buf: &mut Vec<u8>, entries: &[(&str, &str)]) {
+            pad(buf, 8);
+            let len_at = buf.len();
+            put_u32(buf, 0);
+            for (k, v) in entries {
+                pad(buf, 8);
+                put_str(buf, k);
+                put_sig(buf, "s");
+                put_str(buf, v);
+            }
+            let len = (buf.len() - len_at - 4) as u32;
+            buf[len_at..len_at + 4].copy_from_slice(&len.to_le_bytes());
+        }
+        fn put_node(
+            buf: &mut Vec<u8>,
+            id: u32,
+            entries: &[(&str, &str)],
+            children: &[(u32, &str)],
+        ) {
+            pad(buf, 8);
+            put_u32(buf, id);
+            put_dict_str(buf, entries);
+            pad(buf, 4);
+            let len_at = buf.len();
+            put_u32(buf, 0);
+            for (cid, label) in children {
+                put_sig(buf, "(ia{sv}av)");
+                put_node(buf, *cid, &[("label", label)], &[]);
+            }
+            let len = (buf.len() - len_at - 4) as u32;
+            buf[len_at..len_at + 4].copy_from_slice(&len.to_le_bytes());
+        }
+        let mut body: Vec<u8> = Vec::new();
+        put_u32(&mut body, 7);
+        put_node(
+            &mut body,
+            0,
+            &[("children-display", "submenu")],
+            &[(2, "Child"), (3, "Second")],
+        );
+        let nodes = parse_menu_layout(&body, false).expect("parse");
+        let root = nodes.iter().find(|n| n.id == 0).unwrap();
+        assert_eq!(root.children, vec![2, 3]);
+        let child = nodes.iter().find(|n| n.id == 2).unwrap();
+        assert_eq!(child.label, "Child");
+        assert!(nodes.iter().any(|n| n.id == 3 && n.label == "Second"));
+    }
 
     #[test]
     fn metadata_parses_title_and_artist() {
