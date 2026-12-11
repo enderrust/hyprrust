@@ -40,6 +40,17 @@ impl BusNeeds {
     pub(crate) fn from_config(config: &crate::config::Config) -> Self {
         use crate::config::ModuleKind;
         let mut needs = Self::default();
+        fn flag_source(source: &str, needs: &mut BusNeeds) {
+            if source.starts_with("media.") {
+                needs.media = true;
+            } else if source.starts_with("notifications.") {
+                needs.notifications = true;
+            } else if source.starts_with("bluetooth.") {
+                needs.bluetooth = true;
+            } else if source.starts_with("network.") {
+                needs.network = true;
+            }
+        }
         for module in &config.runtime_modules {
             match module.kind {
                 ModuleKind::Bluetooth => needs.bluetooth = true,
@@ -47,6 +58,25 @@ impl BusNeeds {
                 ModuleKind::Media => needs.media = true,
                 ModuleKind::Tray => needs.tray = true,
                 ModuleKind::Network => needs.network = true,
+                _ => {}
+            }
+            // Generic source= modules need the same workers as typed ones.
+            if let Some(source) = module.source.as_deref() {
+                flag_source(source, &mut needs);
+            }
+        }
+        for popup in &config.popups {
+            match popup.source.trim() {
+                "media" => needs.media = true,
+                "notifications" => needs.notifications = true,
+                "bluetooth" => needs.bluetooth = true,
+                // Control toggles drive network/bluetooth/audio state and
+                // read the notifications silent flag.
+                "control" => {
+                    needs.network = true;
+                    needs.bluetooth = true;
+                    needs.notifications = true;
+                }
                 _ => {}
             }
         }

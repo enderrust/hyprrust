@@ -183,7 +183,7 @@ pub(crate) fn module_content(
             data.clock_cache
                 .get(format)
                 .cloned()
-                .unwrap_or_else(|| crate::metrics::format_clock(format)),
+                .unwrap_or_else(|| crate::metrics::format_clock_with(format, data.clock_fallback)),
         ),
         ModuleKind::Cpu => metric(format, data.metrics.cpu, module.hide_if_missing),
         ModuleKind::Ram => metric(format, data.metrics.ram, module.hide_if_missing),
@@ -370,6 +370,7 @@ fn source_content(
         "sys.temp" => data.metrics.temp,
         "sys.storage" => data.metrics.storage,
         "sys.battery" => data.metrics.battery,
+        "sys.brightness" => data.metrics.brightness,
         "sys.gpu" => data.metrics.gpu,
         "sys.cpu_freq" => data.metrics.cpu_freq,
         "wm.workspace" => return Some(fill(format, &[("name", data.workspace)])),
@@ -377,12 +378,9 @@ fn source_content(
         "wm.class" => return Some(fill(format, &[("class", data.window_class)])),
         _ => {
             if source == "clock" {
-                return Some(
-                    data.clock_cache
-                        .get(format)
-                        .cloned()
-                        .unwrap_or_else(|| crate::metrics::format_clock(format)),
-                );
+                return Some(data.clock_cache.get(format).cloned().unwrap_or_else(|| {
+                    crate::metrics::format_clock_with(format, data.clock_fallback)
+                }));
             }
             if source.starts_with("audio.") {
                 // QS-style muted indicator: only exists while muted.

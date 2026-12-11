@@ -15,10 +15,6 @@ use crate::config::{ModuleConfig, ModuleKind};
 ///
 /// Uses libc directly to avoid a date/time crate. If the pattern or
 /// `localtime_r` fails, returns a fixed placeholder so the bar keeps rendering.
-pub(crate) fn format_clock(format: &str) -> String {
-    format_clock_with(format, "--:--:--")
-}
-
 pub(crate) fn format_clock_with(format: &str, fallback: &str) -> String {
     if format.is_empty() {
         return String::new();
@@ -55,16 +51,25 @@ pub(crate) fn format_clock_with(format: &str, fallback: &str) -> String {
 }
 
 /// Formats every configured clock module, joined into one change signature.
-pub(crate) fn clock_signature(modules: &[crate::config::ModuleConfig]) -> String {
+pub(crate) fn clock_signature(modules: &[crate::config::ModuleConfig], fallback: &str) -> String {
     let mut signature = String::new();
     for module in modules
         .iter()
         .filter(|module| module.kind == crate::config::ModuleKind::Clock)
     {
-        signature.push_str(&format_clock(module.text_format()));
+        signature.push_str(&format_clock_with(module.text_format(), fallback));
         signature.push('\0');
     }
     signature
+}
+
+/// First configured `device=` for a metric kind (backlight actions).
+pub(crate) fn device_for(modules: &[ModuleConfig], kind: MetricKind) -> Option<&str> {
+    modules
+        .iter()
+        .find(|m| MetricKind::of(m) == Some(kind))
+        .and_then(|m| m.device.as_deref())
+        .filter(|d| !d.is_empty())
 }
 
 /// Reads `/proc/meminfo` and returns used memory as a percentage.
@@ -314,11 +319,39 @@ impl MetricNeeds {
                 Some(Ram) => needs.ram = true,
                 Some(Temp) => needs.temp = true,
                 Some(Storage) => needs.storage = true,
-                Some(Battery) => needs.battery = true,
-                Some(Brightness) => needs.brightness = true,
-                Some(Gpu) => needs.gpu = true,
+                Some(Battery) => {
+                    needs.battery = true;
+                    // First configured device/scope wins (single sample path).
+                    if needs.battery_device.is_none() {
+                        needs.battery_device = module.device.clone();
+                    }
+                    if needs.battery_scope.is_empty() {
+                        needs.battery_scope = module.battery_scope.clone().unwrap_or_default();
+                    }
+                }
+                Some(Brightness) => {
+                    needs.brightness = true;
+                    if needs.brightness_device.is_none() {
+                        needs.brightness_device = module.device.clone();
+                    }
+                }
+                Some(Gpu) => {
+                    needs.gpu = true;
+                    if needs.gpu_device.is_none() {
+                        needs.gpu_device = module.device.clone();
+                    }
+                }
                 Some(CpuFreq) => needs.cpu_freq = true,
-                None => {}
+                None => {
+                    if module.kind == ModuleKind::Privacy
+                        || module
+                            .source
+                            .as_deref()
+                            .is_some_and(|s| s.starts_with("privacy."))
+                    {
+                        needs.privacy = true;
+                    }
+                }
             }
         }
         needs
@@ -669,8 +702,11 @@ fn read_brightness(path: &Path) -> Option<u32> {
 }
 
 /// Current backlight state: (device name, current raw, max raw).
-pub(crate) fn backlight_state(paths: &mut MetricPaths) -> Option<(String, u32, u32)> {
-    let path = resolve_backlight(paths, None)?;
+pub(crate) fn backlight_state(
+    paths: &mut MetricPaths,
+    device: Option<&str>,
+) -> Option<(String, u32, u32)> {
+    let path = resolve_backlight(paths, device)?;
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -690,8 +726,12 @@ pub(crate) fn backlight_state(paths: &mut MetricPaths) -> Option<(String, u32, u
 
 /// Adjusts backlight brightness by `delta` percent (writes sysfs when
 /// permitted) and returns the new percentage.
-pub(crate) fn adjust_brightness(paths: &mut MetricPaths, delta: i32) -> Option<u32> {
-    let path = resolve_backlight(paths, None)?;
+pub(crate) fn adjust_brightness(
+    paths: &mut MetricPaths,
+    device: Option<&str>,
+    delta: i32,
+) -> Option<u32> {
+    let path = resolve_backlight(paths, device)?;
     let current: u32 = fs::read_to_string(path.join("brightness"))
         .ok()?
         .trim()
@@ -892,11 +932,11 @@ mod tests {
 
     #[test]
     fn clock_format_uses_strftime() {
-        let value = format_clock("%H:%M:%S");
+        let value = format_clock_with("%H:%M:%S", "--:--:--");
         assert_eq!(value.len(), 8);
         assert!(value.as_bytes()[2] == b':' && value.as_bytes()[5] == b':');
-        assert_eq!(format_clock("%H:%M").len(), 5);
-        assert_eq!(format_clock(""), "");
+        assert_eq!(format_clock_with("%H:%M", "--:--:--").len(), 5);
+        assert_eq!(format_clock_with("", "--:--:--"), "");
     }
 
     #[test]

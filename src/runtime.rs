@@ -61,7 +61,10 @@ fn apply_config(state: &mut State, next: config::Config, qh: &wayland_client::Qu
         state.text.set_font(&state.config.font);
     }
 
-    state.clock = clock_signature(&state.config.runtime_modules);
+    state.clock = clock_signature(
+        &state.config.runtime_modules,
+        &state.config.font.clock_fallback,
+    );
     state.clock_cache.clear();
     state.metric_paths.sensors = state.config.sensors.clone();
     state.tick_interval = tick_interval(&state.config.runtime_modules);
@@ -354,7 +357,10 @@ pub fn run(
                 .iter()
                 .any(|module| module.kind == config::ModuleKind::Clock)
             {
-                let updated_clock = clock_signature(&state.config.runtime_modules);
+                let updated_clock = clock_signature(
+                    &state.config.runtime_modules,
+                    &state.config.font.clock_fallback,
+                );
                 if updated_clock != state.clock {
                     state.clock = updated_clock;
                     state.dirty = true;
@@ -362,9 +368,13 @@ pub fn run(
                 for module in &state.config.runtime_modules {
                     if module.kind == config::ModuleKind::Clock {
                         let fmt = module.text_format();
-                        state
-                            .clock_cache
-                            .insert(fmt.to_string(), crate::metrics::format_clock(fmt));
+                        state.clock_cache.insert(
+                            fmt.to_string(),
+                            crate::metrics::format_clock_with(
+                                fmt,
+                                &state.config.font.clock_fallback,
+                            ),
+                        );
                     }
                 }
             }
