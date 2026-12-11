@@ -219,6 +219,10 @@ impl WorkspaceMonitor {
                 changed = true;
             }
             self.info.urgent.retain(|entry| entry != &name);
+            // focusedmon does not fire on same-monitor switches, so the
+            // per-monitor active map (and fullscreen map) would go stale;
+            // rebuild both from a status query on every switch.
+            self.resync = true;
             return changed;
         }
 
