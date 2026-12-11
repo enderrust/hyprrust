@@ -52,6 +52,27 @@ The file is checked once per second while the bar runs.
 The tested Hyprland version needs `overlay` for the bar to receive pointer
 input.
 
+## Wallpaper
+
+`[wallpaper]` draws one static background image per output on a
+background layer (namespace `hyprrust-wallpaper`, no exclusive zone,
+no input). PNG and JPEG are supported; the image is center-cropped
+to fill the output at load time and one frame per output is kept.
+Changing the path swaps frames live on reload. Animated wallpapers
+are out of scope — run `linux-wallpaperengine` as its own process.
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `path` | string | unset | Image file; relative to the config directory, `~/` expands. A missing file is a config error. |
+
+Per-output overrides use `wallpaper =` inside `[[output]]` (empty
+string disables wallpaper on that output).
+
+```toml
+[wallpaper]
+path = "~/Pictures/Wallpapers/photo.jpg"
+```
+
 ## Font
 
 `[font]` sets the base style. Modules can override size and weight.
@@ -239,6 +260,12 @@ An action is one of:
   re-login.
 - `idle:toggle` toggles the Wayland idle inhibitor (also the default
   left-click behavior of the `idle` module).
+- `screenshot`, `screenshot:edit`, `screenshot:full`,
+  `screenshot:full-edit` capture with `grim` (region via `slurp`, or
+  full screen), optionally open the result in `satty`, save to
+  `$XDG_PICTURES_DIR/Screenshots` (default `~/Pictures/Screenshots`),
+  and copy it to the clipboard. Also reachable from keybinds via
+  `hyprrust screenshot [--edit] [--full]`.
 
 Built-in module types include `brightness`, `network`, `audio`, `mic`,
 `media`, `tray`, `submap`, `keyboard`, `idle`, `privacy`, `gpu`, and
@@ -251,7 +278,7 @@ notification actions, Esc closes.
 Per-output overrides use `[[output]]` blocks with `name` plus any of:
 `width`, `height`, `position`, `align`, `margin_x`, `margin_y`, `padding`,
 `gap`, `radius`, `exclusive_zone`, `background`, `border_width`,
-`border_color` (other `[bar]` keys such as `layer`/`supersample` are not
+`border_color`, `wallpaper` (other `[bar]` keys such as `layer`/`supersample` are not
 per-output and are rejected). Sensor roots live in `[sensors]`
 (`thermal_dir`, `power_supply_dir`, `backlight_dir`, `drm_dir`,
 `proc_stat`, `proc_meminfo`, `cpu_freq_path`). Battery modules accept
@@ -307,7 +334,7 @@ layout and colors (`title`, `format`, `padding_x`, `max_rows`, `radius`,
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `name` | string | Name referenced by a module's `popup` or `toggle_popup:<name>` |
-| `source` | string | `bluetooth`, `exec:<command>`, `static`, `notifications`, `media` (now-playing card), `volume`/`brightness` (OSDs), `calendar`, `control` (toggles), or `launcher` (application search) |
+| `source` | string | `bluetooth`, `exec:<command>`, `static`, `notifications`, `media` (now-playing card), `volume`/`brightness` (OSDs), `calendar`, `control` (toggles), `launcher` (application search), `clipboard` (cliphist history), or `network` (Wi-Fi access points) |
 | `interval` | integer | `exec:` refresh period in seconds; default `30` |
 | `lines` | array | Rows for `source = "static"`; label templates (aligned with `rows`, `{value}` = live value) for `control`; 12 month names + optional weekday header for `calendar` |
 | `rows` | array | `control` only: row keys in display order (any subset/order): `volume`, `volume-down`, `volume-up`, `brightness`, `brightness-down`, `brightness-up`, `wifi`, `bluetooth`, `idle`, `notifications` |
@@ -318,6 +345,7 @@ layout and colors (`title`, `format`, `padding_x`, `max_rows`, `radius`,
 | `rescan_secs` | integer | `launcher` only: catalogue rescan age in seconds; default `30` |
 | `max_query_chars` | integer | `launcher` only: query length cap; default `64` |
 | `terminal_template` | string | `launcher` only: shell template for `Terminal=true` entries; `{cmd}` is the quoted argv (e.g. `"wezterm start {cmd}"`) |
+| `max_clips` | integer | `clipboard` only: history entries kept; default `50`, clamped 1–500 |
 | `week_start` | string | `calendar` only: `"monday"` (default) or `"sunday"` |
 | `today_format` | string | `calendar` only: today marker template; `{day}` is the day number (default `"[{day}]"`) |
 
@@ -352,6 +380,21 @@ launches it directly (field codes stripped, `Terminal=true` goes through
 the `terminal` key, `$TERMINAL`, or the first terminal on PATH). Arrow
 keys move the selection, Backspace edits, Esc closes. Give it `max_rows`
 of 12 or more. The built-in name `launcher` works without defining a popup.
+
+The `clipboard` source lists `cliphist` history (populated on open,
+`max_clips` rows). Enter or click restores that entry to the
+clipboard (`cliphist decode <id> | wl-copy`) and closes. Ingest is
+external: run `wl-paste --watch cliphist store` yourself (one-shot
+watchers, e.g. a session service). The built-in name `clipboard`
+works without defining a popup and needs no trigger module, so
+`hyprrust toggle-popup clipboard` works from a keybind alone. Give
+it `max_rows` of 12 or more if you want more than the default rows.
+
+The `network` source lists NetworkManager access points (strongest
+per SSID). Enter or click on an open network joins it; on a secured
+network it opens a masked password prompt (type, Enter submits,
+Esc cancels). The built-in name `network` works without defining a
+popup and needs no trigger module.
 
 The `control` source builds toggle rows from live state. Its display
 order and labels are configuration: `rows` picks keys in any order, and
@@ -594,3 +637,8 @@ Starter templates live in `examples/widgets/` (`blank`, `scaffold`,
   bind = SUPER, SPACE, exec, hyprrust toggle-popup launcher
   bind = SUPER, C, exec, hyprrust toggle-popup dashboard
   ```
+
+- `hyprrust screenshot [--edit] [--full]` — run the screenshot action
+  (grim/slurp/satty) in the running bar. Region captures prompt with
+  `slurp`; the file lands in `$XDG_PICTURES_DIR/Screenshots` and on
+  the clipboard.

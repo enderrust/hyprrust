@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+- New `clipboard` popup source: `cliphist` history populated on open
+  (bounded by `max_clips`, default 50); Enter/click restores the entry
+  via `cliphist decode | wl-copy`. Works from `hyprrust toggle-popup
+  clipboard` with no trigger module.
+- New `network` popup source: NetworkManager access points (strongest
+  per SSID); open networks join directly, secured networks prompt for
+  a password and join via `AddAndActivateConnection`.
+- New `screenshot` pointer action and `hyprrust screenshot [--edit]
+  [--full]` CLI: grim (+ slurp region), optional satty edit, saved to
+  `$XDG_PICTURES_DIR/Screenshots` and copied to the clipboard.
+- `[wallpaper] path`: static background layer per output (PNG via the
+  hand-rolled decoder, JPEG via `zune-jpeg`), fill-cropped at decode,
+  one frame per output, swapped live on reload; `[[output]] wallpaper`
+  overrides per output.
 - `[bar] auto_hide_fullscreen`: hide the bar (releasing its exclusive
   zone) while a fullscreen window is active on its output.
 

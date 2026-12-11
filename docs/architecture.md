@@ -19,7 +19,7 @@ One binary crate, 27 modules in `src/main.rs`:
 - Drawing: `draw.rs`, `layout.rs`, `paint.rs`, `text.rs` (FreeType/HarfBuzz FFI, capped caches)
 - Config/content: `config/`, `widget.rs`, `content.rs`, `metrics.rs`, `hypr.rs`, `actions.rs`
 - Buses: `bus.rs`, `wire.rs` (hand-rolled D-Bus), `dbus.rs` (monitor core, reconnect), `session.rs` (notifications/MPRIS/tray), `system.rs` (BlueZ/NetworkManager/logind), `audio.rs` (libpulse worker)
-- Features: `panel.rs` (popups/OSD/control/calendar), `launcher.rs`, `ipc.rs` (toggle-popup socket), `xkb.rs` (libxkbcommon FFI), `png.rs` (preview/tray decode)
+- Features: `panel.rs` (popups/OSD/control/calendar), `launcher.rs`, `clipboard.rs` (cliphist popup), `wallpaper.rs` (background layer), `ipc.rs` (toggle-popup socket), `xkb.rs` (libxkbcommon FFI), `png.rs` (preview/tray decode)
 
 ## 1. Architectural goals
 
@@ -636,6 +636,9 @@ tick, metrics sample, render, font scan) exceeding `n` ms.
   for CJK/emoji; subsequent frames use fallback faces.
 - **Font file read on reload**: `font.path` is read synchronously when the
   config changes (local file, user-controlled size).
+- **Wallpaper decode on reload/output change**: the configured image is
+  decoded and fill-cropped synchronously (bounded: 32 MiB file, 12 MP),
+  then only the cropped frame per output is retained.
 - **Hyprland resync queries**: rename/create/monitor events and socket
   reconnects trigger `workspace_status()` — up to six short IPC queries,
   each with a 250 ms read timeout. Rare (user-driven events only).

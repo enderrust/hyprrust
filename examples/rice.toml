@@ -284,3 +284,41 @@ padding_y = 12
 title_color = "$muted"
 item_color = "$text"
 muted_color = "$muted"
+
+[[popup]]
+name = "clipboard"
+source = "clipboard"
+title = "Clipboard"
+empty = "No history"
+max_rows = 12
+background = "#0a0a0af2"
+border_color = "$border"
+border_width = 1
+radius = 16
+shadow_size = 18
+shadow_color = "#00000090"
+shadow_offset_y = 6
+padding_x = 16
+padding_y = 12
+title_color = "$muted"
+item_color = "$text"
+muted_color = "$muted"
+
+[[popup]]
+name = "network"
+source = "network"
+title = "Wi-Fi"
+empty = "No networks"
+max_rows = 12
+background = "#0a0a0af2"
+border_color = "$border"
+border_width = 1
+radius = 16
+shadow_size = 18
+shadow_color = "#00000090"
+shadow_offset_y = 6
+padding_x = 16
+padding_y = 12
+title_color = "$muted"
+item_color = "$text"
+muted_color = "$muted"
