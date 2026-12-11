@@ -261,6 +261,7 @@ fn apply_workspace(state: &mut State, workspace: WorkspaceInfo) {
         && workspace.layout == state.workspace.layout
         && workspace.active_by_monitor == state.workspace.active_by_monitor
         && workspace.occupied_by_monitor == state.workspace.occupied_by_monitor
+        && workspace.fullscreen_by_monitor == state.workspace.fullscreen_by_monitor
     {
         state.workspace.active_address = workspace.active_address;
         return;
@@ -276,6 +277,26 @@ fn apply_workspace(state: &mut State, workspace: WorkspaceInfo) {
     state.workspace.layout = workspace.layout;
     state.workspace.active_by_monitor = workspace.active_by_monitor;
     state.workspace.occupied_by_monitor = workspace.occupied_by_monitor;
+    state.workspace.fullscreen_by_monitor = workspace.fullscreen_by_monitor;
+    // Mark bars whose fullscreen auto-hide state flipped so the render
+    // loop applies/releases the blanked state on its next pass.
+    let bar_names: Vec<(usize, String)> = state
+        .bars
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (i, state.output_name(b.id).to_string()))
+        .collect();
+    for (idx, monitor) in bar_names {
+        let auto_hide = state.bars[idx]
+            .config_override
+            .as_ref()
+            .map(|c| c.bar.auto_hide_fullscreen)
+            .unwrap_or(state.config.bar.auto_hide_fullscreen);
+        let hide = auto_hide && state.workspace.fullscreen_by_monitor.get(&monitor) == Some(&true);
+        if hide != state.bars[idx].hidden_applied {
+            state.bars[idx].dirty = true;
+        }
+    }
     state.dirty = true;
 }
 

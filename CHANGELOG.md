@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- `[bar] auto_hide_fullscreen`: hide the bar (releasing its exclusive
+  zone) while a fullscreen window is active on its output.
+
 ## [0.4.0] - 2026-12-11
 
 - Launcher typing is layout-correct: text comes from the compositor

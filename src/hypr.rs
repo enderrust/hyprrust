@@ -32,6 +32,8 @@ pub(crate) struct WorkspaceInfo {
     pub(crate) active_by_monitor: std::collections::HashMap<String, String>,
     /// Occupied workspace names per monitor, for per-output filtering.
     pub(crate) occupied_by_monitor: std::collections::HashMap<String, Vec<String>>,
+    /// Monitors whose active workspace has a fullscreen window.
+    pub(crate) fullscreen_by_monitor: std::collections::HashMap<String, bool>,
 }
 
 /// Follows the Hyprland event socket from the main loop.
@@ -251,6 +253,12 @@ impl WorkspaceMonitor {
         }
 
         if line.starts_with("monitoradded>>") || line.starts_with("monitorremoved>>") {
+            self.resync = true;
+            return false;
+        }
+
+        if line.starts_with("fullscreen>>") {
+            // Which monitor/workspace it affects needs a status query.
             self.resync = true;
             return false;
         }
@@ -560,20 +568,34 @@ pub(crate) fn workspace_status() -> WorkspaceInfo {
         .and_then(|json| json_string(&json, "active_keymap"))
         .unwrap_or_default();
 
+    let clients_json = hypr_json("j/clients");
+    let monitors_json = hypr_json("j/monitors");
+    let active_by_monitor: std::collections::HashMap<String, String> = monitors_json
+        .as_deref()
+        .map(monitor_actives)
+        .unwrap_or_default();
+    let monitor_names: std::collections::HashMap<i64, String> = monitors_json
+        .as_deref()
+        .map(monitor_names_by_id)
+        .unwrap_or_default();
+
     WorkspaceInfo {
         name,
         title,
         class,
         active_address,
         occupied,
-        urgent: hypr_json("j/clients")
-            .map(|json| urgent_workspaces(&json))
+        urgent: clients_json
+            .as_deref()
+            .map(urgent_workspaces)
             .unwrap_or_default(),
         submap: None,
         layout,
-        active_by_monitor: hypr_json("j/monitors")
-            .map(|json| monitor_actives(&json))
+        fullscreen_by_monitor: clients_json
+            .as_deref()
+            .map(|json| fullscreen_by_monitor(json, &active_by_monitor, &monitor_names))
             .unwrap_or_default(),
+        active_by_monitor,
         occupied_by_monitor: workspaces_json
             .as_deref()
             .map(occupied_by_monitor)
@@ -581,13 +603,90 @@ pub(crate) fn workspace_status() -> WorkspaceInfo {
     }
 }
 
-/// Splits a pretty-printed top-level JSON array into object segments.
+/// Monitor id → name from `j/monitors` (clients report the integer id).
+fn monitor_names_by_id(json: &str) -> std::collections::HashMap<i64, String> {
+    let mut out = std::collections::HashMap::new();
+    for segment in json_objects(json) {
+        if let (Some(id), Some(name)) = (json_int(segment, "id"), json_string(segment, "name")) {
+            out.insert(id, clean_label(&name));
+        }
+    }
+    out
+}
+
+/// Monitors whose active workspace currently has a fullscreen client.
+fn fullscreen_by_monitor(
+    clients_json: &str,
+    active_by_monitor: &std::collections::HashMap<String, String>,
+    monitor_names: &std::collections::HashMap<i64, String>,
+) -> std::collections::HashMap<String, bool> {
+    let mut out = std::collections::HashMap::new();
+    for segment in json_objects(clients_json) {
+        if json_int(segment, "fullscreen").unwrap_or(0) == 0 {
+            continue;
+        }
+        let Some(monitor) =
+            json_int(segment, "monitor").and_then(|id| monitor_names.get(&id).cloned())
+        else {
+            continue;
+        };
+        let Some(pos) = segment.find("\"workspace\"") else {
+            continue;
+        };
+        let Some(workspace) = json_string(&segment[pos..], "name") else {
+            continue;
+        };
+        if active_by_monitor.get(&monitor) == Some(&clean_label(&workspace)) {
+            out.insert(monitor, true);
+        }
+    }
+    out
+}
+
+/// First integer value for `key` in a JSON object segment.
+fn json_int(json: &str, key: &str) -> Option<i64> {
+    let needle = format!("\"{key}\"");
+    let at = json.find(&needle)? + needle.len();
+    let rest = json[at..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let digits: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '-')
+        .collect();
+    digits.parse().ok()
+}
+
+/// Splits a top-level JSON array into object segments by brace depth
+/// (string-aware). Indentation-based splitting silently returned one
+/// segment for real `hyprctl` output (`[{` openings, `},{` separators).
 fn json_objects(json: &str) -> Vec<&str> {
+    let bytes = json.as_bytes();
     let mut starts = Vec::new();
-    let mut from = 0;
-    while let Some(at) = json[from..].find("\n    {") {
-        starts.push(from + at);
-        from += at + 1;
+    let mut depth: i32 = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'[' | b'{' => {
+                if b == b'{' && depth == 1 {
+                    starts.push(i);
+                }
+                depth += 1;
+            }
+            b']' | b'}' => depth -= 1,
+            _ => {}
+        }
     }
     starts
         .iter()
@@ -707,6 +806,42 @@ mod tests {
         assert_eq!(urgent_workspaces(json), vec!["3".to_string()]);
         assert_eq!(clients_workspaces(json, "0x1"), vec!["1".to_string()]);
         assert!(urgent_workspaces("[]").is_empty());
+    }
+
+    #[test]
+    fn json_objects_handles_real_hyprctl_layout() {
+        // Real hyprctl output: "[{" opening and "},{" separators.
+        let json = "[{\n    \"address\": \"0x1\",\n    \"workspace\": {\n        \"name\": \"1\"\n    },\n    \"urgent\": true\n},{\n    \"address\": \"0x2\",\n    \"workspace\": {\n        \"name\": \"2\"\n    },\n    \"urgent\": false\n}]";
+        let segments = json_objects(json);
+        assert_eq!(segments.len(), 2);
+        assert_eq!(urgent_workspaces(json), vec!["1".to_string()]);
+    }
+
+    #[test]
+    fn fullscreen_by_monitor_matches_active_workspace() {
+        let json = "[\n    {\n        \"address\": \"0x1\",\n        \"monitor\": 1,\n        \"fullscreen\": 1,\n        \"workspace\": {\n            \"id\": 1,\n            \"name\": \"1\"\n        }\n    },\n    {\n        \"address\": \"0x2\",\n        \"monitor\": 1,\n        \"fullscreen\": 2,\n        \"workspace\": {\n            \"id\": 3,\n            \"name\": \"3\"\n        }\n    },\n    {\n        \"address\": \"0x3\",\n        \"monitor\": 1,\n        \"fullscreen\": 0,\n        \"workspace\": {\n            \"id\": 1,\n            \"name\": \"1\"\n        }\n    }\n]";
+        let active: std::collections::HashMap<String, String> =
+            [("HDMI-A-2".to_string(), "1".to_string())]
+                .into_iter()
+                .collect();
+        let names: std::collections::HashMap<i64, String> =
+            [(1i64, "HDMI-A-2".to_string())].into_iter().collect();
+        let out = fullscreen_by_monitor(json, &active, &names);
+        assert_eq!(out.get("HDMI-A-2"), Some(&true));
+        // Fullscreen on an inactive workspace does not count.
+        let active3: std::collections::HashMap<String, String> =
+            [("HDMI-A-2".to_string(), "3".to_string())]
+                .into_iter()
+                .collect();
+        assert_eq!(
+            fullscreen_by_monitor(json, &active3, &names).get("HDMI-A-2"),
+            Some(&true)
+        );
+        let active9: std::collections::HashMap<String, String> =
+            [("HDMI-A-2".to_string(), "9".to_string())]
+                .into_iter()
+                .collect();
+        assert!(fullscreen_by_monitor(json, &active9, &names).is_empty());
     }
 
     #[test]

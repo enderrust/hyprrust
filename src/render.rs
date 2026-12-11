@@ -95,6 +95,40 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         let Some(mut buffer) = state.bars[idx].buffer.take() else {
             continue;
         };
+        // Fullscreen auto-hide: blank the bar and release its exclusive
+        // zone while a fullscreen window owns this output.
+        let eff_bar = &cfg_rc.as_deref().unwrap_or(&state.config).bar;
+        let hide = eff_bar.auto_hide_fullscreen
+            && state.workspace.fullscreen_by_monitor.get(&out_name) == Some(&true);
+        if hide {
+            if !state.bars[idx].hidden_applied {
+                state.bars[idx].hidden_applied = true;
+                if let Some(layer) = &state.bars[idx].layer {
+                    layer.set_exclusive_zone(0);
+                }
+                if let Some(region) = &state.bars[idx].empty_region {
+                    surface.set_input_region(Some(region));
+                }
+                if state.panel.panel_output == Some(out_id) {
+                    close_panel(state);
+                }
+            }
+            buffer.mapping.bytes_mut().fill(0);
+            surface.attach(Some(&buffer.proxy), 0, 0);
+            surface.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
+            surface.commit();
+            state.bars[idx].buffer = Some(buffer);
+            state.bars[idx].released = false;
+            state.bars[idx].dirty = false;
+            continue;
+        }
+        if state.bars[idx].hidden_applied {
+            state.bars[idx].hidden_applied = false;
+            if let Some(layer) = &state.bars[idx].layer {
+                layer.set_exclusive_zone(eff_bar.exclusive_zone as i32);
+            }
+            surface.set_input_region(None);
+        }
         let data = BarData {
             workspace: &state.workspace.name,
             window_title: &state.workspace.title,
