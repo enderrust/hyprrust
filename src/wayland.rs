@@ -226,6 +226,18 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                             if crate::launcher::activate(state, row) {
                                 close_panel(state);
                             }
+                        } else if matches!(
+                            state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                            Some(crate::config::PopupSource::Clipboard)
+                        ) {
+                            if crate::clipboard::activate(state, row) {
+                                close_panel(state);
+                            }
+                        } else if matches!(
+                            state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                            Some(crate::config::PopupSource::Network)
+                        ) {
+                            crate::panel::network_activate(state, row);
                         } else if let Some(action) = crate::panel::popup_row_action(state, row) {
                             run_action(state, &action, None, qh);
                         }
@@ -457,7 +469,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     && state.panel.panel_open
                     && matches!(
                         state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
-                        Some(crate::config::PopupSource::Launcher)
+                        Some(
+                            crate::config::PopupSource::Launcher
+                                | crate::config::PopupSource::Clipboard
+                                | crate::config::PopupSource::Network
+                        )
                     )
                     && let Some(row) = crate::panel::panel_row_at(state, surface_x, surface_y)
                     && state.panel.selected_row != row
@@ -620,9 +636,13 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
         let pressed = key_state == WEnum::Value(wl_keyboard::KeyState::Pressed);
         // Feed xkb on press AND release so modifier/dead-key state tracks.
         // Outer None = no keymap (US fallback); inner None = key types nothing.
-        let xkb_char: Option<Option<char>> = state.input.xkb.as_mut().map(|xkb| {
-            xkb.key_text(key, pressed)
-                .and_then(|text| crate::xkb::text_char(&text))
+        // Tuple: (lowercased for matching, raw case for passwords).
+        let xkb_char: Option<(Option<char>, Option<char>)> = state.input.xkb.as_mut().map(|xkb| {
+            let text = xkb.key_text(key, pressed);
+            (
+                text.as_deref().and_then(crate::xkb::text_char),
+                text.as_deref().and_then(crate::xkb::text_char_raw),
+            )
         });
         if !pressed || !state.panel.panel_open {
             return;
@@ -631,9 +651,18 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
             state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
             Some(crate::config::PopupSource::Launcher)
         );
+        let is_network_pw = matches!(
+            state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+            Some(crate::config::PopupSource::Network)
+        ) && state.network_password.is_some();
         // wl_keyboard delivers raw evdev keycodes.
         match key {
-            1 => close_panel(state), // Esc
+            1 => {
+                // Esc: cancel password entry first, else close.
+                if !crate::panel::network_password_cancel(state) {
+                    close_panel(state);
+                }
+            }
             108 => {
                 // Down
                 let max = crate::panel::panel_row_count(state);
@@ -669,11 +698,23 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                     if crate::launcher::activate(state, row) {
                         close_panel(state);
                     }
+                } else if matches!(
+                    state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                    Some(crate::config::PopupSource::Clipboard)
+                ) {
+                    if crate::clipboard::activate(state, row) {
+                        close_panel(state);
+                    }
+                } else if matches!(
+                    state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                    Some(crate::config::PopupSource::Network)
+                ) {
+                    crate::panel::network_activate(state, row);
                 } else if let Some(action) = crate::panel::popup_row_action(state, row) {
                     run_action(state, &action, None, qh);
                 }
             }
-            2..=10 if !is_launcher => {
+            2..=10 if !is_launcher && !is_network_pw => {
                 // Digit keys 1-9: invoke that notification action.
                 // (Launcher typing falls through to the catch-all.)
                 let row = state.panel.selected_row;
@@ -699,11 +740,25 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                         crate::launcher::type_char(state, None);
                     } else {
                         let c = match xkb_char {
-                            Some(v) => v,
+                            Some((v, _)) => v,
                             None => crate::launcher::key_char(key),
                         };
                         if let Some(c) = c {
                             crate::launcher::type_char(state, Some(c));
+                        }
+                    }
+                } else if is_network_pw {
+                    // Wi-Fi password typing: raw case from xkb, evdev
+                    // fallback (lowercase) when no keymap is live.
+                    if key == 14 {
+                        crate::panel::network_type_char(state, None);
+                    } else {
+                        let c = match xkb_char {
+                            Some((_, raw)) => raw,
+                            None => crate::launcher::key_char(key),
+                        };
+                        if let Some(c) = c {
+                            crate::panel::network_type_char(state, Some(c));
                         }
                     }
                 }
@@ -1047,19 +1102,32 @@ pub fn pump_session_bus(state: &mut State, qh: &QueueHandle<State>) {
 
 /// Reads system-bus traffic and applies changed BlueZ/network snapshots.
 pub fn pump_system_bus(state: &mut State) {
-    let network = {
+    let (network, aps) = {
         let Some(monitor) = state.dbus_monitor.as_mut() else {
             return;
         };
         if !monitor.pump_system() {
             return;
         }
-        monitor.network_snapshot()
+        (monitor.network_snapshot(), monitor.network_aps_snapshot())
     };
     sync_bluetooth(state);
     if network != state.network {
         state.network = network;
         state.dirty = true;
+    }
+    if aps != state.network_aps {
+        state.network_aps = aps;
+        if state.panel.panel_open
+            && matches!(
+                state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                Some(crate::config::PopupSource::Network)
+            )
+        {
+            crate::panel::sync_network_rows(state);
+            state.panel.panel_dirty = true;
+            crate::panel::resize_panel(state);
+        }
     }
 }
 
@@ -1416,7 +1484,12 @@ fn brightness_device(modules: &[config::ModuleConfig]) -> Option<&str> {
 }
 
 /// Runs one parsed pointer action. `source` is the module that triggered it.
-fn run_action(state: &mut State, action: &str, source: Option<usize>, qh: &QueueHandle<State>) {
+pub(crate) fn run_action(
+    state: &mut State,
+    action: &str,
+    source: Option<usize>,
+    qh: &QueueHandle<State>,
+) {
     match actions::parse(action) {
         Some(Action::Shell(command)) => actions::spawn_shell(&command),
         Some(Action::Reload) => {
@@ -1480,6 +1553,9 @@ fn run_action(state: &mut State, action: &str, source: Option<usize>, qh: &Queue
                 state.notifications = monitor.notification_count();
                 state.dirty = true;
             }
+        }
+        Some(Action::Screenshot { edit, full }) => {
+            actions::spawn_shell(&actions::screenshot_command(edit, full));
         }
         Some(Action::Audio(command)) => {
             if let Some(sender) = state.audio_sender.as_ref() {

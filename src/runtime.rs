@@ -325,8 +325,13 @@ fn budget_log(label: &str, started: Instant, threshold_ms: Option<u64>) {
 }
 
 /// Applies one IPC command line: `toggle:<popup>` opens the popup, or
-/// closes it when it is already open (keybind-friendly).
+/// closes it when it is already open (keybind-friendly);
+/// `screenshot[:edit|:full|:full-edit]` runs the screenshot action.
 fn apply_ipc_command(state: &mut State, command: &str, qh: &wayland_client::QueueHandle<State>) {
+    if command == "screenshot" || command.starts_with("screenshot:") {
+        crate::wayland::run_action(state, command, None, qh);
+        return;
+    }
     let Some(name) = command.strip_prefix("toggle:") else {
         eprintln!("Hyprrust: ignoring unknown IPC command {command:?}");
         return;

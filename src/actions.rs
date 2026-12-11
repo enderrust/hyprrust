@@ -31,6 +31,12 @@ pub(crate) enum Action {
     BluetoothToggle,
     /// Toggle notification DND.
     NotificationsDnd,
+    /// Screenshot via grim/slurp/satty (region by default, full screen
+    /// when `full`, opened in satty when `edit`).
+    Screenshot {
+        edit: bool,
+        full: bool,
+    },
 }
 
 /// Parses `exec:...`, `reload_config`, `toggle_popup:bluetooth`, and
@@ -68,6 +74,22 @@ pub(crate) fn parse(action: &str) -> Option<Action> {
         "wifi:toggle" => Some(Action::WifiToggle),
         "bluetooth:toggle" => Some(Action::BluetoothToggle),
         "notifications:dnd" => Some(Action::NotificationsDnd),
+        "screenshot" | "screenshot:region" => Some(Action::Screenshot {
+            edit: false,
+            full: false,
+        }),
+        "screenshot:edit" | "screenshot:region-edit" => Some(Action::Screenshot {
+            edit: true,
+            full: false,
+        }),
+        "screenshot:full" => Some(Action::Screenshot {
+            edit: false,
+            full: true,
+        }),
+        "screenshot:full-edit" => Some(Action::Screenshot {
+            edit: true,
+            full: true,
+        }),
         "reload_config" => Some(Action::Reload),
         "workspace:next" => Some(Action::WorkspaceNext),
         "workspace:prev" => Some(Action::WorkspacePrevious),
@@ -301,6 +323,49 @@ pub(crate) fn capture_lines(command: &str) -> Option<Vec<String>> {
     )
 }
 
+/// Quotes one path for the screenshot shell pipeline (single-quote
+/// escaping; the path comes from the environment, never user text).
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// `$XDG_PICTURES_DIR` (or `~/Pictures`) + `/Screenshots`, matching the
+/// incumbent shell's save directory.
+fn screenshot_dir() -> String {
+    let base = std::env::var("XDG_PICTURES_DIR")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+            format!("{home}/Pictures")
+        });
+    format!("{}/Screenshots", base.trim_end_matches('/'))
+}
+
+/// Shell pipeline for a screenshot: capture to a timestamped PNG in
+/// `~/Pictures/Screenshots`, optionally edit in satty, then copy the
+/// final file to the clipboard. Region mode runs `slurp` (cancelling
+/// the selection aborts the chain); nothing is interpolated from
+/// user input.
+pub(crate) fn screenshot_command(edit: bool, full: bool) -> String {
+    let dir = shell_quote(&screenshot_dir());
+    let capture = if full {
+        "grim \"$F\"".to_string()
+    } else {
+        "grim -g \"$(slurp)\" \"$F\"".to_string()
+    };
+    let edit_step = if edit {
+        "GSK_RENDERER=gl satty --filename \"$F\" --output-filename \"$F\" \
+         --copy-command 'wl-copy --type image/png' && "
+    } else {
+        ""
+    };
+    format!(
+        "mkdir -p {dir} && F={dir}/'Screenshot_'$(date +%Y-%m-%d-%H%M%S)'.png' \
+         && {capture} && [ -s \"$F\" ] && {edit_step}wl-copy --type image/png < \"$F\""
+    )
+}
+
 /// Sends a workspace navigation request through `hyprctl`.
 pub(crate) fn dispatch_workspace(forward: bool) {
     let step = if forward { "+1" } else { "-1" };
@@ -331,6 +396,37 @@ mod tests {
         let out = capture_capped_with("(sleep 10) & echo hi", Duration::from_millis(300));
         assert!(out.is_none());
         assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn screenshot_actions_parse() {
+        assert!(matches!(
+            parse("screenshot"),
+            Some(Action::Screenshot {
+                edit: false,
+                full: false
+            })
+        ));
+        assert!(matches!(
+            parse("screenshot:full-edit"),
+            Some(Action::Screenshot {
+                edit: true,
+                full: true
+            })
+        ));
+        assert!(matches!(parse("screenshot:bogus"), Some(Action::Shell(_))));
+    }
+
+    #[test]
+    fn screenshot_command_shapes() {
+        let region = screenshot_command(false, false);
+        assert!(region.contains("grim -g \"$(slurp)\""));
+        assert!(region.contains("wl-copy --type image/png"));
+        assert!(!region.contains("satty"));
+        let full_edit = screenshot_command(true, true);
+        assert!(full_edit.contains("grim \"$F\""));
+        assert!(full_edit.contains("satty --filename \"$F\""));
+        assert!(!full_edit.contains("slurp"));
     }
 
     #[test]

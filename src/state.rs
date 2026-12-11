@@ -222,6 +222,14 @@ pub(crate) struct State {
     pub(crate) control_rows: Vec<String>,
     /// Application launcher catalogue, query, and filtered rows.
     pub(crate) launcher: crate::launcher::LauncherState,
+    /// Clipboard history entries and labels (populated on popup open).
+    pub(crate) clipboard: crate::clipboard::ClipboardState,
+    /// Network popup rows (header + access points) and password entry.
+    pub(crate) network_rows: Vec<String>,
+    /// Access-point paths aligned with `network_rows[1..]`.
+    pub(crate) network_aps: Vec<crate::system::NetworkAp>,
+    /// Pending Wi-Fi password entry for the Network popup, if any.
+    pub(crate) network_password: Option<crate::panel::NetworkPassword>,
     /// Last volume/mute and brightness shown on an OSD (None = never).
     pub(crate) osd_volume: Option<(u32, bool)>,
     pub(crate) osd_brightness: Option<u32>,

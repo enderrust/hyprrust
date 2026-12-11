@@ -77,6 +77,7 @@ impl BusNeeds {
                 "media" => needs.media = true,
                 "notifications" => needs.notifications = true,
                 "bluetooth" => needs.bluetooth = true,
+                "network" => needs.network = true,
                 // Control toggles drive network/bluetooth/audio state and
                 // read the notifications silent flag.
                 "control" => {
@@ -409,6 +410,7 @@ impl DbusMonitor {
         };
         let bt_before = self.bluetooth.clone();
         let net_before = system.network.clone();
+        let aps_before = system.aps_snapshot();
 
         let (messages, dead) = system.bus.receive();
         let mut bt_next = None;
@@ -422,7 +424,9 @@ impl DbusMonitor {
         {
             self.bluetooth = next;
         }
-        let changed = bt_before != self.bluetooth || net_before != system.network;
+        let changed = bt_before != self.bluetooth
+            || net_before != system.network
+            || aps_before != system.aps_snapshot();
         if dead {
             eprintln!("Hyprrust: system bus closed; will reconnect.");
             self.system_retry = Instant::now() + Duration::from_secs(5);
@@ -476,6 +480,36 @@ impl DbusMonitor {
         self.preferred_player()
             .map(|p| p.info.clone())
             .unwrap_or_default()
+    }
+
+    /// Starts a Wi-Fi access-point listing for the Network popup
+    /// (scan + cached APs; results arrive via the system-bus pump).
+    pub(crate) fn request_ap_scan(&mut self) {
+        if let Some(system) = self.system.as_mut() {
+            system.request_access_points();
+        }
+    }
+
+    /// Access-point snapshot for the Network popup rows.
+    pub(crate) fn network_aps_snapshot(&self) -> Vec<crate::system::NetworkAp> {
+        self.system
+            .as_ref()
+            .map(|s| s.aps_snapshot())
+            .unwrap_or_default()
+    }
+
+    /// Activates an open/saved access point by object path.
+    pub(crate) fn activate_network_ap(&mut self, access_point: &str) {
+        if let Some(system) = self.system.as_mut() {
+            system.activate_ap(access_point);
+        }
+    }
+
+    /// Creates and activates a WPA-PSK connection for `ssid`.
+    pub(crate) fn add_and_activate_network_ap(&mut self, ssid: &str, password: &str) {
+        if let Some(system) = self.system.as_mut() {
+            system.add_and_activate_ap(ssid, password);
+        }
     }
 
     pub(crate) fn network_snapshot(&self) -> crate::metrics::NetworkInfo {

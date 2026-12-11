@@ -21,6 +21,20 @@ pub(crate) enum SysPending {
     NetworkDevices,
     NetworkDevice(String),
     NetworkAp(String),
+    /// `GetAccessPoints` reply for one wireless device path.
+    NetworkAps(String),
+    /// `ActivateConnection`/`AddAndActivateConnection` reply.
+    NmActivate,
+}
+
+/// One Wi-Fi access point from the NetworkManager snapshot, strongest
+/// first per SSID (see `SystemBus::aps_snapshot`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct NetworkAp {
+    pub(crate) path: String,
+    pub(crate) ssid: String,
+    pub(crate) strength: u8,
+    pub(crate) secured: bool,
 }
 
 #[derive(Clone)]
@@ -40,7 +54,7 @@ pub(crate) struct SystemBus {
     nm_queued: bool,
     nm_devices: Vec<String>,
     device_info: std::collections::HashMap<String, NmDevice>,
-    ap_info: std::collections::HashMap<String, (String, u8)>,
+    ap_info: std::collections::HashMap<String, NetworkAp>,
     /// Cached logind session object path (for SetBrightness).
     login_session: Option<String>,
     pub(crate) network: crate::metrics::NetworkInfo,
@@ -128,6 +142,22 @@ impl SystemBus {
                         if message.kind == wire::METHOD_RETURN {
                             self.apply_network_ap(&path, message);
                         }
+                        None
+                    }
+                    SysPending::NetworkAps(device) => {
+                        if message.kind == wire::METHOD_RETURN {
+                            self.apply_network_aps(&device, message);
+                        }
+                        None
+                    }
+                    SysPending::NmActivate => {
+                        if message.kind == wire::ERROR {
+                            eprintln!(
+                                "Hyprrust: network activation failed: {}",
+                                message.error_name.as_deref().unwrap_or("unknown error")
+                            );
+                        }
+                        self.request_network_refresh();
                         None
                     }
                 }
@@ -227,6 +257,168 @@ impl SystemBus {
         Some(path)
     }
 
+    /// The wireless device path, preferring an activated one.
+    fn wifi_device_path(&self) -> Option<String> {
+        self.device_info
+            .iter()
+            .filter(|(_, d)| d.dtype == 2)
+            .max_by_key(|(_, d)| (d.state == 100, d.state))
+            .map(|(path, _)| path.clone())
+    }
+
+    /// Asks NetworkManager to scan, then lists cached access points.
+    /// Called only while the Network popup opens — never polled. AP
+    /// details stream in via `NetworkAp` GetAll replies and
+    /// `PropertiesChanged` signals.
+    pub(crate) fn request_access_points(&mut self) {
+        let Some(device) = self.wifi_device_path() else {
+            return;
+        };
+        if self
+            .pending
+            .values()
+            .any(|(p, _)| matches!(p, SysPending::NetworkAps(p2) if p2 == &device))
+        {
+            return;
+        }
+        // RequestScan takes an options dict; its (empty) reply is not
+        // tracked — results arrive as PropertiesChanged signals.
+        let _ = self.bus.call(&Call {
+            destination: "org.freedesktop.NetworkManager",
+            path: &device.clone(),
+            interface: "org.freedesktop.NetworkManager.Device.Wireless",
+            member: "RequestScan",
+            signature: "a{sv}",
+            body: wire::body_empty_dict(),
+        });
+        match self.bus.call(&Call {
+            destination: "org.freedesktop.NetworkManager",
+            path: &device.clone(),
+            interface: "org.freedesktop.NetworkManager.Device.Wireless",
+            member: "GetAccessPoints",
+            signature: "",
+            body: Vec::new(),
+        }) {
+            Ok(serial) => {
+                self.pending
+                    .insert(serial, (SysPending::NetworkAps(device), Instant::now()));
+            }
+            Err(error) => eprintln!("Hyprrust: access point list failed: {error}"),
+        }
+    }
+
+    fn apply_network_aps(&mut self, _device: &str, message: &Message) {
+        let mut reader = wire::Reader::new(&message.body, message.big_endian);
+        let Some(paths) = reader.array_strings() else {
+            return;
+        };
+        // Bounded fan-out: strongest APs win in the snapshot cap below,
+        // but GetAll storms are capped here first.
+        for path in paths.iter().take(48) {
+            let path = (*path).to_string();
+            if self
+                .pending
+                .values()
+                .any(|(p, _)| matches!(p, SysPending::NetworkAp(p2) if p2 == &path))
+            {
+                continue;
+            }
+            if let Ok(serial) = self.bus.call(&nm_getall(
+                &path.clone(),
+                "org.freedesktop.NetworkManager.AccessPoint",
+            )) {
+                self.pending.insert(
+                    serial,
+                    (SysPending::NetworkAp(path.clone()), Instant::now()),
+                );
+            }
+            // Seed an entry so the row exists before its GetAll lands.
+            self.ap_info.entry(path.clone()).or_insert(NetworkAp {
+                path,
+                ..Default::default()
+            });
+        }
+    }
+
+    /// Access points for the Network popup: non-empty SSIDs, strongest
+    /// per SSID, strength descending, capped at 32 rows.
+    pub(crate) fn aps_snapshot(&self) -> Vec<NetworkAp> {
+        let mut best: std::collections::HashMap<&str, &NetworkAp> =
+            std::collections::HashMap::new();
+        for ap in self.ap_info.values() {
+            if ap.ssid.is_empty() {
+                continue;
+            }
+            match best.get(ap.ssid.as_str()) {
+                Some(existing) if existing.strength >= ap.strength => {}
+                _ => {
+                    best.insert(&ap.ssid, ap);
+                }
+            }
+        }
+        let mut aps: Vec<NetworkAp> = best.into_values().cloned().collect();
+        aps.sort_by(|a, b| b.strength.cmp(&a.strength).then(a.ssid.cmp(&b.ssid)));
+        aps.truncate(32);
+        aps
+    }
+
+    /// Activates an open (or saved) access point via
+    /// `ActivateConnection("/", device, ap)`.
+    pub(crate) fn activate_ap(&mut self, access_point: &str) {
+        let Some(device) = self.wifi_device_path() else {
+            return;
+        };
+        match self.bus.call(&Call {
+            destination: "org.freedesktop.NetworkManager",
+            path: "/org/freedesktop/NetworkManager",
+            interface: "org.freedesktop.NetworkManager",
+            member: "ActivateConnection",
+            signature: "ooo",
+            body: wire::body_three_objects("/", &device.clone(), access_point),
+        }) {
+            Ok(serial) => {
+                self.pending
+                    .insert(serial, (SysPending::NmActivate, Instant::now()));
+            }
+            Err(error) => eprintln!("Hyprrust: activation failed: {error}"),
+        }
+    }
+
+    /// Creates and activates a WPA-PSK connection for `ssid`.
+    pub(crate) fn add_and_activate_ap(&mut self, ssid: &str, password: &str) {
+        let Some(device) = self.wifi_device_path() else {
+            return;
+        };
+        let Some(ap) = self
+            .ap_info
+            .values()
+            .find(|ap| ap.ssid == ssid)
+            .map(|ap| ap.path.clone())
+        else {
+            return;
+        };
+        match self.bus.call(&Call {
+            destination: "org.freedesktop.NetworkManager",
+            path: "/org/freedesktop/NetworkManager",
+            interface: "org.freedesktop.NetworkManager",
+            member: "AddAndActivateConnection",
+            signature: "a{sa{sv}}oo",
+            body: wire::body_add_and_activate(
+                ssid,
+                password,
+                &wire::new_uuid(),
+                &ap,
+                &device.clone(),
+            ),
+        }) {
+            Ok(serial) => {
+                self.pending
+                    .insert(serial, (SysPending::NmActivate, Instant::now()));
+            }
+            Err(error) => eprintln!("Hyprrust: activation failed: {error}"),
+        }
+    }
+
     fn request_network_refresh(&mut self) {
         if self.has_pending(&SysPending::NetworkDevices) {
             self.nm_queued = true;
@@ -317,18 +509,24 @@ impl SystemBus {
     }
 
     fn apply_network_ap_dict(&mut self, path: &str, dict: &[(String, Basic<'_>)]) {
-        let (mut ssid, mut strength) = self.ap_info.get(path).cloned().unwrap_or_default();
+        let mut ap = self.ap_info.get(path).cloned().unwrap_or(NetworkAp {
+            path: path.to_string(),
+            ..Default::default()
+        });
         for (key, value) in dict {
             match (key.as_str(), value) {
                 ("Ssid", Basic::Bytes(bytes)) => {
-                    ssid = cap_device_label(&String::from_utf8_lossy(bytes));
+                    ap.ssid = cap_device_label(&String::from_utf8_lossy(bytes));
                 }
-                ("Strength", Basic::Byte(v)) => strength = *v,
-                ("Strength", Basic::UInt(v)) => strength = (*v).min(255) as u8,
+                ("Strength", Basic::Byte(v)) => ap.strength = *v,
+                ("Strength", Basic::UInt(v)) => ap.strength = (*v).min(255) as u8,
+                // Any WPA/RSN capability flags mean the AP needs a key.
+                ("WPAFlags", Basic::UInt(v)) if *v != 0 => ap.secured = true,
+                ("RSNFlags", Basic::UInt(v)) if *v != 0 => ap.secured = true,
                 _ => {}
             }
         }
-        self.ap_info.insert(path.to_owned(), (ssid, strength));
+        self.ap_info.insert(path.to_owned(), ap);
         self.recompute_network();
     }
 
@@ -374,7 +572,7 @@ impl SystemBus {
         let vpn = tunnel_active;
         // Prefer an activated wifi device, then any activated device, then
         // the first wifi/ethernet device we know about.
-        let mut best: Option<(&NmDevice, Option<&(String, u8)>)> = None;
+        let mut best: Option<(&NmDevice, Option<&NetworkAp>)> = None;
         let mut best_score = -1i32;
         for dev in self.device_info.values() {
             if dev.dtype != 1 && dev.dtype != 2 {
@@ -397,8 +595,8 @@ impl SystemBus {
             Some((dev, ap)) => crate::metrics::NetworkInfo {
                 state: nm_state_label(dev.state).to_owned(),
                 interface: dev.interface.clone(),
-                ssid: ap.map(|(s, _)| s.clone()).unwrap_or_default(),
-                strength: ap.map(|(_, v)| *v).unwrap_or(0),
+                ssid: ap.map(|a| a.ssid.clone()).unwrap_or_default(),
+                strength: ap.map(|a| a.strength).unwrap_or(0),
                 vpn,
             },
             None => crate::metrics::NetworkInfo {
@@ -723,14 +921,63 @@ mod tests {
                 access_point: None,
             },
         );
-        system
-            .ap_info
-            .insert("/ap/1".to_string(), ("HomeNet".to_string(), 72));
+        system.ap_info.insert(
+            "/ap/1".to_string(),
+            NetworkAp {
+                path: "/ap/1".to_string(),
+                ssid: "HomeNet".to_string(),
+                strength: 72,
+                secured: true,
+            },
+        );
         system.recompute_network();
         assert_eq!(system.network.interface, "wlan0");
         assert_eq!(system.network.ssid, "HomeNet");
         assert_eq!(system.network.strength, 72);
         assert_eq!(system.network.state, "connected");
+    }
+
+    #[test]
+    fn aps_snapshot_dedupes_by_ssid_strongest_first() {
+        let mut system = test_system();
+        for (path, ssid, strength, secured) in [
+            ("/ap/1", "Home", 40u8, true),
+            ("/ap/2", "Home", 85u8, true),
+            ("/ap/3", "Cafe", 60u8, false),
+            ("/ap/4", "", 99u8, false),
+        ] {
+            system.ap_info.insert(
+                path.to_string(),
+                NetworkAp {
+                    path: path.to_string(),
+                    ssid: ssid.to_string(),
+                    strength,
+                    secured,
+                },
+            );
+        }
+        let aps = system.aps_snapshot();
+        assert_eq!(aps.len(), 2);
+        assert_eq!(aps[0].ssid, "Home");
+        assert_eq!(aps[0].strength, 85);
+        assert!(aps[0].secured);
+        assert_eq!(aps[1].ssid, "Cafe");
+        assert!(!aps[1].secured);
+    }
+
+    #[test]
+    fn ap_dict_reads_security_flags() {
+        let mut system = test_system();
+        let dict = vec![
+            ("Ssid".to_string(), Basic::Bytes(b"Home")),
+            ("Strength".to_string(), Basic::Byte(70)),
+            ("RSNFlags".to_string(), Basic::UInt(12)),
+        ];
+        system.apply_network_ap_dict("/ap/9", &dict);
+        let ap = &system.ap_info["/ap/9"];
+        assert_eq!(ap.ssid, "Home");
+        assert_eq!(ap.strength, 70);
+        assert!(ap.secured);
     }
 
     #[test]

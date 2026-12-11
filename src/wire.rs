@@ -119,6 +119,154 @@ pub(crate) fn body_set_bool(interface: &str, property: &str, value: bool) -> Vec
     body
 }
 
+/// Body for `(object_path, object_path, object_path)`: paths encode
+/// exactly like strings.
+pub(crate) fn body_three_objects(first: &str, second: &str, third: &str) -> Vec<u8> {
+    let mut body = Vec::new();
+    put_string(&mut body, first);
+    put_string(&mut body, second);
+    put_string(&mut body, third);
+    body
+}
+
+/// Body for an empty `a{sv}` dictionary.
+pub(crate) fn body_empty_dict() -> Vec<u8> {
+    let mut body = Vec::new();
+    put_u32(&mut body, 0);
+    body
+}
+
+fn put_variant_signature(body: &mut Vec<u8>, signature: &str) {
+    body.push(signature.len() as u8);
+    body.extend_from_slice(signature.as_bytes());
+    body.push(0);
+}
+
+enum VariantValue<'a> {
+    Text(&'a str),
+    Bytes(&'a [u8]),
+}
+
+fn put_variant_value(body: &mut Vec<u8>, value: &VariantValue<'_>) {
+    match value {
+        VariantValue::Text(text) => {
+            put_variant_signature(body, "s");
+            put_string(body, text);
+        }
+        VariantValue::Bytes(bytes) => {
+            put_variant_signature(body, "ay");
+            put_u32(body, bytes.len() as u32);
+            body.extend_from_slice(bytes);
+        }
+    }
+}
+
+/// Opens a dict array in `body` (spec layout: length field, then
+/// padding to the 8-byte entry alignment). Returns the length-field
+/// offset and the offset just past it, for [`dict_end`].
+fn dict_begin(body: &mut Vec<u8>) -> (usize, usize) {
+    pad(body, 4);
+    let len_pos = body.len();
+    body.extend_from_slice(&[0; 4]);
+    pad(body, 8);
+    (len_pos, len_pos + 4)
+}
+
+/// Patches a dict length opened by [`dict_begin`]; the length covers
+/// the post-length padding plus all entries.
+fn dict_end(body: &mut [u8], len_pos: usize, after_len: usize) {
+    let len = (body.len() - after_len) as u32;
+    body[len_pos..len_pos + 4].copy_from_slice(&len.to_le_bytes());
+}
+
+/// Body for NetworkManager `AddAndActivateConnection(a{sa{sv}}, o, o)`
+/// creating a WPA-PSK wireless connection. Built in one buffer so
+/// every dict entry lands on its body-relative 8-byte alignment.
+pub(crate) fn body_add_and_activate(
+    ssid: &str,
+    password: &str,
+    uuid: &str,
+    access_point: &str,
+    device: &str,
+) -> Vec<u8> {
+    use VariantValue::{Bytes, Text};
+    let sections: [(&str, &[(&str, VariantValue<'_>)]); 5] = [
+        (
+            "connection",
+            &[
+                ("type", Text("802-11-wireless")),
+                ("id", Text(ssid)),
+                ("uuid", Text(uuid)),
+            ],
+        ),
+        (
+            "802-11-wireless",
+            &[
+                ("ssid", Bytes(ssid.as_bytes())),
+                ("mode", Text("infrastructure")),
+            ],
+        ),
+        ("ipv4", &[("method", Text("auto"))]),
+        ("ipv6", &[("method", Text("auto"))]),
+        (
+            "802-11-wireless-security",
+            &[("key-mgmt", Text("wpa-psk")), ("psk", Text(password))],
+        ),
+    ];
+    let mut body = Vec::new();
+    let (outer_pos, outer_after) = dict_begin(&mut body);
+    for (name, section_entries) in sections {
+        pad(&mut body, 8);
+        put_string(&mut body, name);
+        put_variant_signature(&mut body, "a{sa{sv}}");
+        let (inner_pos, inner_after) = dict_begin(&mut body);
+        for (key, value) in section_entries {
+            pad(&mut body, 8);
+            put_string(&mut body, key);
+            put_variant_value(&mut body, value);
+        }
+        dict_end(&mut body, inner_pos, inner_after);
+    }
+    dict_end(&mut body, outer_pos, outer_after);
+    put_string(&mut body, access_point);
+    put_string(&mut body, device);
+    body
+}
+
+/// A random version-4 UUID from `/dev/urandom` (falling back to a
+/// time/pid mix), for new NetworkManager connections.
+pub(crate) fn new_uuid() -> String {
+    use std::io::Read;
+    let mut bytes = [0u8; 16];
+    let seeded = std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .is_ok();
+    if !seeded {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        let mut x = now ^ (std::process::id() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        for byte in &mut bytes {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *byte = (x >> 8) as u8;
+        }
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: Vec<String> = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        hex[0..4].join(""),
+        hex[4..6].join(""),
+        hex[6..8].join(""),
+        hex[8..10].join(""),
+        hex[10..16].join("")
+    )
+}
+
 /// Body for a call that takes one `u32`.
 pub(crate) fn body_u32(value: u32) -> Vec<u8> {
     let mut body = Vec::new();
@@ -903,6 +1051,83 @@ mod tests {
         assert_eq!(r.string(), Some("org.freedesktop.NetworkManager"));
         assert_eq!(r.string(), Some("WirelessEnabled"));
         assert_eq!(r.variant(), Some(Basic::Bool(false)));
+    }
+
+    #[test]
+    fn body_add_and_activate_roundtrips() {
+        // `a{sa{sv}}` settings written by body_add_and_activate must walk
+        // back with the spec dict layout, then the two object paths.
+        let body = body_add_and_activate(
+            "Home",
+            "secret123",
+            "123e4567-e89b-42d3-a456-426614174000",
+            "/org/freedesktop/NetworkManager/AccessPoint/7",
+            "/org/freedesktop/NetworkManager/Devices/2",
+        );
+        let mut r = Reader::new(&body, false);
+        let outer_len = r.u32().unwrap() as usize;
+        let outer_end = r.pos + outer_len;
+        let mut sections: Vec<(String, Vec<(String, Basic<'_>)>)> = Vec::new();
+        while r.pos < outer_end {
+            r.align(8).unwrap();
+            let name = r.string().unwrap().to_string();
+            assert_eq!(r.signature(), Some("a{sa{sv}}"));
+            let inner_len = r.u32().unwrap() as usize;
+            let inner_end = r.pos + inner_len;
+            r.align(8).unwrap();
+            let mut entries = Vec::new();
+            while r.pos < inner_end {
+                r.align(8).unwrap();
+                let key = r.string().unwrap().to_string();
+                entries.push((key, r.variant().unwrap()));
+            }
+            assert_eq!(r.pos, inner_end);
+            sections.push((name, entries));
+        }
+        assert_eq!(r.pos, outer_end);
+        assert_eq!(
+            r.string(),
+            Some("/org/freedesktop/NetworkManager/AccessPoint/7")
+        );
+        assert_eq!(
+            r.string(),
+            Some("/org/freedesktop/NetworkManager/Devices/2")
+        );
+        let names: Vec<&str> = sections.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "connection",
+                "802-11-wireless",
+                "ipv4",
+                "ipv6",
+                "802-11-wireless-security"
+            ]
+        );
+        let get = |section: &str, key: &str| {
+            sections
+                .iter()
+                .find(|(n, _)| n == section)
+                .and_then(|(_, entries)| entries.iter().find(|(k, _)| k == key))
+                .map(|(_, v)| v)
+        };
+        assert_eq!(get("802-11-wireless", "ssid"), Some(&Basic::Bytes(b"Home")));
+        assert_eq!(
+            get("802-11-wireless-security", "psk"),
+            Some(&Basic::Text("secret123"))
+        );
+        assert_eq!(
+            get("connection", "type"),
+            Some(&Basic::Text("802-11-wireless"))
+        );
+    }
+
+    #[test]
+    fn uuid_is_version4_shaped() {
+        let uuid = new_uuid();
+        assert_eq!(uuid.len(), 36);
+        assert_eq!(uuid.as_bytes()[14], b'4');
+        assert!(matches!(uuid.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
     }
 
     #[test]

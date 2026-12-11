@@ -294,6 +294,8 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
                 Some((panel, PopupSource::Calendar)) => (panel, &state.calendar_rows),
                 Some((panel, PopupSource::Control)) => (panel, &state.control_rows),
                 Some((panel, PopupSource::Launcher)) => (panel, &state.launcher.rows),
+                Some((panel, PopupSource::Clipboard)) => (panel, &state.clipboard.rows),
+                Some((panel, PopupSource::Network)) => (panel, &state.network_rows),
                 None if state.panel.popup_name == "__tray_menu" => {
                     (&state.config.panel, &state.tray_menu_rows)
                 }
