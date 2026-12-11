@@ -515,6 +515,12 @@ fn trigger_x(state: &State) -> Option<u32> {
 /// the layer surface is sized logically (pixels / scale) and the buffer
 /// is allocated at pixel size by the configure handler.
 pub(crate) fn resize_panel(state: &mut State) {
+    // Rows may have shrunk (exec refresh, dismissals): keep the
+    // selection inside the drawn range.
+    let count = panel_row_count(state);
+    if count > 0 {
+        state.panel.selected_row = state.panel.selected_row.min(count - 1);
+    }
     let Some(panel) = active_panel(state).cloned() else {
         return;
     };
@@ -783,6 +789,27 @@ pub(crate) fn panel_row_at(state: &State, x: f64, y: f64) -> Option<usize> {
     let panel = active_panel(state)?;
     let style = state.config.font.style(None);
     let line_height = style.line_height.ceil() as u32;
+    row_at(
+        panel,
+        line_height,
+        state.panel.panel_width,
+        active_rows(state).len(),
+        x,
+        y,
+    )
+}
+
+/// Pure hit-test core of `panel_row_at`: row count is capped by
+/// `panel.max_rows` exactly like drawing/sizing, so clicks can never
+/// resolve to a row that is not drawn.
+fn row_at(
+    panel: &PanelConfig,
+    line_height: u32,
+    panel_width: u32,
+    total_rows: usize,
+    x: f64,
+    y: f64,
+) -> Option<usize> {
     let margin = panel.shadow_size;
     let mut top = margin.saturating_add(panel.padding_y);
     if !panel.title.is_empty() {
@@ -800,20 +827,43 @@ pub(crate) fn panel_row_at(state: &State, x: f64, y: f64) -> Option<usize> {
         return None;
     }
     let left = margin.saturating_add(panel.padding_x) as f64;
-    let right = (state
-        .panel
-        .panel_width
-        .saturating_sub(margin + panel.padding_x)) as f64;
-    if x < left || (state.panel.panel_width > 0 && x > right) {
+    let right = (panel_width.saturating_sub(margin + panel.padding_x)) as f64;
+    if x < left || (panel_width > 0 && x > right) {
         return None;
     }
     let row = (rel / stride) as usize;
-    (row < active_rows(state).len()).then_some(row)
+    (row < total_rows.min(panel.max_rows)).then_some(row)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_at_caps_by_max_rows_and_skips_gaps() {
+        let panel = PanelConfig {
+            title: String::new(),
+            max_rows: 2,
+            ..Default::default()
+        };
+        // padding_y=8, no title: row0 = y8..26, gap 26..28, row1 = 28..46.
+        assert_eq!(row_at(&panel, 18, 200, 5, 50.0, 10.0), Some(0));
+        assert_eq!(row_at(&panel, 18, 200, 5, 50.0, 27.0), None);
+        assert_eq!(row_at(&panel, 18, 200, 5, 50.0, 30.0), Some(1));
+        // Row 2 exists in the data but is past max_rows: not clickable.
+        assert_eq!(row_at(&panel, 18, 200, 5, 50.0, 50.0), None);
+        assert_eq!(row_at(&panel, 18, 200, 5, 500.0, 10.0), None);
+        assert_eq!(row_at(&panel, 18, 200, 5, 5.0, 10.0), None);
+        assert_eq!(row_at(&panel, 18, 200, 5, 50.0, 4.0), None);
+
+        // With a title, rows start below title + gap (28 in this config).
+        let titled = PanelConfig {
+            title: "T".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(row_at(&titled, 18, 200, 5, 50.0, 10.0), None);
+        assert_eq!(row_at(&titled, 18, 200, 5, 50.0, 30.0), Some(0));
+    }
 
     #[test]
     fn panel_left_margin_follows_centered_bar() {

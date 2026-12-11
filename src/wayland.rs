@@ -1439,3 +1439,84 @@ fn toggle_idle(state: &mut State, source: Option<usize>, qh: &QueueHandle<State>
         state.dirty = true;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zwlr_layer_surface_v1::Anchor;
+
+    fn config(position: BarPosition, align: BarAlign) -> Config {
+        let mut config = Config::default();
+        config.bar.position = position;
+        config.bar.align = align;
+        config.bar.margin_x = 3;
+        config.bar.margin_y = 7;
+        config
+    }
+
+    #[test]
+    fn layer_setting_maps_to_protocol_enum() {
+        use zwlr_layer_shell_v1::Layer;
+        assert_eq!(
+            layer_from_setting(LayerSetting::Background),
+            Layer::Background
+        );
+        assert_eq!(layer_from_setting(LayerSetting::Bottom), Layer::Bottom);
+        assert_eq!(layer_from_setting(LayerSetting::Top), Layer::Top);
+        assert_eq!(layer_from_setting(LayerSetting::Overlay), Layer::Overlay);
+    }
+
+    #[test]
+    fn bar_anchor_combines_edge_and_alignment() {
+        assert_eq!(
+            bar_anchor(&config(BarPosition::Top, BarAlign::Left)),
+            Anchor::Top | Anchor::Left
+        );
+        assert_eq!(
+            bar_anchor(&config(BarPosition::Top, BarAlign::Center)),
+            Anchor::Top
+        );
+        assert_eq!(
+            bar_anchor(&config(BarPosition::Bottom, BarAlign::Right)),
+            Anchor::Bottom | Anchor::Right
+        );
+        // Vertical bars: align maps to top/empty/bottom.
+        assert_eq!(
+            bar_anchor(&config(BarPosition::Left, BarAlign::Center)),
+            Anchor::Left
+        );
+        assert_eq!(
+            bar_anchor(&config(BarPosition::Right, BarAlign::Right)),
+            Anchor::Right | Anchor::Bottom
+        );
+    }
+
+    #[test]
+    fn bar_margins_follow_position_and_align() {
+        // margin_x=3 (along-edge inset), margin_y=7 (edge gap).
+        assert_eq!(
+            bar_margins(&config(BarPosition::Top, BarAlign::Left)),
+            (7, 0, 0, 3)
+        );
+        assert_eq!(
+            bar_margins(&config(BarPosition::Top, BarAlign::Right)),
+            (7, 3, 0, 0)
+        );
+        assert_eq!(
+            bar_margins(&config(BarPosition::Bottom, BarAlign::Center)),
+            (0, 0, 7, 3)
+        );
+        assert_eq!(
+            bar_margins(&config(BarPosition::Left, BarAlign::Center)),
+            (0, 0, 0, 3)
+        );
+        assert_eq!(
+            bar_margins(&config(BarPosition::Left, BarAlign::Right)),
+            (0, 0, 7, 3)
+        );
+        assert_eq!(
+            bar_margins(&config(BarPosition::Right, BarAlign::Left)),
+            (7, 3, 0, 0)
+        );
+    }
+}
