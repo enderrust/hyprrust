@@ -178,7 +178,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         style.line_height.ceil() as u32,
         |label| text.measure(label, style, None),
     );
-    let clock = clock_signature(&config.runtime_modules);
+    let clock = clock_signature(&config.runtime_modules, &config.font.clock_fallback);
     let event_tick = tick_interval(&config.runtime_modules);
     let module_count = config.runtime_modules.len();
     let histories = metrics::graph_history_slots(&config.runtime_modules);
@@ -292,13 +292,22 @@ fn main() -> Result<(), Box<dyn Error>> {
         text,
     };
 
-    // Audio worker starts only when an audio module is configured.
+    // Audio worker starts only when something reads audio state: typed
+    // modules, generic audio./mic. sources, or volume/control popups.
     if state.config.runtime_modules.iter().any(|m| {
         matches!(
             m.kind,
             crate::config::ModuleKind::Audio | crate::config::ModuleKind::Mic
-        )
-    }) {
+        ) || m
+            .source
+            .as_deref()
+            .is_some_and(|s| s.starts_with("audio.") || s.starts_with("mic."))
+    }) || state
+        .config
+        .popups
+        .iter()
+        .any(|p| matches!(p.source.trim(), "volume" | "control"))
+    {
         state.audio_sender = crate::audio::start(state.audio.clone());
     }
 

@@ -35,6 +35,7 @@ pub(crate) struct BarData<'a> {
     pub(crate) active_by_monitor: &'a std::collections::HashMap<String, String>,
     pub(crate) occupied_by_monitor: &'a std::collections::HashMap<String, Vec<String>>,
     pub(crate) clock_cache: &'a std::collections::HashMap<String, String>,
+    pub(crate) clock_fallback: &'a str,
     pub(crate) idle_active: bool,
 }
 
@@ -439,9 +440,14 @@ pub(crate) fn draw_run(
             run.x.saturating_add(run.width),
             pill_y.saturating_add(run.height),
         ));
-        layout
-            .tray_boxes
-            .push((run.module, run.x, run.x.saturating_add(run.width), item));
+        // Tray boxes store the along-bar span (x on horizontal bars,
+        // y on vertical) — see `pointer_tray_hit`.
+        let (axis_lo, axis_hi) = if vertical {
+            (run.y, run.y.saturating_add(run.height))
+        } else {
+            (run.x, run.x.saturating_add(run.width))
+        };
+        layout.tray_boxes.push((run.module, axis_lo, axis_hi, item));
         return;
     }
 
@@ -1532,6 +1538,7 @@ mod vertical_widget_tests {
             active_by_monitor: &active_by_monitor,
             occupied_by_monitor: &occupied_by_monitor,
             clock_cache: &clock_cache,
+            clock_fallback: "--:--:--",
             idle_active: false,
         };
         let mut buf = vec![0u8; 48 * 400 * 4];

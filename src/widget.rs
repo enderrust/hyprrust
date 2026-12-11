@@ -244,6 +244,7 @@ pub(crate) fn preview(config_path: &Path, out: &Path) -> Result<(), Box<dyn std:
         active_by_monitor: &active_by_monitor,
         occupied_by_monitor: &occupied_by_monitor,
         clock_cache: &clock_cache,
+        clock_fallback: &config.font.clock_fallback,
         idle_active: false,
     };
     draw_bar(

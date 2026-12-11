@@ -241,7 +241,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 if let Some(index) = index {
                     // Tray icons activate their item directly.
                     if button == BTN_LEFT
-                        && let Some(item) = state.pointer_tray_hit(index, state.input.pointer_x)
+                        && let Some(item) = state.pointer_tray_hit(
+                            index,
+                            state.input.pointer_x,
+                            state.input.pointer_y,
+                        )
                         && let Some(monitor) = state.dbus_monitor.as_mut()
                     {
                         monitor.tray_activate(
@@ -271,7 +275,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
 
                     // Right-click on a tray icon fetches its dbusmenu.
                     if button == BTN_RIGHT
-                        && let Some(item) = state.pointer_tray_hit(index, state.input.pointer_x)
+                        && let Some(item) = state.pointer_tray_hit(
+                            index,
+                            state.input.pointer_x,
+                            state.input.pointer_y,
+                        )
                         && let Some(monitor) = state.dbus_monitor.as_mut()
                     {
                         monitor.request_tray_menu(item);
@@ -322,7 +330,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     return;
                 };
                 // Tray scroll goes to the item under the pointer.
-                if let Some(item) = state.pointer_tray_hit(index, state.input.pointer_x)
+                if let Some(item) =
+                    state.pointer_tray_hit(index, state.input.pointer_x, state.input.pointer_y)
                     && let Some(monitor) = state.dbus_monitor.as_mut()
                 {
                     monitor.tray_scroll(item, if value > 0.0 { -1 } else { 1 }, "vertical");
@@ -365,9 +374,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     .is_some_and(|m| m.kind == config::ModuleKind::Brightness)
                 {
                     let delta = if value > 0.0 { -5 } else { 5 };
-                    if let Some(pct) =
-                        crate::metrics::adjust_brightness(&mut state.metric_paths, delta)
-                    {
+                    if let Some(pct) = crate::metrics::adjust_brightness(
+                        &mut state.metric_paths,
+                        brightness_device(&state.config.runtime_modules),
+                        delta,
+                    ) {
                         state.metrics.brightness = Some(pct);
                         state.dirty = true;
                     }
@@ -1311,6 +1322,13 @@ pub(crate) fn ensure_panel_output(state: &mut State, output_id: u32, qh: &QueueH
     }
 }
 
+/// Configured backlight device (`device=` on a brightness module), if any.
+/// Takes the module slice directly so callers can borrow `metric_paths`
+/// mutably in the same expression (disjoint fields).
+fn brightness_device(modules: &[config::ModuleConfig]) -> Option<&str> {
+    crate::metrics::device_for(modules, crate::metrics::MetricKind::Brightness)
+}
+
 /// Runs one parsed pointer action. `source` is the module that triggered it.
 fn run_action(state: &mut State, action: &str, source: Option<usize>, qh: &QueueHandle<State>) {
     match actions::parse(action) {
@@ -1335,12 +1353,17 @@ fn run_action(state: &mut State, action: &str, source: Option<usize>, qh: &Queue
             }
         }
         Some(Action::Brightness(delta)) => {
-            if let Some(pct) = crate::metrics::adjust_brightness(&mut state.metric_paths, delta) {
+            if let Some(pct) = crate::metrics::adjust_brightness(
+                &mut state.metric_paths,
+                brightness_device(&state.config.runtime_modules),
+                delta,
+            ) {
                 state.metrics.brightness = Some(pct);
                 state.dirty = true;
-            } else if let Some((name, current, max)) =
-                crate::metrics::backlight_state(&mut state.metric_paths)
-                && max > 0
+            } else if let Some((name, current, max)) = crate::metrics::backlight_state(
+                &mut state.metric_paths,
+                brightness_device(&state.config.runtime_modules),
+            ) && max > 0
             {
                 // Sysfs not user-writable: go through logind.
                 let pct = ((current as u64 * 100 + max as u64 / 2) / max as u64) as i32;

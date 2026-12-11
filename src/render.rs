@@ -118,6 +118,11 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             active_by_monitor: &state.workspace.active_by_monitor,
             occupied_by_monitor: &state.workspace.occupied_by_monitor,
             clock_cache: &state.clock_cache,
+            clock_fallback: &cfg_rc
+                .as_deref()
+                .unwrap_or(&state.config)
+                .font
+                .clock_fallback,
             idle_active: state.idle_inhibitor.is_some(),
         };
         let vertical = state.bar_vertical(out_id);

@@ -264,14 +264,20 @@ impl State {
         self.bars[idx].layout.module_at(x, y)
     }
 
-    /// Tray item under `(module, x)` on the pointer's bar, if any.
-    pub(crate) fn pointer_tray_hit(&self, module: usize, x: f64) -> Option<usize> {
+    /// Tray item under `(module, x, y)` on the pointer's bar, if any.
+    /// Boxes store the along-bar span (x horizontal, y vertical).
+    pub(crate) fn pointer_tray_hit(&self, module: usize, x: f64, y: f64) -> Option<usize> {
         let idx = self.pointer_bar_idx()?;
+        let coord = if self.bar_vertical(self.bars[idx].id) {
+            y
+        } else {
+            x
+        };
         self.bars[idx]
             .layout
             .tray_boxes
             .iter()
-            .find(|(m, left, right, _)| *m == module && x >= *left as f64 && x <= *right as f64)
+            .find(|(m, lo, hi, _)| *m == module && coord >= *lo as f64 && coord <= *hi as f64)
             .map(|(_, _, _, item)| *item)
     }
 
