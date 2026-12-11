@@ -49,6 +49,9 @@
   labels, and calendar month names are all config keys now.
 - Service unit: dropped hardening directives that persist across
   execve and silently killed launched applications.
+- Backlight udev rule now grants the `video` group (`chgrp video`,
+  `0664`) instead of relying on uaccess, which cannot ACL sysfs files;
+  join `video` and re-login for sysfs brightness writes.
 
 ## [0.2.1] - 2026-12-10
 - Media hover card with clickable Previous/Play-Pause/Next rows;
@@ -122,8 +125,11 @@
 - `State` groups workspace/command fields into sub-structs.
 - `toml` downgraded 0.9 → 0.8 (single `winnow`).
 
-### Notes / limitations
-- Fractional HiDPI scaling is not implemented (integer scales only).
-- The popup panel surface stays on the first output.
-- Tray `IconName` theming and dbusmenu popups are deferred; blur is a
-  Hyprland layerrule (see config.example.toml), not a protocol.
+### Notes / limitations (as of 0.2.0 — superseded since)
+- Fractional HiDPI scaling measured not implemented then; fractional
+  scales shipped later and hitbox normalization completed in 0.4.0.
+- The popup panel surface stayed on the first output then; it now
+  binds to the trigger module's output.
+- Tray `IconName` theming was deferred then (pixmap icons shipped);
+  dbusmenu popups shipped later. Blur is a Hyprland layerrule (see
+  config.example.toml), not a protocol.

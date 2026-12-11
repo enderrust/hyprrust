@@ -1,11 +1,12 @@
 //! Text shaping, measurement, and rasterization on the bar's pixel slice.
 //!
 //! `fontdb` finds the configured family and fallback faces; FreeType rasterizes
-//! and HarfBuzz shapes (direct FFI, no binding crates).
-//! fallback faces. System fonts are scanned only when a glyph outside the
-//! bundled subset appears, so CJK and emoji still render without paying for
-//! font discovery at startup. Rasterized glyphs and fitted labels are cached with entry caps (half the
-//! cache is evicted at the cap) to bound memory from changing window titles.
+//! and HarfBuzz shapes (direct FFI, no binding crates). System fonts are
+//! scanned only when a glyph outside the bundled subset appears, so CJK
+//! and emoji still render without paying for font discovery at startup.
+//! Rasterized glyphs are cached with entry and byte caps (8 MiB; half the
+//! cache is evicted at the cap) and fitted labels with an entry cap, to
+//! bound memory from changing window titles.
 //!
 //! shortcut: no bidi reordering or complex-script itemization; add a shaping
 //! library such as cosmic-text if Arabic/Indic shaping is needed.

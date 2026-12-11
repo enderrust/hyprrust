@@ -29,11 +29,11 @@ Or grab the tarball from the [releases page](https://github.com/enderrust/hyprru
 ## Requirements
 
 - A Wayland compositor with `zwlr_layer_shell_v1` (Hyprland works).
-- At runtime: `libpulse`, `libfreetype` and `libharfbuzz` — any normal
-  PulseAudio/PipeWire desktop already has these.
+- At runtime: `libpulse`, `libfreetype`, `libharfbuzz` and
+  `libxkbcommon` — any normal desktop already has these.
 - To build: Rust 1.89+ and those same libraries' dev packages
-  (`libpulse-dev libfreetype-dev libharfbuzz-dev` on Debian/Ubuntu,
-  equivalents elsewhere).
+  (`libpulse-dev libfreetype-dev libharfbuzz-dev libxkbcommon-dev` on
+  Debian/Ubuntu, equivalents elsewhere).
 
 ## Config
 
@@ -52,8 +52,9 @@ hyprrust check
 hyprrust --preview bar.png   # render the bar to a PNG
 ```
 
-There's also a ready-made rice in `examples/rice.toml` if you want
-something that looks finished on day one.
+There's also a ready-made rice in `examples/rice.toml` (copy it together
+with `examples/widgets/`) if you want something that looks finished on
+day one.
 
 ## What's in it
 
@@ -61,9 +62,13 @@ Workspaces and window title, clock, CPU/RAM/temp/storage/battery,
 brightness, NetworkManager network, audio (also PipeWire), microphone,
 media controls, Bluetooth panel, real notification server with
 click-to-dismiss, system tray, idle inhibitor, keyboard layout,
-submaps. Popups for Bluetooth, notifications and a dashboard script.
-Modules can be grouped into pills, styled per state (`value < 20`
-turns red, that sort of thing), and wired to clicks/scrolls.
+submaps, GPU and CPU frequency, privacy indicators. Popups for
+Bluetooth, notifications, media, calendar, a control-center dashboard,
+volume/brightness OSDs, and an application launcher you can bind to a
+key (`hyprrust toggle-popup launcher`). Horizontal or vertical bars,
+multi-output, fractional scaling. Modules can be grouped into pills,
+styled per state (`value < 20` turns red, that sort of thing), and
+wired to clicks/scrolls.
 
 Custom widgets are plain TOML files — rows of bindings with formats
 and actions, no compiling:

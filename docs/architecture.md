@@ -1,8 +1,25 @@
 # Hyprrust — Architecture Notes
 
-> **Status:** Design direction. The current bar implements a small subset.
+> **Status (2026-12-11):** Historical design notes, written before the
+> implementation. Much of it was realized differently: the crate is a
+> single binary (not `hyprrust-core/-runtime/-render/-ui/-platform`),
+> rendering is hand-written pixels + FreeType/HarfBuzz FFI (not
+> tiny-skia candidates), and features marked MVP/deferred there —
+> launcher, tray menus, control center, multi-output, vertical bars —
+> have shipped. Read it as design rationale, not current fact.
 > **Decision labels:** **Direction** = agreed design intent; **Proposal** = recommended but not locked; **Open** = requires later investigation or prototype.
 > Architecture choices should be validated with small prototypes and real measurements before they become implementation commitments.
+
+## Actual module map (0.4.0)
+
+One binary crate, 27 modules in `src/main.rs`:
+
+- Entry/loop: `main.rs` (CLI), `runtime.rs` (poll loop + tick), `state.rs` (`State` aggregate)
+- Wayland: `wayland.rs` (surfaces, pointer/keyboard), `shm.rs`, `render.rs` (frame gates, hitbox normalization)
+- Drawing: `draw.rs`, `layout.rs`, `paint.rs`, `text.rs` (FreeType/HarfBuzz FFI, capped caches)
+- Config/content: `config/`, `widget.rs`, `content.rs`, `metrics.rs`, `hypr.rs`, `actions.rs`
+- Buses: `bus.rs`, `wire.rs` (hand-rolled D-Bus), `dbus.rs` (monitor core, reconnect), `session.rs` (notifications/MPRIS/tray), `system.rs` (BlueZ/NetworkManager/logind), `audio.rs` (libpulse worker)
+- Features: `panel.rs` (popups/OSD/control/calendar), `launcher.rs`, `ipc.rs` (toggle-popup socket), `xkb.rs` (libxkbcommon FFI), `png.rs` (preview/tray decode)
 
 ## 1. Architectural goals
 

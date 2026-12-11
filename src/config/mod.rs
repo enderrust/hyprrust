@@ -434,10 +434,12 @@ impl Default for PanelConfig {
 /// A named popup attached to any module.
 ///
 /// Layout, colors, and animation reuse [`PanelConfig`]. `source` selects the
-/// rows: `bluetooth`, `exec:<command>`, or `static` with an explicit `lines`
-/// list. An empty source means `bluetooth` for the built-in name and `static`
-/// otherwise.
+/// rows: `bluetooth`, `exec:<command>`, `static` (explicit `lines`),
+/// `notifications`, `media`, `volume`, `brightness`, `calendar`,
+/// `control`, or `launcher`. An empty source means `bluetooth` for the
+/// built-in name and `static` otherwise.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct PopupConfig {
     pub name: String,
     #[serde(default)]
@@ -466,10 +468,6 @@ pub struct PopupConfig {
     pub rows: Option<Vec<String>>,
     #[serde(flatten)]
     pub panel: PanelConfig,
-    #[serde(default)]
-    pub sensors: SensorsConfig,
-    #[serde(rename = "output", default)]
-    pub output_overrides: Vec<OutputOverride>,
 }
 
 /// Control-center row keys in canonical order; a control popup may
@@ -590,9 +588,9 @@ pub struct ModuleConfig {
     /// `custom` module command and refresh interval in seconds.
     pub command: Option<String>,
     pub interval: Option<u64>,
-    /// Generic data source: sys.cpu, sys.ram, sys.temp, sys.storage,
-    /// sys.battery, wm.workspace, wm.title, wm.class, exec:<command>,
-    /// static:<text>.
+    /// Generic data source: sys.* metrics, wm.*, clock, audio.*, mic.*,
+    /// network.*, media.*, notifications.*, keyboard.layout,
+    /// bluetooth.state, privacy.*, exec:<command>, static:<text>.
     pub source: Option<String>,
     pub render: Option<RenderKind>,
     pub bar_height: Option<u32>,
@@ -1716,6 +1714,21 @@ mod tests {
         )
         .unwrap();
         assert!(config.normalize().is_err());
+    }
+
+    #[test]
+    fn popup_unknown_keys_are_rejected() {
+        // Typo'd popup keys must not be silently ignored (flattened
+        // panel keys still parse).
+        let bad: Result<Config, _> = toml::from_str(
+            "[[popup]]\nname = \"x\"\nsource = \"static\"\nlines = [\"a\"]\ntypo_key = 1\n",
+        );
+        assert!(bad.is_err());
+        let ok: Config = toml::from_str(
+            "[[popup]]\nname = \"x\"\nsource = \"static\"\nlines = [\"a\"]\ntitle = \"T\"\nmax_rows = 3\n",
+        )
+        .unwrap();
+        assert_eq!(ok.popups[0].panel.title, "T");
     }
 
     #[test]
