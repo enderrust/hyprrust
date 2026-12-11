@@ -521,6 +521,9 @@ impl SystemBus {
                 ("Strength", Basic::Byte(v)) => ap.strength = *v,
                 ("Strength", Basic::UInt(v)) => ap.strength = (*v).min(255) as u8,
                 // Any WPA/RSN capability flags mean the AP needs a key.
+                // Current NM exposes `Flags` (bit 1 = WPA, bit 2 = RSN);
+                // older versions had separate WPAFlags/RSNFlags.
+                ("Flags", Basic::UInt(v)) if *v & 0x3 != 0 => ap.secured = true,
                 ("WPAFlags", Basic::UInt(v)) if *v != 0 => ap.secured = true,
                 ("RSNFlags", Basic::UInt(v)) if *v != 0 => ap.secured = true,
                 _ => {}
@@ -971,6 +974,7 @@ mod tests {
         let dict = vec![
             ("Ssid".to_string(), Basic::Bytes(b"Home")),
             ("Strength".to_string(), Basic::Byte(70)),
+            ("Flags".to_string(), Basic::UInt(3)),
             ("RSNFlags".to_string(), Basic::UInt(12)),
         ];
         system.apply_network_ap_dict("/ap/9", &dict);

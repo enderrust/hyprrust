@@ -18,6 +18,8 @@ use crate::{
 /// being joined and the (masked when drawn) password typed so far.
 #[derive(Clone, Debug)]
 pub(crate) struct NetworkPassword {
+    /// Index into `State::network_aps` being joined.
+    pub(crate) ap_index: usize,
     pub(crate) ssid: String,
     pub(crate) text: String,
 }
@@ -49,7 +51,10 @@ pub(crate) fn sync_network_rows(state: &mut State) {
 /// when open. Selecting another AP while typing retargets the entry.
 pub(crate) fn network_activate(state: &mut State, row: usize) {
     if let Some(pw) = state.network_password.clone() {
-        if row == 0 {
+        // Activating the header row or the pending AP itself submits
+        // (Enter keeps the AP row selected, so it must submit too);
+        // activating a different AP retargets the entry to it.
+        if row == 0 || row == pw.ap_index + 1 {
             if let Some(monitor) = state.dbus_monitor.as_mut() {
                 monitor.add_and_activate_network_ap(&pw.ssid, &pw.text);
             }
@@ -58,6 +63,7 @@ pub(crate) fn network_activate(state: &mut State, row: usize) {
             close_panel(state);
         } else if let Some(ap) = state.network_aps.get(row - 1) {
             state.network_password = Some(NetworkPassword {
+                ap_index: row - 1,
                 ssid: ap.ssid.clone(),
                 text: String::new(),
             });
@@ -72,6 +78,7 @@ pub(crate) fn network_activate(state: &mut State, row: usize) {
     };
     if ap.secured {
         state.network_password = Some(NetworkPassword {
+            ap_index: row - 1,
             ssid: ap.ssid.clone(),
             text: String::new(),
         });
