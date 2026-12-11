@@ -1,6 +1,6 @@
 # Maintainer: enderrust <301724153+enderrust@users.noreply.github.com>
 pkgname=hyprrust-bar
-pkgver=0.2.1
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="A small, resource-conscious Wayland status bar for Hyprland"
 arch=('x86_64')
@@ -10,7 +10,7 @@ depends=('freetype2' 'harfbuzz' 'libpulse')
 makedepends=('cargo')
 optdepends=('networkmanager: NetworkManager network module')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('27416407b34850e79fd7229c14dabb92b299fbfd691b158e92d505b1857ddd36')
+sha256sums=('3bf77295fa3989aa9d91a30e8e234921d737657e4c5b93e03d4b5a1a468dfb4e')
 
 build() {
   cd "$srcdir/hyprrust-$pkgver"
