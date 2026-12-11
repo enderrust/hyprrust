@@ -23,7 +23,11 @@ build() {
 package() {
   cd "$srcdir/hyprrust-$pkgver"
   install -Dm755 target/release/hyprrust "$pkgdir/usr/bin/hyprrust"
+  # The shipped unit targets a manual ~/.local/bin install; point it at
+  # the packaged binary instead.
+  sed -i 's|%h/.local/bin/hyprrust|/usr/bin/hyprrust|' packaging/hyprrust.service
   install -Dm644 packaging/hyprrust.service "$pkgdir/usr/lib/systemd/user/hyprrust.service"
+  install -Dm644 packaging/90-hyprrust-backlight.rules "$pkgdir/usr/lib/udev/rules.d/90-hyprrust-backlight.rules"
   install -Dm644 config.example.toml "$pkgdir/usr/share/doc/$pkgname/config.example.toml"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 LICENSE-MIT "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"

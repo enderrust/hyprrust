@@ -1,18 +1,23 @@
 //! Hyprrust: a small, configurable Wayland status bar for Hyprland.
 //!
 //! `main` installs signal handlers, loads configuration, connects to Wayland,
-//! creates the layer surfaces, and hands the state to the runtime loop. Feature code
-//! lives in `actions`, `config`, `content`, `dbus`/`wire`, `draw`, `hypr`,
-//! `metrics`, `panel`, `render`, `runtime`, `state`, `wayland`, `shm`, and `text`.
+//! creates the layer surfaces, and hands the state to the runtime loop. Feature
+//! code lives in `actions`, `audio`, `bus`, `config`, `content`, `dbus`/`wire`,
+//! `draw`, `hypr`, `ipc`, `launcher`, `layout`, `metrics`, `paint`, `panel`,
+//! `png`, `render`, `runtime`, `session`, `shm`, `state`, `system`, `text`,
+//! `wayland`, `widget`, and `xkb`.
 //!
 //! Data sources: Hyprland IPC, `libc::localtime_r`, `/proc/stat`,
 //! `/proc/meminfo`, `/sys/class/thermal`, `statvfs`, `/sys/class/power_supply`,
-//! BlueZ, and notification `Notify` calls. Every source is optional.
+//! BlueZ, NetworkManager, libpulse, MPRIS, and the notification server.
+//! Every source is optional.
 //!
-//! Worker threads exist only around external commands (and one child reaper);
-//! there is no render thread, timer file descriptor, GPU library, or
-//! continuous rendering. `draw_bar` fills pixels directly; `text` shapes
-//! and rasterizes through swash and fontdb with the bundled font.
+//! Worker threads exist only around external needs: the libpulse audio
+//! worker, exec popup/command capture, and one child reaper. There is no
+//! render thread, timer file descriptor, GPU library, or continuous
+//! rendering. `draw_bar` fills pixels directly; `text` shapes and
+//! rasterizes with hand-written FreeType/HarfBuzz FFI and fontdb
+//! discovery, plus a bundled font.
 
 mod actions;
 mod audio;
@@ -167,8 +172,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         .map(DbusMonitor::bluetooth_snapshot)
         .unwrap_or_default();
     let initial_notifications = dbus_monitor
-        .as_mut()
-        .map_or(0, DbusMonitor::take_notifications);
+        .as_ref()
+        .map_or(0, DbusMonitor::notification_count);
     let mut text = TextRenderer::new(&config.font);
     let style = config.font.style(None);
     let initial_panel_config = config.popup_panel("bluetooth").cloned().unwrap_or_default();

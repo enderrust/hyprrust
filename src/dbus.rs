@@ -1,15 +1,18 @@
-//! D-Bus connections for notifications and BlueZ state.
+//! D-Bus connections for session and system bus features.
 //!
-//! Two non-blocking Unix sockets, one per bus, are polled by the main loop
-//! next to the Wayland and Hyprland sockets. There are no worker threads and
-//! no async
-//! runtime. The handshake at startup is bounded by a short timeout so a stuck
-//! bus cannot hang the bar.
+//! Non-blocking Unix sockets are polled by the main loop next to the
+//! Wayland and Hyprland sockets. There are no worker threads and no async
+//! runtime. The handshake at startup is bounded by a short timeout so a
+//! stuck bus cannot hang the bar.
 //!
-//! - Session bus: the connection becomes a monitor that only sees
-//!   `org.freedesktop.Notifications.Notify` method calls, which are counted.
+//! - Session bus: notification server (when the name is ours), MPRIS
+//!   players, and the StatusNotifier tray host. A separate monitor
+//!   connection exists only while another daemon owns the notification
+//!   name; it is drained but its traffic is not counted (see
+//!   `notification_count`).
 //! - System bus: BlueZ `PropertiesChanged` signals for adapters and devices
-//!   trigger one `GetManagedObjects` call at a time.
+//!   trigger one `GetManagedObjects` call at a time; NetworkManager and
+//!   logind live in `system.rs`.
 
 use std::{
     io,
@@ -135,12 +138,10 @@ pub(crate) struct DbusMonitor {
     pub(crate) session_retry: Instant,
     pub(crate) system_retry: Instant,
     pub(crate) session: Option<Bus>,
-    /// Fallback notification counter (monitor mode) when the
-    /// `org.freedesktop.Notifications` name is owned by another server.
+    /// Monitor-mode fallback connection, present only while another
+    /// server owns `org.freedesktop.Notifications`.
     pub(crate) session_monitor: Option<Bus>,
     system: Option<crate::system::SystemBus>,
-    /// Cumulative count for monitor fallback mode.
-    notifications: u32,
     bluetooth: BluetoothState,
     pub(crate) notif_owned: bool,
     /// Notification DND flag (see `toggle_notifications_silent`).
@@ -190,7 +191,6 @@ impl DbusMonitor {
             needs,
             session_retry: Instant::now() + Duration::from_secs(5),
             system_retry: Instant::now() + Duration::from_secs(5),
-            notifications: 0,
             bluetooth,
             notif_owned,
             silent: false,
@@ -409,10 +409,6 @@ impl DbusMonitor {
             self.system = Some(system);
         }
         changed
-    }
-
-    pub(crate) fn take_notifications(&mut self) -> u32 {
-        std::mem::take(&mut self.notifications)
     }
 
     pub(crate) fn bluetooth_snapshot(&self) -> BluetoothState {

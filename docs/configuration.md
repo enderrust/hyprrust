@@ -11,8 +11,8 @@ The first path that is set wins:
 2. `$XDG_CONFIG_HOME/hyprrust/config.toml`
 3. `~/.config/hyprrust/config.toml`
 
-Start from [`config.example.toml`](../config.example.toml), which documents
-every default value.
+Start from [`config.example.toml`](../config.example.toml), which shows
+every default value (this document is the complete key reference).
 
 ## Reloading
 
@@ -31,10 +31,11 @@ The file is checked once per second while the bar runs.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `width` | integer | `1000` | Bar width in pixels |
-| `height` | integer | `32` | Bar height in pixels |
-| `position` | `top` / `bottom` | `top` | Screen edge |
-| `align` | `left` / `center` / `right` | `center` | Placement along that edge |
+| `width` | integer | `1000` | Bar width in pixels (thickness on vertical bars) |
+| `height` | integer | `32` | Bar height in pixels (length on vertical bars) |
+| `position` | `top` / `bottom` / `left` / `right` | `top` | Screen edge; `left`/`right` render a native vertical bar |
+| `align` | `left` / `center` / `right` | `center` | Placement along that edge (along the bar on vertical bars) |
+| `outputs` | array | all | Output names to draw on (e.g. `["HDMI-A-1"]`); unset means every output |
 | `margin_x` | integer | `0` | Horizontal gap from the aligned edge |
 | `margin_y` | integer | `6` | Gap from the screen edge |
 | `padding` | integer | `12` | Inset before the first and after the last module |
@@ -61,6 +62,7 @@ input.
 | `size` | float | `20.0` | Text size in pixels |
 | `line_height` | float | `24.0` | Line box in pixels |
 | `weight` | integer | `600` | Font weight, `1..1000` |
+| `clock_fallback` | string | `"--:--:--"` | Shown when the clock format fails to produce output |
 
 A custom `path` avoids loading system fonts at startup. Missing glyphs still
 trigger one system font scan, so CJK and emoji keep working. The `family` must
@@ -79,6 +81,11 @@ block to remove the module.
 | `color` | color | Text or separator color |
 | `size` | float | Size override |
 | `weight` | integer | Weight override |
+| `family` | string | Font family override |
+| `uppercase` | bool | Uppercase the rendered text (default depends on the type) |
+| `max_chars` | integer | Cap rendered text length |
+| `device` | string | Hardware device for battery/brightness/gpu modules |
+| `battery_scope` | `system` / `device` / `any` | Battery scope filter |
 | `max_width` | integer | Truncate with `…` at this width |
 | `hide_if_missing` | bool | Omit the module when its data is unavailable |
 | `gap` | integer | Space before this module; defaults to `bar.gap` |
@@ -86,7 +93,7 @@ block to remove the module.
 | `height` | integer | Separator height |
 | `text` | string | Literal text for the `text` type |
 | `source` | string | Generic data source; see below |
-| `render` | `label` / `bar` / `graph` | How the value is drawn |
+| `render` | `label` / `bar` / `graph` / `circle` | How the value is drawn |
 | `bar_height` | integer | Minimum pill height |
 | `group` | string | Consecutive modules with the same group share one pill |
 | `inner_gap` | integer | Spacing between nested modules in a group container |
@@ -118,16 +125,28 @@ out:
 
 | Source | Value |
 | --- | --- |
-| `sys.cpu`, `sys.ram`, `sys.temp`, `sys.storage`, `sys.battery` | Live system metric |
+| `sys.cpu`, `sys.ram`, `sys.temp`, `sys.storage`, `sys.battery`, `sys.brightness`, `sys.gpu`, `sys.cpu_freq` | Live system metric |
 | `wm.workspace`, `wm.title`, `wm.class` | Hyprland workspace and focused window |
+| `clock` | Formatted with the module's `strftime` format |
+| `audio.volume`, `audio.muted`, `mic.volume`, `mic.muted` | Audio state (`{value}`/`{volume}`, `{muted}`, `{state}`) |
+| `network.state`, `network.interface`, `network.ssid`, `network.strength`, `network.vpn` | NetworkManager state |
+| `media.title`, `media.artist`, `media.status`, `media.position` | MPRIS player state |
+| `notifications.count`, `notifications.latest` | Notification state |
+| `keyboard.layout` | Active keyboard layout (`{layout}`) |
+| `bluetooth.state` | Adapter power state |
+| `privacy.camera`, `privacy.microphone` | Privacy indicators |
 | `exec:<command>` | First non-empty line of a shell command, refreshed every `interval` seconds |
 | `static:<text>` | Fixed text |
+
+Bus-backed sources (`audio.*`, `media.*`, `network.*`, …) also start
+their worker when used via `source` alone — no matching `type` needed.
 
 `render` chooses the presentation:
 
 - `label` (default) draws the formatted text.
 - `bar` draws a horizontal fill at `value%` across `width` pixels.
 - `graph` draws a sparkline of the recent history for system metrics.
+- `circle` draws a progress ring sized to the run box with the icon centered.
 
 ```toml
 [[module]]
@@ -199,16 +218,20 @@ An action is one of:
 - `reload_config` re-reads the config file.
 - `toggle_popup:<name>` opens or closes the named popup.
 - `workspace:next` / `workspace:prev` dispatch through `hyprctl`.
-- `media:play|pause|playpause|stop|next|previous` control the MPRIS player.
+- `media:play|pause|playpause|toggle|stop|next|previous|prev` control the MPRIS player.
 - `audio:up` / `audio:down` / `audio:mute` and `mic:up` / `mic:down` /
   `mic:mute` adjust volume via the audio worker. Scrolling on `audio`,
   `mic`, and `brightness` modules adjusts them natively.
+- `wifi:toggle`, `bluetooth:toggle`, `notifications:dnd` toggle radios
+  and notification silent mode (used by the control center popup).
 - `brightness:up` / `brightness:down` adjust backlight via sysfs, falling
   back to logind `SetBrightness` when the sysfs file is not writable. If
   neither works (typical with a systemd user service, which is outside any
   logind session scope), install `packaging/90-hyprrust-backlight.rules`
-  to `/etc/udev/rules.d/` once and reload udev rules — the seat user then
-  gets write access through the ACL.
+  to `/etc/udev/rules.d/` once and reload udev rules — it grants the
+  backlight file to the `video` group (`chgrp video`, `0664`; uaccess
+  ACLs do not apply to sysfs files), so add yourself to `video` and
+  re-login.
 - `idle:toggle` toggles the Wayland idle inhibitor (also the default
   left-click behavior of the `idle` module).
 
@@ -220,9 +243,17 @@ dismisses); right-clicking a `tray` icon opens its menu. Popups are
 keyboard-focusable: arrows move, Enter activates, digits 1-9 invoke
 notification actions, Esc closes.
 
-Per-output overrides use `[[output]]` blocks (name plus any `[bar]` keys);
-sensor roots live in `[sensors]`; battery modules accept `device =` and
-`battery_scope = "system"|"device"|"any"`.
+Per-output overrides use `[[output]]` blocks with `name` plus any of:
+`width`, `height`, `position`, `align`, `margin_x`, `margin_y`, `padding`,
+`gap`, `radius`, `exclusive_zone`, `background`, `border_width`,
+`border_color` (other `[bar]` keys such as `layer`/`supersample` are not
+per-output and are rejected). Sensor roots live in `[sensors]`
+(`thermal_dir`, `power_supply_dir`, `backlight_dir`, `drm_dir`,
+`proc_stat`, `proc_meminfo`, `cpu_freq_path`). Battery modules accept
+`device =` (power-supply name, e.g. `BAT1`) and
+`battery_scope = "system"|"device"|"any"`; brightness and gpu modules
+accept `device =` too (backlight or DRM card name), and backlight
+actions (`brightness:up/down`, scroll) honor it.
 
 ```toml
 [[module]]
@@ -395,17 +426,30 @@ limited to 16 levels.
 | `text` | none | Literal `text` value |
 | `separator` | none | A `width` × `height` rectangle |
 | `custom` | `{output}` | First line of `command`, refreshed every `interval` seconds |
+| `submap` | `{submap}` | Active Hyprland submap (hidden when none) |
+| `keyboard` | `{layout}` | Active keyboard layout |
+| `brightness` | `{value}` | Backlight brightness percentage |
+| `network` | `{state}`, `{interface}`, `{ssid}`, `{strength}`, `{vpn}` | NetworkManager state and icon |
+| `audio` / `mic` | `{value}`, `{muted}`, `{state}` | Sink/source volume and mute |
+| `media` | `{title}`, `{artist}`, `{status}` | MPRIS player; hover popup with transport |
+| `tray` | — | StatusNotifier icons; click activates, right-click opens menu |
+| `idle` | `{state}` | Idle inhibitor state (click toggles) |
+| `privacy` | `{camera}`, `{microphone}` | Camera/mic in-use indicators |
+| `gpu` | `{value}` | AMD GPU busy percentage |
+| `cpufreq` | `{value}` | CPU frequency in MHz |
 
 A missing metric renders `--`, or disappears when `hide_if_missing = true`.
-The Bluetooth module is also the panel trigger. If no Bluetooth module is
-rendered, the panel cannot open.
+Any module can open a popup (`popup =`); the Bluetooth module is the
+default trigger for the built-in `bluetooth` panel.
 
 Clock modules are formatted independently, so several clocks with different
 patterns are allowed.
 
 ## Panel
 
-`[panel]` controls the Bluetooth device panel.
+`[panel]` holds the shared popup panel defaults (also the legacy
+Bluetooth panel when no `[[popup]]` redefines it). Every `[[popup]]`
+accepts these keys individually.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -443,8 +487,10 @@ patterns are allowed.
 | `brightness_title` | string | `"Brightness"` | Built-in brightness OSD title |
 
 The panel width follows its longest visible line, capped by `max_width`. The
-panel follows the first rendered Bluetooth module when the bar is resized,
-re-aligned, or reordered.
+panel anchors to its trigger module (or the bar edge for built-in OSDs) and
+follows it when the bar is resized, re-aligned, or reordered. On vertical
+(left/right) bars the panel sits beside the bar; its top is clamped so the
+whole panel stays on screen.
 
 ## Theme variables
 
@@ -480,8 +526,8 @@ into glyph coverage.
 
 ## Limits
 
-- Horizontal bars only, on the top or bottom edge.
-- One output.
+- One bar per output on every attached output (filter with `outputs`).
+  Fractional output scales are supported.
 - Groups share a pill between consecutive modules or their own nested
   container. One named popup is open at a time.
 - Unknown keys and module types are rejected, so a typo cannot silently change
@@ -495,6 +541,9 @@ styled group pill; each `[[row]]` becomes a module inside it, reusing all
 bindings (`sys.*`, `wm.*`, `clock`, `audio.*`, `mic.*`, `network.*`,
 `media.*`, `notifications.*`, `keyboard.layout`, `bluetooth.state`,
 `privacy.*`, `exec:`, `static:`), formats, state rules, and actions.
+Rows accept the module keys above except container/command-specific ones
+(`command`, `interval`, `labels`, `persistent`, workspace-pill colors,
+`group`/`modules`/`inner_gap`) — unknown row keys are rejected.
 With `hide_if_missing`, `audio.muted` / `mic.muted` rows only render
 while muted, and `notifications.*` rows only while the count is
 non-zero (the quickshell-style indicator behavior). Widget files share the

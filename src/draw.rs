@@ -40,6 +40,10 @@ pub(crate) struct BarData<'a> {
 }
 
 /// Positions recorded while drawing, used for pointer hit testing.
+/// Coordinates are buffer pixels here; `render::normalize_layout`
+/// divides them by the full buffer scale (bar_scale × supersample)
+/// into logical pixels before any hit-testing or panel anchoring.
+/// Tray boxes store the along-bar span (x horizontal, y vertical).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct BarLayout {
     /// Left and right edge of every rendered Bluetooth module.

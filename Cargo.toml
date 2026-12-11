@@ -11,7 +11,7 @@ keywords = ["wayland", "hyprland", "status-bar", "bar"]
 categories = ["gui"]
 
 [dependencies]
-# fontdb scans standard font directories without fontconfig; swash shapes and rasterizes.
+# fontdb scans standard font directories without fontconfig; shaping/rasterizing is hand-written FreeType/HarfBuzz FFI in src/text.rs.
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "memmap"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }

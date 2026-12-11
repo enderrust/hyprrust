@@ -161,7 +161,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
     }
 
     // The panel follows its trigger module on whichever bar rendered it.
-    // (The panel surface itself lives on the first output; see docs.)
+    // (The panel surface is rebound to the trigger module's output on open.)
     let trigger = trigger_x(state);
     if state.panel.panel_open && trigger.is_none() && state.panel.popup_module.is_some() {
         // Only close when no bar has the trigger anymore.

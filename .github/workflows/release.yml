@@ -26,6 +26,7 @@ jobs:
           mkdir -p dist
           cp target/release/hyprrust dist/
           cp config.example.toml README.md LICENSE-MIT LICENSE-APACHE dist/ || true
+          cp packaging/hyprrust.service dist/
           tar -czf hyprrust-${GITHUB_REF_NAME}-x86_64-linux.tar.gz -C dist .
           sha256sum hyprrust-${GITHUB_REF_NAME}-x86_64-linux.tar.gz > hyprrust-${GITHUB_REF_NAME}-x86_64-linux.tar.gz.sha256
       - name: Publish GitHub release
