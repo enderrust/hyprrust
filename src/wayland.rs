@@ -1509,13 +1509,38 @@ fn create_wallpaper_with_frame(
         qh,
         WallpaperRole { id: output_id },
     );
-    layer.set_size(0, 0);
-    layer.set_anchor(
-        zwlr_layer_surface_v1::Anchor::Left
-            | zwlr_layer_surface_v1::Anchor::Right
-            | zwlr_layer_surface_v1::Anchor::Top
-            | zwlr_layer_surface_v1::Anchor::Bottom,
-    );
+    // Explicit full-output size anchored top-left: anchor-all with
+    // size 0 would shrink to the area outside every other surface's
+    // exclusive zone (e.g. the bar's own 48px), instead of covering
+    // the whole output underneath them.
+    layer.set_size(frame.width, frame.height);
+    layer.set_anchor(zwlr_layer_surface_v1::Anchor::Left | zwlr_layer_surface_v1::Anchor::Top);
+    // Pull the surface back over the bar's own exclusive zone (the
+    // compositor offsets left/top-anchored surfaces by it), so the
+    // image covers the whole output underneath the transparent bar.
+    let bar_cfg = state
+        .config
+        .for_output(&out.name)
+        .map(|c| c.bar.clone())
+        .unwrap_or_else(|| state.config.bar.clone());
+    let bar_shown = state
+        .config
+        .bar
+        .outputs
+        .as_ref()
+        .is_none_or(|names| names.is_empty() || names.iter().any(|n| n == &out.name));
+    let ez = if bar_shown {
+        bar_cfg.exclusive_zone as i32
+    } else {
+        0
+    };
+    let (mt, mr, mb, ml) = match bar_cfg.position {
+        BarPosition::Left => (0, 0, 0, -ez),
+        BarPosition::Right => (0, -ez, 0, 0),
+        BarPosition::Top => (-ez, 0, 0, 0),
+        BarPosition::Bottom => (0, 0, -ez, 0),
+    };
+    layer.set_margin(mt, mr, mb, ml);
     layer.set_exclusive_zone(0);
     layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
     let region = compositor.create_region(qh, ());
