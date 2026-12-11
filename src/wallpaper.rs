@@ -257,6 +257,134 @@ pub(crate) fn fill_crop(
     out
 }
 
+/// Directories the wallpaper chooser scans by default: the current
+/// wallpaper's directory, else `~/Pictures/Wallpapers`.
+pub(crate) fn default_wallpaper_dirs(config: &crate::config::Config) -> Vec<std::path::PathBuf> {
+    if let Some(raw) = config.wallpaper.path.as_deref().map(str::trim)
+        && !raw.is_empty()
+        && let Some(parent) = config.resolved_wallpaper(raw).parent()
+    {
+        return vec![parent.to_path_buf()];
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    vec![std::path::PathBuf::from(home).join("Pictures/Wallpapers")]
+}
+
+/// Scans `dirs` (non-recursive) for PNG/JPEG files, newest first
+/// (name tiebreak), capped at 200 entries. Newest-first puts the
+/// wallpapers the user just downloaded at the top of the chooser,
+/// reachable within the panel's row cap.
+pub(crate) fn scan_wallpapers(dirs: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    let mut found: Vec<std::path::PathBuf> = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_image = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                let e = e.to_ascii_lowercase();
+                e == "png" || e == "jpg" || e == "jpeg"
+            });
+            if is_image && !found.contains(&path) {
+                found.push(path);
+            }
+        }
+    }
+    let modified = |p: &std::path::Path| {
+        std::fs::metadata(p)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+    };
+    found.sort_by(|a, b| {
+        modified(b).cmp(&modified(a)).then_with(|| {
+            a.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase()
+                .cmp(
+                    &b.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_lowercase(),
+                )
+        })
+    });
+    found.truncate(200);
+    found
+}
+
+/// Persists `image` as `[wallpaper] path` in the config file at
+/// `config_path`, preserving every other line. The new text is
+/// validated by a full config load from a temp file before it
+/// replaces the live config (temp+rename, or direct write through a
+/// symlink), so a bad edit can never brick the running bar.
+pub(crate) fn set_wallpaper_in_config(config_path: &Path, image: &Path) -> Result<(), String> {
+    let text = std::fs::read_to_string(config_path)
+        .map_err(|e| format!("cannot read {}: {e}", config_path.display()))?;
+    let escaped = image
+        .display()
+        .to_string()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    let new_line = format!("path = \"{escaped}\"");
+    let mut out: Vec<String> = Vec::new();
+    let mut in_section = false;
+    let mut saw_section = false;
+    let mut replaced = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            if in_section && !replaced {
+                out.push(new_line.clone());
+                replaced = true;
+            }
+            in_section = trimmed == "[wallpaper]";
+            saw_section |= in_section;
+        }
+        if in_section
+            && !replaced
+            && trimmed.starts_with("path")
+            && trimmed[4..].trim_start().starts_with('=')
+        {
+            out.push(new_line.clone());
+            replaced = true;
+            continue;
+        }
+        out.push(line.to_string());
+    }
+    if in_section && !replaced {
+        out.push(new_line.clone());
+        replaced = true;
+    }
+    let _ = saw_section;
+    let mut new_text = out.join("\n");
+    new_text.push('\n');
+    if !replaced {
+        new_text.push_str(&format!("[wallpaper]\n{new_line}\n"));
+    }
+
+    let temp_path = config_path.with_extension("hyprrust-tmp.toml");
+    std::fs::write(&temp_path, &new_text)
+        .map_err(|e| format!("cannot write {}: {e}", temp_path.display()))?;
+    if let Err(error) = crate::config::Config::load_from(&temp_path) {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(format!("new config rejected: {error}"));
+    }
+    let is_symlink = std::fs::symlink_metadata(config_path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
+    if is_symlink {
+        std::fs::write(config_path, &new_text)
+            .map_err(|e| format!("cannot write {}: {e}", config_path.display()))?;
+        let _ = std::fs::remove_file(&temp_path);
+    } else {
+        std::fs::rename(&temp_path, config_path)
+            .map_err(|e| format!("cannot replace {}: {e}", config_path.display()))?;
+    }
+    Ok(())
+}
+
 /// Copies `frame` into a buffer of `buf_w`×`buf_h` with
 /// nearest-neighbor scaling (buffer is logical × output scale).
 pub(crate) fn draw_frame(frame: &Frame, dst: &mut [u8], buf_w: u32, buf_h: u32) {
@@ -349,6 +477,65 @@ mod tests {
         assert_eq!((w, h), (1, 2));
         assert_eq!(px(&out, 1, 0, 0), [255, 0, 0, 255]);
         assert_eq!(px(&out, 1, 0, 1), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn scan_filters_and_sorts_images() {
+        let dir = std::env::temp_dir().join(format!("hyprrust-scan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["b.jpg", "A.PNG", "c.txt", "d.JPEG"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        // Force mtimes: d.JPEG newest, then b.jpg, then A.PNG.
+        let base =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        for (name, secs) in [("A.PNG", 0u64), ("b.jpg", 10), ("d.JPEG", 20)] {
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(dir.join(name))
+                .unwrap();
+            f.set_modified(base + std::time::Duration::from_secs(secs))
+                .unwrap();
+        }
+        let found = scan_wallpapers(std::slice::from_ref(&dir));
+        let names: Vec<String> = found
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["d.JPEG", "b.jpg", "A.PNG"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_wallpaper_rewrites_path_and_preserves_rest() {
+        let dir = std::env::temp_dir().join(format!("hyprrust-setwp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("config.toml");
+        let img = dir.join("new wall.jpg");
+        // A real (tiny) JPEG so the validation probe accepts it.
+        std::fs::write(&img, include_bytes!("../tests/fixtures/tiny-red-2x2.jpg")).unwrap();
+        std::fs::write(
+            &cfg,
+            "[bar]\nwidth = 48\n\n[wallpaper]\npath = \"/old/pic.png\"\n\n[font]\nsize = 13\n",
+        )
+        .unwrap();
+        set_wallpaper_in_config(&cfg, &img).unwrap();
+        let loaded = crate::config::Config::load_from(&cfg).unwrap();
+        assert_eq!(
+            loaded.wallpaper.path.as_deref(),
+            Some(img.to_str().unwrap())
+        );
+        assert_eq!(loaded.bar.width, 48);
+        // No [wallpaper] section yet: one is appended.
+        let cfg2 = dir.join("config2.toml");
+        std::fs::write(&cfg2, "[bar]\nwidth = 48\n").unwrap();
+        set_wallpaper_in_config(&cfg2, &img).unwrap();
+        let loaded2 = crate::config::Config::load_from(&cfg2).unwrap();
+        assert_eq!(
+            loaded2.wallpaper.path.as_deref(),
+            Some(img.to_str().unwrap())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

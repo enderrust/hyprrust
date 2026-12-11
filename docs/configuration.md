@@ -396,6 +396,14 @@ network it opens a masked password prompt (type, Enter submits,
 Esc cancels). The built-in name `network` works without defining a
 popup and needs no trigger module.
 
+The `wallpaper` source is a wallpaper chooser: it lists PNG/JPEG
+files from `wallpaper_dirs` (default: the current wallpaper's
+directory, else `~/Pictures/Wallpapers`). Enter or click persists
+the choice to `[wallpaper] path` in this config file (validated
+before writing) and applies it live. The built-in name `wallpaper`
+works without defining a popup and needs no trigger module, e.g.
+`hyprctl dispatch`/`bind = SUPER, W, exec, hyprrust toggle-popup wallpaper`.
+
 The `control` source builds toggle rows from live state. Its display
 order and labels are configuration: `rows` picks keys in any order, and
 `lines` templates (aligned with `rows`) replace labels, with `{value}`

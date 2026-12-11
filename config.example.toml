@@ -102,6 +102,13 @@ animation_ms = 320
 # type = "clock"
 # popup = "calendar"
 # popup_hover = false
+#
+# [[popup]]
+# name = "wallpaper"
+# source = "wallpaper"
+# title = "Wallpaper"
+# wallpaper_dirs = ["~/Pictures/Wallpapers"]
+# max_rows = 20
 
 # Modules render in file order inside their zone. Delete a block to hide it.
 # Common fields:

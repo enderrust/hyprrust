@@ -244,6 +244,13 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                             Some(crate::config::PopupSource::Network)
                         ) {
                             crate::panel::network_activate(state, row);
+                        } else if matches!(
+                            state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                            Some(crate::config::PopupSource::Wallpaper)
+                        ) {
+                            if crate::panel::wallpaper_activate(state, row) {
+                                close_panel(state);
+                            }
                         } else if let Some(action) = crate::panel::popup_row_action(state, row) {
                             run_action(state, &action, None, qh);
                         }
@@ -479,6 +486,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                             crate::config::PopupSource::Launcher
                                 | crate::config::PopupSource::Clipboard
                                 | crate::config::PopupSource::Network
+                                | crate::config::PopupSource::Wallpaper
                         )
                     )
                     && let Some(row) = crate::panel::panel_row_at(state, surface_x, surface_y)
@@ -716,6 +724,13 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                     Some(crate::config::PopupSource::Network)
                 ) {
                     crate::panel::network_activate(state, row);
+                } else if matches!(
+                    state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                    Some(crate::config::PopupSource::Wallpaper)
+                ) {
+                    if crate::panel::wallpaper_activate(state, row) {
+                        close_panel(state);
+                    }
                 } else if let Some(action) = crate::panel::popup_row_action(state, row) {
                     run_action(state, &action, None, qh);
                 }

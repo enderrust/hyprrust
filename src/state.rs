@@ -252,6 +252,9 @@ pub(crate) struct State {
     pub(crate) network_aps: Vec<crate::system::NetworkAp>,
     /// Pending Wi-Fi password entry for the Network popup, if any.
     pub(crate) network_password: Option<crate::panel::NetworkPassword>,
+    /// Wallpaper chooser rows (file names) and aligned paths.
+    pub(crate) wallpaper_menu_rows: Vec<String>,
+    pub(crate) wallpaper_menu_paths: Vec<PathBuf>,
     /// Last volume/mute and brightness shown on an OSD (None = never).
     pub(crate) osd_volume: Option<(u32, bool)>,
     pub(crate) osd_brightness: Option<u32>,
