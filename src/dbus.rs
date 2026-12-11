@@ -21,12 +21,16 @@ use std::{
 };
 
 use crate::{
-    bus::{Bus, HANDSHAKE_TIMEOUT, session_addresses},
+    bus::{Bus, session_addresses},
     wire::{self, Basic, Call, Message},
 };
 
-/// How long the first BlueZ query may take; BlueZ can be started on demand.
-pub(crate) const INITIAL_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+/// Total budget for one (re)connect attempt across all buses, so a
+/// hung endpoint cannot freeze the event loop for the sum of every
+/// individual handshake deadline.
+pub(crate) const RECONNECT_BUDGET: Duration = Duration::from_secs(3);
+/// Unanswered calls older than this are dropped from pending maps.
+pub(crate) const PENDING_TIMEOUT: Duration = Duration::from_secs(5);
 /// Which bus-backed features the configuration actually uses. Buses and
 /// match rules start only for enabled features, keeping idle cost at zero
 /// for the rest.
@@ -150,7 +154,11 @@ pub(crate) struct DbusMonitor {
     pub(crate) next_notif_id: u32,
     pub(crate) media_players: Vec<MediaPlayer>,
     pub(crate) media_queued: Vec<String>,
-    pub(crate) session_pending: std::collections::HashMap<u32, SessionPending>,
+    /// In-flight session calls by serial, with send time for expiry
+    /// sweeps (a service that never replies must not wedge refreshes).
+    pub(crate) session_pending:
+        std::collections::HashMap<u32, (SessionPending, std::time::Instant)>,
+    pub(crate) tray_queued: Vec<String>,
     // Tray entries keep connection details; only icon-bearing ones surface.
     pub(crate) tray_entries: Vec<TrayEntry>,
     pub(crate) menu_return: Option<(String, Vec<String>, Vec<i32>)>,
@@ -170,10 +178,11 @@ impl DbusMonitor {
             return None;
         }
 
-        let (session, session_monitor, notif_owned) = open_session_buses(needs);
+        let deadline = Instant::now() + RECONNECT_BUDGET;
+        let (session, session_monitor, notif_owned) = open_session_buses(needs, deadline);
 
         let (system, bluetooth) = if needs.bluetooth || needs.network {
-            match crate::system::open_system(needs) {
+            match crate::system::open_system(needs, deadline) {
                 Ok(pair) => (Some(pair.0), pair.1),
                 Err(error) => {
                     eprintln!("Hyprrust: system bus unavailable: {error}");
@@ -199,6 +208,7 @@ impl DbusMonitor {
             media_players: Vec::new(),
             media_queued: Vec::new(),
             session_pending: std::collections::HashMap::new(),
+            tray_queued: Vec::new(),
             tray_entries: Vec::new(),
             menu_return: None,
             menu_return_ids: Vec::new(),
@@ -241,9 +251,11 @@ impl DbusMonitor {
     /// Bluetooth snapshot changed as a side effect.
     pub(crate) fn tick_reconnect(&mut self, now: Instant) -> bool {
         let mut bt_changed = false;
+        // One shared budget for every bus this tick tries to reopen.
+        let deadline = now + RECONNECT_BUDGET;
         let wants_session = self.needs.notifications || self.needs.media || self.needs.tray;
         if wants_session && self.session.is_none() && now >= self.session_retry {
-            let (session, monitor_bus, owned) = open_session_buses(self.needs);
+            let (session, monitor_bus, owned) = open_session_buses(self.needs, deadline);
             if session.is_some() || monitor_bus.is_some() {
                 eprintln!("Hyprrust: session bus reconnected.");
                 self.session = session;
@@ -264,7 +276,7 @@ impl DbusMonitor {
             && self.session.is_some()
             && now >= self.session_retry
         {
-            match open_session_monitor() {
+            match open_session_monitor(deadline) {
                 Ok(bus) => {
                     eprintln!("Hyprrust: session monitor reconnected.");
                     self.session_monitor = Some(bus);
@@ -278,7 +290,7 @@ impl DbusMonitor {
             && self.system.is_none()
             && now >= self.system_retry
         {
-            match crate::system::open_system(self.needs) {
+            match crate::system::open_system(self.needs, deadline) {
                 Ok((system, bluetooth)) => {
                     eprintln!("Hyprrust: system bus reconnected.");
                     self.system = Some(system);
@@ -298,7 +310,12 @@ impl DbusMonitor {
     /// Reads pending session-bus traffic. Returns true when any session
     /// snapshot (notifications, media, tray) changed.
     pub(crate) fn pump_session(&mut self) -> bool {
-        let mut changed = false;
+        // Expire unanswered calls so a hung service cannot wedge
+        // refreshes (or leak pending entries) forever.
+        let before = self.session_pending.len();
+        self.session_pending
+            .retain(|_, (_, sent)| sent.elapsed() < PENDING_TIMEOUT);
+        let mut changed = before != self.session_pending.len();
 
         if let Some(bus) = self.session_monitor.as_mut() {
             let (_messages, dead) = bus.receive();
@@ -478,7 +495,7 @@ pub(crate) fn parse_dict_message(message: &Message) -> Option<Vec<(String, Basic
     reader.dict()
 }
 
-fn request_name(bus: &mut Bus, name: &str) -> bool {
+fn request_name(bus: &mut Bus, name: &str, deadline: Instant) -> bool {
     let reply = bus.request(
         &Call {
             destination: "org.freedesktop.DBus",
@@ -488,7 +505,7 @@ fn request_name(bus: &mut Bus, name: &str) -> bool {
             signature: "su",
             body: wire::body_string_u32(name, 0),
         },
-        Instant::now() + HANDSHAKE_TIMEOUT,
+        deadline,
     );
     match reply {
         Ok(message) => {
@@ -518,7 +535,7 @@ pub(crate) fn add_match(rule: &str) -> Call<'static> {
 /// well-known name.
 /// Opens the normal session bus (notification server name, MPRIS/tray
 /// matches) plus the monitor-mode fallback when the name is taken.
-fn open_session_buses(needs: BusNeeds) -> (Option<Bus>, Option<Bus>, bool) {
+fn open_session_buses(needs: BusNeeds, deadline: Instant) -> (Option<Bus>, Option<Bus>, bool) {
     let mut session = None;
     let mut session_monitor = None;
     let mut notif_owned = false;
@@ -527,14 +544,14 @@ fn open_session_buses(needs: BusNeeds) -> (Option<Bus>, Option<Bus>, bool) {
         match Bus::open(&session_addresses()) {
             Ok(mut bus) => {
                 if needs.notifications {
-                    notif_owned = request_name(&mut bus, "org.freedesktop.Notifications");
+                    notif_owned = request_name(&mut bus, "org.freedesktop.Notifications", deadline);
                 }
                 if needs.media {
                     for rule in [
                         "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/mpris/MediaPlayer2',arg0='org.mpris.MediaPlayer2.Player'",
                         "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0prefix='org.mpris.MediaPlayer2.'",
                     ] {
-                        let _ = bus.request(&add_match(rule), Instant::now() + HANDSHAKE_TIMEOUT);
+                        let _ = bus.request(&add_match(rule), deadline);
                     }
                 }
                 if needs.tray {
@@ -543,7 +560,7 @@ fn open_session_buses(needs: BusNeeds) -> (Option<Bus>, Option<Bus>, bool) {
                         "type='signal',interface='org.kde.StatusNotifierWatcher',member='StatusNotifierItemUnregistered'",
                         "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/kde/StatusNotifierItem',arg0='org.kde.StatusNotifierItem'",
                     ] {
-                        let _ = bus.request(&add_match(rule), Instant::now() + HANDSHAKE_TIMEOUT);
+                        let _ = bus.request(&add_match(rule), deadline);
                     }
                     let host = bus.unique_name.clone();
                     let _ = bus.call(&Call {
@@ -564,7 +581,7 @@ fn open_session_buses(needs: BusNeeds) -> (Option<Bus>, Option<Bus>, bool) {
     }
 
     if needs.notifications && !notif_owned {
-        match open_session_monitor() {
+        match open_session_monitor(deadline) {
             Ok(bus) => session_monitor = Some(bus),
             Err(error) => {
                 eprintln!("Hyprrust: notification monitor unavailable: {error}");
@@ -575,7 +592,7 @@ fn open_session_buses(needs: BusNeeds) -> (Option<Bus>, Option<Bus>, bool) {
     (session, session_monitor, notif_owned)
 }
 
-fn open_session_monitor() -> io::Result<Bus> {
+fn open_session_monitor(deadline: Instant) -> io::Result<Bus> {
     let mut bus = Bus::open(&session_addresses())?;
     let rules = ["type='method_call',interface='org.freedesktop.Notifications',member='Notify'"];
 
@@ -588,7 +605,7 @@ fn open_session_monitor() -> io::Result<Bus> {
             signature: "asu",
             body: wire::body_monitor_rules(&rules),
         },
-        Instant::now() + HANDSHAKE_TIMEOUT,
+        deadline,
     )?;
     Ok(bus)
 }
@@ -863,7 +880,7 @@ mod tests {
         assert!(system.handle(&decode(fx::PROPS_DEVICE_CONNECTED)).is_none());
         assert!(matches!(
             system.pending.get(&1),
-            Some(SysPending::Bluetooth)
+            Some((SysPending::Bluetooth, _))
         ));
 
         // A second change while the call is in flight is remembered, not sent.
@@ -886,7 +903,7 @@ mod tests {
         assert!(system.handle(&stray).is_none());
         assert!(matches!(
             system.pending.get(&1),
-            Some(SysPending::Bluetooth)
+            Some((SysPending::Bluetooth, _))
         ));
 
         // The real reply yields a snapshot and sends the queued refresh.
@@ -894,7 +911,7 @@ mod tests {
         assert_eq!(state.powered, Some(true));
         assert!(matches!(
             system.pending.get(&2),
-            Some(SysPending::Bluetooth)
+            Some((SysPending::Bluetooth, _))
         ));
         assert!(!system.bt_queued);
         assert_eq!(sent_messages(&mut peer).len(), 1);

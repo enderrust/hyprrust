@@ -122,12 +122,19 @@ impl DbusMonitor {
                 let Some(serial) = message.reply_serial else {
                     return false;
                 };
-                match self.session_pending.remove(&serial) {
+                match self.session_pending.remove(&serial).map(|(p, _)| p) {
                     Some(SessionPending::MediaInfo(service)) => {
                         self.apply_media_reply(&service, message)
                     }
                     Some(SessionPending::TrayInfo(key)) => {
-                        message.kind == wire::METHOD_RETURN && self.apply_tray_reply(&key, message)
+                        let applied = message.kind == wire::METHOD_RETURN
+                            && self.apply_tray_reply(&key, message);
+                        // Drain a coalesced re-refresh queued during flight.
+                        if let Some(pos) = self.tray_queued.iter().position(|k| k == &key) {
+                            self.tray_queued.remove(pos);
+                            self.request_tray_refresh(&key);
+                        }
+                        applied
                     }
                     Some(SessionPending::TrayMenu(key, parent)) => {
                         message.kind == wire::METHOD_RETURN
@@ -296,7 +303,7 @@ impl DbusMonitor {
         let in_flight = self
             .session_pending
             .values()
-            .any(|p| matches!(p, SessionPending::MediaInfo(s) if s == service));
+            .any(|(p, _)| matches!(p, SessionPending::MediaInfo(s) if s == service));
         if in_flight {
             if !self.media_queued.iter().any(|s| s == service) {
                 self.media_queued.push(service.to_owned());
@@ -315,8 +322,13 @@ impl DbusMonitor {
             body: wire::body_string("org.mpris.MediaPlayer2.Player"),
         }) {
             Ok(serial) => {
-                self.session_pending
-                    .insert(serial, SessionPending::MediaInfo(service.to_owned()));
+                self.session_pending.insert(
+                    serial,
+                    (
+                        SessionPending::MediaInfo(service.to_owned()),
+                        Instant::now(),
+                    ),
+                );
                 false
             }
             Err(error) => {
@@ -428,6 +440,17 @@ impl DbusMonitor {
         let Some(entry) = self.tray_entries.iter().find(|e| e.key == key) else {
             return false;
         };
+        // Coalesce like media refresh: one in flight per item, queue one more.
+        let in_flight = self
+            .session_pending
+            .values()
+            .any(|(p, _)| matches!(p, SessionPending::TrayInfo(k) if k == key));
+        if in_flight {
+            if !self.tray_queued.iter().any(|k| k == key) {
+                self.tray_queued.push(key.to_owned());
+            }
+            return false;
+        }
         let (destination, path) = (entry.service.clone(), entry.path.clone());
         let Some(bus) = self.session.as_mut() else {
             return false;
@@ -441,8 +464,10 @@ impl DbusMonitor {
             body: wire::body_string("org.kde.StatusNotifierItem"),
         }) {
             Ok(serial) => {
-                self.session_pending
-                    .insert(serial, SessionPending::TrayInfo(key.to_owned()));
+                self.session_pending.insert(
+                    serial,
+                    (SessionPending::TrayInfo(key.to_owned()), Instant::now()),
+                );
                 false
             }
             Err(error) => {
@@ -529,7 +554,7 @@ impl DbusMonitor {
         }) {
             Ok(serial) => {
                 self.session_pending
-                    .insert(serial, SessionPending::TrayList);
+                    .insert(serial, (SessionPending::TrayList, Instant::now()));
             }
             Err(error) => eprintln!("Hyprrust: tray enumeration failed: {error}"),
         }
@@ -572,8 +597,10 @@ impl DbusMonitor {
             body,
         }) {
             Ok(serial) => {
-                self.session_pending
-                    .insert(serial, SessionPending::TrayMenu(key, parent_id));
+                self.session_pending.insert(
+                    serial,
+                    (SessionPending::TrayMenu(key, parent_id), Instant::now()),
+                );
             }
             Err(error) => eprintln!("Hyprrust: tray menu fetch failed: {error}"),
         }
