@@ -16,8 +16,11 @@ const DEFAULT_RESCAN_SECS: u64 = 30;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct AppEntry {
     pub(crate) name: String,
-    generic: String,
-    keywords: String,
+    /// Lowercased search fields, computed once at scan time so
+    /// per-keystroke filtering does not re-lowercase every entry.
+    name_lc: String,
+    generic_lc: String,
+    keywords_lc: String,
     argv: Vec<String>,
     terminal: bool,
 }
@@ -304,13 +307,17 @@ fn scan_apps(dirs: &[PathBuf], max_entries: usize) -> Vec<AppEntry> {
             let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if !seen_files.insert(file_name.to_string()) {
-                continue; // first directory wins
+            if seen_files.contains(file_name) {
+                continue; // an earlier directory already provided this file
             }
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
+            // Only mark seen after a successful parse: a NoDisplay or
+            // broken file in an early directory must not shadow a
+            // valid same-name file in a later directory.
             if let Some(entry) = parse_desktop(&text) {
+                seen_files.insert(file_name.to_string());
                 entries.push(entry);
             }
         }
@@ -326,6 +333,7 @@ fn scan_apps(dirs: &[PathBuf], max_entries: usize) -> Vec<AppEntry> {
 /// must not show (hidden, NoDisplay, missing Name/Exec, TryExec absent).
 fn parse_desktop(text: &str) -> Option<AppEntry> {
     let mut name: Option<String> = None;
+    let mut localized_name: Option<String> = None;
     let mut generic = String::new();
     let mut keywords = String::new();
     let mut exec: Option<String> = None;
@@ -347,6 +355,11 @@ fn parse_desktop(text: &str) -> Option<AppEntry> {
         let value = value.trim();
         match key.trim() {
             "Name" => name = Some(value.to_string()),
+            // Localized fallback (Name[en_US]=...): first one wins when
+            // no plain Name exists.
+            k if k.starts_with("Name[") => {
+                localized_name.get_or_insert_with(|| value.to_string());
+            }
             "GenericName" => generic = value.to_string(),
             "Keywords" => keywords = value.replace(';', " "),
             "Exec" => exec = Some(value.to_string()),
@@ -356,7 +369,9 @@ fn parse_desktop(text: &str) -> Option<AppEntry> {
             _ => {}
         }
     }
-    let name = name.filter(|n| !n.is_empty())?;
+    let name = name
+        .filter(|n| !n.is_empty())
+        .or_else(|| localized_name.filter(|n| !n.is_empty()))?;
     let exec = exec.filter(|e| !e.trim().is_empty())?;
     if let Some(try_exec) = try_exec
         && !try_exec.is_empty()
@@ -369,9 +384,10 @@ fn parse_desktop(text: &str) -> Option<AppEntry> {
         return None;
     }
     Some(AppEntry {
+        name_lc: name.to_lowercase(),
+        keywords_lc: keywords.to_lowercase(),
+        generic_lc: generic.to_lowercase(),
         name,
-        generic,
-        keywords,
         argv,
         terminal,
     })
@@ -474,7 +490,7 @@ pub(crate) fn filter_apps<'a>(apps: &'a [AppEntry], query: &str) -> Vec<&'a AppE
         return apps.iter().collect();
     }
     let rank = |entry: &AppEntry| -> Option<(u8, i32)> {
-        let name = entry.name.to_lowercase();
+        let name = &entry.name_lc;
         if name.starts_with(&query) {
             return Some((0, 0));
         }
@@ -484,16 +500,14 @@ pub(crate) fn filter_apps<'a>(apps: &'a [AppEntry], query: &str) -> Vec<&'a AppE
         if name.contains(&query) {
             return Some((2, 0));
         }
-        let generic = entry.generic.to_lowercase();
-        let keywords = entry.keywords.to_lowercase();
-        if generic.contains(&query) || keywords.contains(&query) {
+        if entry.generic_lc.contains(&query) || entry.keywords_lc.contains(&query) {
             return Some((3, 0));
         }
-        if let Some(score) = fuzzy_score(&query, &name) {
+        if let Some(score) = fuzzy_score(&query, name) {
             return Some((4, score));
         }
-        let score = fuzzy_score(&query, &generic)
-            .max(fuzzy_score(&query, &keywords))
+        let score = fuzzy_score(&query, &entry.generic_lc)
+            .max(fuzzy_score(&query, &entry.keywords_lc))
             .unwrap_or(i32::MIN);
         (score != i32::MIN).then_some((5, score))
     };
@@ -511,9 +525,10 @@ mod tests {
 
     fn entry(name: &str, generic: &str, keywords: &str) -> AppEntry {
         AppEntry {
+            name_lc: name.to_lowercase(),
+            generic_lc: generic.to_lowercase(),
+            keywords_lc: keywords.to_lowercase(),
             name: name.to_string(),
-            generic: generic.to_string(),
-            keywords: keywords.to_string(),
             argv: vec![name.to_string()],
             terminal: false,
         }
@@ -533,6 +548,35 @@ mod tests {
         let hidden = text.replace("Terminal=false", "Hidden=true");
         assert!(parse_desktop(&hidden).is_none());
         assert!(parse_desktop("[Desktop Entry]\nExec=x\n").is_none());
+    }
+
+    #[test]
+    fn scan_dedupes_after_successful_parse() {
+        let base = std::env::temp_dir().join(format!("hyprrust-scan-test-{}", std::process::id()));
+        let dir1 = base.join("one");
+        let dir2 = base.join("two");
+        std::fs::create_dir_all(&dir1).unwrap();
+        std::fs::create_dir_all(&dir2).unwrap();
+        // dir1's copy is hidden: dir2's valid copy must still appear.
+        std::fs::write(
+            dir1.join("app.desktop"),
+            "[Desktop Entry]\nName=Hidden\nExec=x\nNoDisplay=true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir2.join("app.desktop"),
+            "[Desktop Entry]\nName=Visible\nExec=x\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir2.join("other.desktop"),
+            "[Desktop Entry]\nName[en_US]=Localized\nExec=x\n",
+        )
+        .unwrap();
+        let entries = scan_apps(&[dir1, dir2], 512);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["Localized", "Visible"]);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
