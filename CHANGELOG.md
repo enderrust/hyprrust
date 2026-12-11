@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- Fix launcher/panel keyboard: wl_keyboard delivers raw evdev
+  keycodes, but the handler assumed evdev+8 — every key typed the
+  wrong character (a→u, s→i, d→o) and several keys did nothing.
+  Digit keys 1–9 also never reached launcher search (shadowed by
+  the notification-action arm).
+
 ## [0.3.0] - 2026-12-11
 
 - Application launcher popup (`source = "launcher"`): scans XDG

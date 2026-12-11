@@ -208,49 +208,50 @@ fn launch(entry: &AppEntry, terminal_config: &Option<String>) {
     crate::actions::spawn_detached(command);
 }
 
-/// Maps an evdev+8 (wl_keyboard) keycode to a lowercase ASCII char for
-/// launcher typing, or `None` when the key is not printable here.
+/// Maps a raw evdev keycode (what wl_keyboard delivers) to a
+/// lowercase ASCII char for launcher typing, or `None` when the key
+/// is not printable here.
 pub(crate) fn key_char(key: u32) -> Option<char> {
     Some(match key {
-        24 => 'q',
-        25 => 'w',
-        26 => 'e',
-        27 => 'r',
-        28 => 't',
-        29 => 'y',
-        30 => 'u',
-        31 => 'i',
-        32 => 'o',
-        33 => 'p',
-        38 => 'a',
-        39 => 's',
-        40 => 'd',
-        41 => 'f',
-        42 => 'g',
-        43 => 'h',
-        44 => 'j',
-        45 => 'k',
-        46 => 'l',
-        52 => 'z',
-        53 => 'x',
-        54 => 'c',
-        55 => 'v',
-        56 => 'b',
-        57 => 'n',
-        58 => 'm',
-        10..=19 => (b'0' + ((key - 9) % 10) as u8) as char, // 1..9 then 0
-        20 => '-',
-        21 => '=',
-        34 => '[',
-        35 => ']',
-        47 => ';',
-        48 => '\'',
-        49 => '`',
-        51 => '\\',
-        59 => ',',
-        60 => '.',
-        61 => '/',
-        65 => ' ',
+        16 => 'q',
+        17 => 'w',
+        18 => 'e',
+        19 => 'r',
+        20 => 't',
+        21 => 'y',
+        22 => 'u',
+        23 => 'i',
+        24 => 'o',
+        25 => 'p',
+        30 => 'a',
+        31 => 's',
+        32 => 'd',
+        33 => 'f',
+        34 => 'g',
+        35 => 'h',
+        36 => 'j',
+        37 => 'k',
+        38 => 'l',
+        44 => 'z',
+        45 => 'x',
+        46 => 'c',
+        47 => 'v',
+        48 => 'b',
+        49 => 'n',
+        50 => 'm',
+        2..=11 => (b'0' + ((key - 1) % 10) as u8) as char, // 1..9 then 0
+        12 => '-',
+        13 => '=',
+        26 => '[',
+        27 => ']',
+        39 => ';',
+        40 => '\'',
+        41 => '`',
+        43 => '\\',
+        51 => ',',
+        52 => '.',
+        53 => '/',
+        57 => ' ',
         _ => return None,
     })
 }
@@ -631,15 +632,20 @@ mod tests {
 
     #[test]
     fn key_char_maps_typing_rows() {
-        assert_eq!(key_char(24), Some('q'));
-        assert_eq!(key_char(33), Some('p'));
-        assert_eq!(key_char(38), Some('a'));
-        assert_eq!(key_char(46), Some('l'));
-        assert_eq!(key_char(52), Some('z'));
-        assert_eq!(key_char(58), Some('m'));
-        assert_eq!(key_char(10), Some('1'));
-        assert_eq!(key_char(19), Some('0'));
-        assert_eq!(key_char(65), Some(' '));
-        assert_eq!(key_char(22), None); // backspace handled separately
+        // Raw evdev codes (wl_keyboard delivers evdev, not evdev+8):
+        // physical a/s/d must stay a/s/d (regression: +8 table gave u/i/o).
+        assert_eq!(key_char(30), Some('a'));
+        assert_eq!(key_char(31), Some('s'));
+        assert_eq!(key_char(32), Some('d'));
+        assert_eq!(key_char(16), Some('q'));
+        assert_eq!(key_char(25), Some('p'));
+        assert_eq!(key_char(38), Some('l'));
+        assert_eq!(key_char(44), Some('z'));
+        assert_eq!(key_char(50), Some('m'));
+        assert_eq!(key_char(2), Some('1'));
+        assert_eq!(key_char(11), Some('0'));
+        assert_eq!(key_char(57), Some(' '));
+        assert_eq!(key_char(14), None); // backspace handled separately
+        assert_eq!(key_char(28), None); // Enter handled separately
     }
 }
