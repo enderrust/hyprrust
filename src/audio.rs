@@ -560,3 +560,21 @@ unsafe fn run(shared: Arc<Mutex<AudioInfo>>, rx: mpsc::Receiver<AudioCmd>) {
         pa_mainloop_free(mainloop);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::volume_for;
+
+    #[test]
+    fn volume_for_clamps_channels() {
+        let vol = volume_for(100, 2);
+        assert_eq!(vol.channels, 2);
+        assert_eq!(vol.values[0], super::VOLUME_NORMAL);
+        assert_eq!(vol.values[1], super::VOLUME_NORMAL);
+        // Bogus channel counts must not panic or overflow the array.
+        let vol = volume_for(50, 255);
+        assert_eq!(vol.channels, 32);
+        let vol = volume_for(u32::MAX, 0);
+        assert_eq!(vol.channels, 1);
+    }
+}

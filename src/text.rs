@@ -40,6 +40,8 @@ const MAX_GLYPHS: usize = 4096;
 const MAX_GLYPH_BYTES: usize = 8 * 1024 * 1024;
 /// Upper bound for fitted labels.
 const MAX_FITS: usize = 512;
+/// Upper bound for shaped-line layouts kept for measure/draw reuse.
+const MAX_LAYOUTS: usize = 256;
 
 /// Minimal FreeType/HarfBuzz FFI surface (ABI-stable layouts only).
 mod ffi {
@@ -298,10 +300,12 @@ pub struct TextRenderer {
     /// Per-face char coverage, so shaping a char does not rebuild the font's
     /// charmap from its tables on every frame.
     coverage: HashMap<(u64, char), bool>,
-    glyphs: HashMap<(u64, u32, u32), GlyphImage>,
+    glyphs: HashMap<(u64, u32, u32), (GlyphImage, u64)>,
     glyph_bytes: usize,
-    /// Last shaped line, reused by `measure` and `draw` in the same frame.
-    layout: Option<(u64, u32, u16, Option<u64>, Layout)>,
+    glyph_seq: u64,
+    /// Shaped lines reused by `measure` and `draw` across frames, keyed
+    /// by text hash, size bits, weight, and optional family hash.
+    layouts: HashMap<(u64, u32, u16, Option<u64>), Layout>,
     /// Fitted strings keyed by a text hash, maximum width, size, and weight.
     /// The value keeps the source text so a hash collision cannot return the
     /// wrong label.
@@ -321,7 +325,8 @@ impl TextRenderer {
             coverage: HashMap::new(),
             glyphs: HashMap::new(),
             glyph_bytes: 0,
-            layout: None,
+            glyph_seq: 0,
+            layouts: HashMap::new(),
             fits: HashMap::new(),
         };
         renderer.set_font(font);
@@ -353,14 +358,13 @@ impl TextRenderer {
         self.fits.clear();
         self.named.clear();
         self.coverage.clear();
-        self.layout = None;
+        self.layouts.clear();
     }
 
     /// Returns the shaped width of one line in pixels.
     pub fn measure(&mut self, text: &str, style: TextStyle, family: Option<&str>) -> u32 {
         self.ensure_fallback(text);
-        self.ensure_layout(text, style, family);
-        self.layout.as_ref().unwrap().4.width as u32
+        self.cached_layout(text, style, family).width as u32
     }
 
     /// Keeps as much of `text` as fits in `max_width`, ending with an ellipsis.
@@ -418,7 +422,7 @@ impl TextRenderer {
                 let mut kept = 0;
                 move |_, _| {
                     kept += 1;
-                    kept % 2 == 0
+                    kept.is_multiple_of(2)
                 }
             });
         }
@@ -439,12 +443,12 @@ impl TextRenderer {
         origin_y: u32,
     ) -> Option<(i32, i32, i32)> {
         self.ensure_fallback(text);
-        self.ensure_layout(text, style, family);
-        let layout = &self.layout.as_ref()?.4;
+        let layout = self.cached_layout(text, style, family);
         let glyph = layout.glyphs.first()?;
         let image = self
             .glyphs
-            .get(&(glyph.key, style.size.to_bits(), glyph.id))?;
+            .get(&(glyph.key, style.size.to_bits(), glyph.id))
+            .map(|(img, _)| img)?;
         let cx = origin_x as i32 + glyph.x + image.left + image.width as i32 / 2;
         let cy = origin_y as i32 + glyph.y - image.top + image.height as i32 / 2;
         let hw = (image.width / 2) as i32;
@@ -463,12 +467,12 @@ impl TextRenderer {
         family: Option<&str>,
     ) -> Option<(i32, i32)> {
         self.ensure_fallback(text);
-        self.ensure_layout(text, style, family);
-        let layout = &self.layout.as_ref()?.4;
+        let layout = self.cached_layout(text, style, family);
         let glyph = layout.glyphs.first()?;
         let image = self
             .glyphs
-            .get(&(glyph.key, style.size.to_bits(), glyph.id))?;
+            .get(&(glyph.key, style.size.to_bits(), glyph.id))
+            .map(|(img, _)| img)?;
         Some((glyph.x + image.left, image.width as i32))
     }
 
@@ -490,13 +494,12 @@ impl TextRenderer {
         family: Option<&str>,
     ) {
         self.ensure_fallback(text);
-        self.ensure_layout(text, style, family);
-        let layout = &self.layout.as_ref().unwrap().4;
+        let layout = self.cached_layout(text, style, family);
         let glyphs = &self.glyphs;
         let alpha = color.a as u32;
 
         for glyph in &layout.glyphs {
-            let Some(image) = glyphs.get(&(glyph.key, style.size.to_bits(), glyph.id)) else {
+            let Some((image, _)) = glyphs.get(&(glyph.key, style.size.to_bits(), glyph.id)) else {
                 continue;
             };
             let gx = x as i32 + glyph.x + image.left;
@@ -567,12 +570,13 @@ impl TextRenderer {
             );
         }
         self.fallbacks = self.load_fallbacks().into();
-        self.glyphs.clear();
-        self.glyph_bytes = 0;
-        self.fits.clear();
+        // Glyph images and fits stay valid across a scan (face keys are
+        // stable post-script-name hashes); only face resolution and
+        // shaped placements can change with the newly loaded faces.
+        // Clearing everything forced a full re-rasterization hitch.
         self.named.clear();
         self.coverage.clear();
-        self.layout = None;
+        self.layouts.clear();
         self.release_font_pages();
     }
 
@@ -715,24 +719,29 @@ impl TextRenderer {
             .collect()
     }
 
-    /// Shapes the line once, reusing the last layout for the same inputs.
-    fn ensure_layout(&mut self, text: &str, style: TextStyle, family: Option<&str>) {
+    /// Shapes the line once and caches it for measure/draw reuse across
+    /// frames (measure-then-draw previously re-shaped every string).
+    fn cached_layout(&mut self, text: &str, style: TextStyle, family: Option<&str>) -> Layout {
         let key = (
             text_hash(text),
             style.size.to_bits(),
             style.weight,
             family.map(text_hash),
         );
-        let reuse = self
-            .layout
-            .as_ref()
-            .is_some_and(|(hash, size, weight, fam, _)| {
-                *hash == key.0 && *size == key.1 && *weight == key.2 && *fam == key.3
-            });
-        if !reuse {
-            let layout = self.layout(text, style, family);
-            self.layout = Some((key.0, key.1, key.2, key.3, layout));
+        if let Some(layout) = self.layouts.get(&key) {
+            return layout.clone();
         }
+        let layout = self.layout(text, style, family);
+        if self.layouts.len() >= MAX_LAYOUTS {
+            // Evict half, not all (same policy as fits).
+            let mut kept = 0usize;
+            self.layouts.retain(|_, _| {
+                kept += 1;
+                kept.is_multiple_of(2)
+            });
+        }
+        self.layouts.insert(key, layout.clone());
+        layout
     }
 
     fn layout(&mut self, text: &str, style: TextStyle, family: Option<&str>) -> Layout {
@@ -840,25 +849,32 @@ impl TextRenderer {
 
     fn rasterize(&mut self, key: u64, size: f32, glyph_id: u32, face: &Face) {
         let entry = (key, size.to_bits(), glyph_id);
-        if self.glyphs.contains_key(&entry) {
+        self.glyph_seq += 1;
+        if let Some((_, seq)) = self.glyphs.get_mut(&entry) {
+            *seq = self.glyph_seq;
             return;
         }
         let image = render_glyph(face, size, glyph_id).unwrap_or_default();
         let image_bytes = image.data.len();
         if self.glyphs.len() >= MAX_GLYPHS || self.glyph_bytes + image_bytes > MAX_GLYPH_BYTES {
-            let mut kept = 0usize;
-            self.glyphs.retain(|_, _held| {
-                let keep = kept % 2 == 1;
-                kept += 1;
-                keep
-            });
-            self.glyph_bytes = self.glyphs.values().map(|g| g.data.len()).sum();
+            // Evict the least-recently-used quarter (by sequence stamp)
+            // instead of an arbitrary half, so hot glyphs survive.
+            let mut by_age: Vec<(u64, (u64, u32, u32))> =
+                self.glyphs.iter().map(|(k, (_, seq))| (*seq, *k)).collect();
+            by_age.sort_by_key(|(seq, _)| *seq);
+            let evict = (by_age.len() / 4).max(1);
+            for (_, old) in by_age.into_iter().take(evict) {
+                if let Some((img, _)) = self.glyphs.remove(&old) {
+                    self.glyph_bytes = self.glyph_bytes.saturating_sub(img.data.len());
+                }
+            }
         }
         self.glyph_bytes += image_bytes;
-        self.glyphs.insert(entry, image);
+        self.glyphs.insert(entry, (image, self.glyph_seq));
     }
 }
 
+#[derive(Clone)]
 struct Layout {
     width: f32,
     glyphs: Vec<PlacedGlyph>,

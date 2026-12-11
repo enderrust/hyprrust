@@ -382,19 +382,19 @@ impl DbusMonitor {
             }
         }
         if let Some((title, artist, length)) = parse_metadata(&message.body, message.big_endian) {
-            if !title.is_empty() {
-                player.info.title = title;
+            if !title.is_empty() && title != player.info.title {
+                player.info.title = cap_device_label(&title);
             }
-            if !artist.is_empty() {
-                player.info.artist = artist;
+            if !artist.is_empty() && artist != player.info.artist {
+                player.info.artist = cap_device_label(&artist);
             }
             if length > 0.0 {
                 player.info.length = length;
             }
         }
-        player.info.status = player.info.status.to_lowercase();
-        player.info.title = cap_device_label(&player.info.title);
-        player.info.artist = cap_device_label(&player.info.artist);
+        if player.info.status.bytes().any(|b| b.is_ascii_uppercase()) {
+            player.info.status = player.info.status.to_lowercase();
+        }
         player.info != before
     }
 
