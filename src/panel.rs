@@ -14,6 +14,118 @@ use crate::{
     wayland::sync_bluetooth,
 };
 
+/// Pending Wi-Fi password entry in the Network popup: the access point
+/// being joined and the (masked when drawn) password typed so far.
+#[derive(Clone, Debug)]
+pub(crate) struct NetworkPassword {
+    pub(crate) ssid: String,
+    pub(crate) text: String,
+}
+
+/// Rebuilds Network popup rows from the synced access-point snapshot:
+/// row 0 is a header (password prompt while entry is pending, else the
+/// network list title), access points follow in snapshot order.
+pub(crate) fn sync_network_rows(state: &mut State) {
+    let mut rows = Vec::with_capacity(state.network_aps.len() + 1);
+    match &state.network_password {
+        Some(pw) => rows.push(format!(
+            "Password for {}: {}",
+            pw.ssid,
+            "•".repeat(pw.text.chars().count())
+        )),
+        None => rows.push("Wi-Fi networks".to_string()),
+    }
+    for ap in &state.network_aps {
+        let lock = if ap.secured { " (secure)" } else { "" };
+        rows.push(format!("{} {}%{lock}", ap.ssid, ap.strength));
+    }
+    state.network_rows = rows;
+}
+
+/// Activates the Network popup row. Row 0 is the header: while a
+/// password entry is pending it submits the typed password
+/// (`AddAndActivateConnection`); otherwise it does nothing. Access
+/// point rows start password entry when secured, or activate directly
+/// when open. Selecting another AP while typing retargets the entry.
+pub(crate) fn network_activate(state: &mut State, row: usize) {
+    if let Some(pw) = state.network_password.clone() {
+        if row == 0 {
+            if let Some(monitor) = state.dbus_monitor.as_mut() {
+                monitor.add_and_activate_network_ap(&pw.ssid, &pw.text);
+            }
+            state.network_password = None;
+            sync_network_rows(state);
+            close_panel(state);
+        } else if let Some(ap) = state.network_aps.get(row - 1) {
+            state.network_password = Some(NetworkPassword {
+                ssid: ap.ssid.clone(),
+                text: String::new(),
+            });
+            sync_network_rows(state);
+            state.panel.panel_dirty = true;
+            resize_panel(state);
+        }
+        return;
+    }
+    let Some(ap) = row.checked_sub(1).and_then(|i| state.network_aps.get(i)) else {
+        return;
+    };
+    if ap.secured {
+        state.network_password = Some(NetworkPassword {
+            ssid: ap.ssid.clone(),
+            text: String::new(),
+        });
+        sync_network_rows(state);
+        set_panel_keyboard_exclusive(state, true);
+        state.panel.panel_dirty = true;
+        resize_panel(state);
+    } else {
+        let path = ap.path.clone();
+        if let Some(monitor) = state.dbus_monitor.as_mut() {
+            monitor.activate_network_ap(&path);
+        }
+        close_panel(state);
+    }
+}
+
+/// Types one password character (`None` = backspace) capped at the
+/// WPA passphrase maximum. Returns true when the entry changed.
+pub(crate) fn network_type_char(state: &mut State, ch: Option<char>) -> bool {
+    let Some(pw) = state.network_password.as_mut() else {
+        return false;
+    };
+    match ch {
+        Some(c) => {
+            if pw.text.chars().count() >= 63 {
+                return false;
+            }
+            pw.text.push(c);
+        }
+        None => {
+            if pw.text.pop().is_none() {
+                return false;
+            }
+        }
+    }
+    sync_network_rows(state);
+    state.panel.panel_dirty = true;
+    resize_panel(state);
+    true
+}
+
+/// Cancels a pending password entry without closing the popup.
+/// Returns true when an entry was pending.
+pub(crate) fn network_password_cancel(state: &mut State) -> bool {
+    if state.network_password.take().is_none() {
+        return false;
+    }
+    sync_network_rows(state);
+    set_panel_keyboard_exclusive(state, false);
+    state.panel.panel_dirty = true;
+    resize_panel(state);
+    true
+}
+
 /// Replaces row placeholders in a popup template.
 pub(crate) fn fill_row(template: &str, row: &str, index: usize) -> String {
     // Fast path for the common pass-through templates (one allocation
@@ -195,6 +307,8 @@ fn active_rows(state: &State) -> &[String] {
         Some(PopupSource::Calendar) => &state.calendar_rows,
         Some(PopupSource::Control) => &state.control_rows,
         Some(PopupSource::Launcher) => &state.launcher.rows,
+        Some(PopupSource::Clipboard) => &state.clipboard.rows,
+        Some(PopupSource::Network) => &state.network_rows,
         _ => &state.bluetooth_devices,
     }
 }
@@ -631,6 +745,17 @@ pub(crate) fn refresh_popup(state: &mut State, now: Instant, force: bool) {
         return;
     }
 
+    // Clipboard rows are populated by a worker on open (no polling);
+    // drain its result here like the exec channel above.
+    if matches!(
+        state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+        Some(PopupSource::Clipboard)
+    ) && state.clipboard.drain()
+    {
+        state.dirty = true;
+        resize_panel(state);
+    }
+
     if let Some(lines) = latest
         && lines != state.panel.popup_lines
     {
@@ -707,7 +832,16 @@ pub(crate) fn open_popup(
         // box was not recorded for some reason. OSD popups (volume,
         // brightness) have no trigger module by design.
         let osd = matches!(name, "volume" | "brightness");
-        if !osd && (name != "bluetooth" || !state.bars.iter().any(|b| b.layout.has_bluetooth())) {
+        // Keybind-only popups (clipboard history, Wi-Fi networks) have no
+        // trigger module by design; they anchor at the bar edge like OSDs.
+        let keybound_only = matches!(
+            state.config.popup(name).map(|(_, s)| s),
+            Some(PopupSource::Clipboard | PopupSource::Network)
+        );
+        if !osd
+            && !keybound_only
+            && (name != "bluetooth" || !state.bars.iter().any(|b| b.layout.has_bluetooth()))
+        {
             return;
         }
     }
@@ -756,6 +890,20 @@ pub(crate) fn open_popup(
                 // Row 0 is the search header; start on the first entry.
                 state.panel.selected_row = usize::from(state.launcher.rows.len() > 1);
             }
+            PopupSource::Clipboard => {
+                let spec = state.config.popup_spec(name).cloned();
+                state.clipboard.configure(spec.as_ref());
+                state.clipboard.request_refresh();
+            }
+            PopupSource::Network => {
+                state.network_password = None;
+                sync_network_rows(state);
+                if let Some(monitor) = state.dbus_monitor.as_mut() {
+                    monitor.request_ap_scan();
+                }
+                // Row 0 is the header; start on the first access point.
+                state.panel.selected_row = usize::from(state.network_rows.len() > 1);
+            }
             _ => {}
         }
     }
@@ -799,6 +947,7 @@ pub(crate) fn close_panel(state: &mut State) {
         return;
     }
     set_panel_keyboard_exclusive(state, false);
+    state.network_password = None;
     state.panel.panel_open = false;
     state.panel.selected_row = 0;
     state.panel.animation_deadline = Some(Instant::now());

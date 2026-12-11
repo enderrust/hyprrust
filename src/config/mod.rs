@@ -501,6 +501,8 @@ pub struct PopupConfig {
     pub week_start: Option<String>,
     /// Calendar: today marker template; `{day}` is the day number.
     pub today_format: Option<String>,
+    /// Clipboard: history entries kept (default 50, clamped 1..=500).
+    pub max_clips: Option<usize>,
     /// Control center: row keys in display order (any subset/order).
     /// Keys: volume, volume-down, volume-up, brightness,
     /// brightness-down, brightness-up, wifi, bluetooth, idle,
@@ -538,6 +540,8 @@ pub(crate) enum PopupSource<'a> {
     Calendar,
     Control,
     Launcher,
+    Clipboard,
+    Network,
 }
 
 /// One bar module. Order in the file is render order inside its zone.
@@ -1118,6 +1122,10 @@ impl Config {
                 PopupSource::Control
             } else if source == "launcher" {
                 PopupSource::Launcher
+            } else if source == "clipboard" {
+                PopupSource::Clipboard
+            } else if source == "network" {
+                PopupSource::Network
             } else if let Some(command) = source.strip_prefix("exec:") {
                 PopupSource::Exec(command.trim())
             } else {
@@ -1133,6 +1141,8 @@ impl Config {
             "calendar" => Some((&self.panel, PopupSource::Calendar)),
             "control" => Some((&self.panel, PopupSource::Control)),
             "launcher" => Some((&self.panel, PopupSource::Launcher)),
+            "clipboard" => Some((&self.panel, PopupSource::Clipboard)),
+            "network" => Some((&self.panel, PopupSource::Network)),
             _ => None,
         }
     }
@@ -1286,10 +1296,12 @@ impl Config {
                 && source != "calendar"
                 && source != "control"
                 && source != "launcher"
+                && source != "clipboard"
+                && source != "network"
                 && !source.starts_with("exec:")
             {
                 return Err(format!(
-                    "popup {} has unknown source {:?}; use bluetooth, exec:<command>, static, media, volume, brightness, calendar, control, launcher, or notifications",
+                    "popup {} has unknown source {:?}; use bluetooth, exec:<command>, static, media, volume, brightness, calendar, control, launcher, clipboard, network, or notifications",
                     popup.name, popup.source
                 ));
             }
@@ -1327,6 +1339,9 @@ impl Config {
             }
             if let Some(value) = &mut popup.max_query_chars {
                 *value = (*value).clamp(1, 1024);
+            }
+            if let Some(value) = &mut popup.max_clips {
+                *value = (*value).clamp(1, 500);
             }
             popup.interval = popup.interval.map(|seconds| seconds.clamp(1, 86_400));
             popup.panel.normalize();

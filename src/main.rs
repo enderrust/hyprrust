@@ -22,6 +22,7 @@
 mod actions;
 mod audio;
 mod bus;
+mod clipboard;
 mod config;
 mod content;
 mod dbus;
@@ -122,6 +123,34 @@ fn main() -> Result<(), Box<dyn Error>> {
                     std::process::exit(2);
                 };
                 return match crate::ipc::send(&format!("toggle:{name}")) {
+                    Ok(()) => Ok(()),
+                    Err(error) => {
+                        eprintln!("Hyprrust: cannot reach running bar: {error}");
+                        std::process::exit(1);
+                    }
+                };
+            }
+            Some("screenshot") => {
+                // `hyprrust screenshot [--edit] [--full]` asks the running
+                // bar to run the grim/slurp/satty pipeline (keybind path).
+                let (mut edit, mut full) = (false, false);
+                for flag in &args[2..] {
+                    match flag.as_str() {
+                        "--edit" | "-e" => edit = true,
+                        "--full" | "-f" => full = true,
+                        other => {
+                            eprintln!("Hyprrust: unknown screenshot flag {other:?}");
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                let command = match (edit, full) {
+                    (true, true) => "screenshot:full-edit",
+                    (true, false) => "screenshot:edit",
+                    (false, true) => "screenshot:full",
+                    (false, false) => "screenshot",
+                };
+                return match crate::ipc::send(command) {
                     Ok(()) => Ok(()),
                     Err(error) => {
                         eprintln!("Hyprrust: cannot reach running bar: {error}");
@@ -284,6 +313,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         calendar_rows: Vec::new(),
         control_rows: Vec::new(),
         launcher: crate::launcher::LauncherState::default(),
+        clipboard: crate::clipboard::ClipboardState::default(),
+        network_rows: Vec::new(),
+        network_aps: Vec::new(),
+        network_password: None,
         osd_volume: None,
         osd_brightness: None,
         media_rows: Vec::new(),

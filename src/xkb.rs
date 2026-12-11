@@ -155,6 +155,17 @@ pub(crate) fn read_keymap(fd: &std::os::fd::OwnedFd, size: u32) -> Option<String
     String::from_utf8(buf[..end].to_vec()).ok()
 }
 
+/// One typed character from xkb text, case preserved (passwords).
+/// `None` for empty, multi-char, or control output.
+pub(crate) fn text_char_raw(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    let c = chars.next()?;
+    if chars.next().is_some() || c.is_control() {
+        return None;
+    }
+    Some(c)
+}
+
 /// One typed character from xkb text, lowercased for matching.
 /// `None` for empty, multi-char, or control output.
 pub(crate) fn text_char(text: &str) -> Option<char> {
