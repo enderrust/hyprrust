@@ -256,6 +256,121 @@ mod tests {
         assert_eq!(rgba, vec![255, 0, 0, 255, 0, 0, 255, 128]);
     }
 
+    fn filter_bytes(filter: u8, cur: &[u8], prev: &[u8], bpp: usize) -> Vec<u8> {
+        cur.iter()
+            .enumerate()
+            .map(|(i, &x)| {
+                let a = if i >= bpp { cur[i - bpp] as i32 } else { 0 };
+                let b = prev.get(i).copied().unwrap_or(0) as i32;
+                let c = if i >= bpp {
+                    prev.get(i - bpp).copied().unwrap_or(0) as i32
+                } else {
+                    0
+                };
+                let pred = match filter {
+                    0 => 0,
+                    1 => a,
+                    2 => b,
+                    3 => (a + b) / 2,
+                    4 => paeth(a, b, c),
+                    _ => unreachable!(),
+                };
+                x.wrapping_sub(pred as u8)
+            })
+            .collect()
+    }
+
+    fn png_with(width: u32, height: u32, depth: u8, color: u8, extra: &[u8], raw: &[u8]) -> Vec<u8> {
+        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(raw, 6);
+        let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[depth, color, 0, 0, 0]);
+        chunk(&mut png, b"IHDR", &ihdr);
+        png.extend_from_slice(extra);
+        chunk(&mut png, b"IDAT", &compressed);
+        chunk(&mut png, b"IEND", &[]);
+        png
+    }
+
+    #[test]
+    fn decodes_all_row_filters() {
+        // 2x4 RGBA8; rows use Sub, Up, Average, Paeth respectively.
+        let rows_data: [[u8; 8]; 4] = [
+            [10, 20, 30, 255, 40, 50, 60, 128],
+            [70, 80, 90, 255, 100, 110, 120, 200],
+            [15, 25, 35, 255, 45, 55, 65, 90],
+            [200, 150, 100, 50, 25, 75, 125, 175],
+        ];
+        let filters = [1u8, 2, 3, 4];
+        let mut raw = Vec::new();
+        let mut prev = [0u8; 8];
+        for (y, row) in rows_data.iter().enumerate() {
+            raw.push(filters[y]);
+            raw.extend_from_slice(&filter_bytes(filters[y], row, &prev, 4));
+            prev = *row;
+        }
+        let png = png_with(2, 4, 8, 6, &[], &raw);
+        let (w, h, rgba) = decode_rgba(&png, 512).expect("filters decode");
+        assert_eq!((w, h), (2, 4));
+        assert_eq!(rgba, rows_data.concat());
+    }
+
+    #[test]
+    fn decodes_palette_2bit_with_trns() {
+        let mut extra = Vec::new();
+        // PLTE: red, green, blue, white.
+        let mut plte = Vec::new();
+        for px in [[255u8, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]] {
+            plte.extend_from_slice(&px);
+        }
+        chunk(&mut extra, b"PLTE", &plte);
+        chunk(&mut extra, b"tRNS", &[255, 128]);
+        // Indices 0,1,2,3 packed 2-bit: 00 01 10 11 = 0x1B.
+        let raw = [0u8, 0x1B];
+        let png = png_with(4, 1, 2, 3, &extra, &raw);
+        let (_, _, rgba) = decode_rgba(&png, 512).expect("palette decodes");
+        assert_eq!(
+            rgba,
+            vec![
+                255, 0, 0, 255, // idx0 alpha 255
+                0, 255, 0, 128, // idx1 alpha from tRNS
+                0, 0, 255, 255, // idx2 default alpha
+                255, 255, 255, 255,
+            ]
+        );
+    }
+
+    #[test]
+    fn decodes_16bit_rgb_high_byte() {
+        // R=0x1234 G=0xAB00 B=0x00FF -> high bytes 12 AB 00.
+        let raw = [0u8, 0x12, 0x34, 0xAB, 0x00, 0x00, 0xFF];
+        let png = png_with(1, 1, 16, 2, &[], &raw);
+        let (_, _, rgba) = decode_rgba(&png, 512).expect("16-bit decodes");
+        assert_eq!(rgba, vec![0x12, 0xAB, 0x00, 255]);
+    }
+
+    #[test]
+    fn decodes_1bit_gray_scaled() {
+        // Bits 1,0,1,1,0,0,1,0 -> gray 255/0 scaled.
+        let raw = [0u8, 0b1011_0010];
+        let png = png_with(8, 1, 1, 0, &[], &raw);
+        let (_, _, rgba) = decode_rgba(&png, 512).expect("gray decodes");
+        let grays: Vec<u8> = rgba.chunks_exact(4).map(|px| px[0]).collect();
+        assert_eq!(grays, vec![255, 0, 255, 255, 0, 0, 255, 0]);
+        assert!(rgba.chunks_exact(4).all(|px| px[0] == px[1] && px[1] == px[2] && px[3] == 255));
+    }
+
+    #[test]
+    fn encode_roundtrips() {
+        let data: Vec<u8> = (0..2 * 2 * 4).map(|i| (i * 37 % 251) as u8).collect();
+        let png = encode_rgba(2, 2, &data);
+        let (w, h, rgba) = decode_rgba(&png, 512).expect("roundtrip decodes");
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(rgba, data);
+    }
+
     #[test]
     fn rejects_garbage_and_oversize() {
         assert!(decode_rgba(b"not a png", 512).is_none());
