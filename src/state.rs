@@ -88,7 +88,7 @@ pub(crate) struct WorkspaceState {
     pub(crate) layout: String,
     pub(crate) active_by_monitor: std::collections::HashMap<String, String>,
     pub(crate) occupied_by_monitor: std::collections::HashMap<String, Vec<String>>,
-    pub(crate) fullscreen_by_monitor: std::collections::HashMap<String, bool>,
+    pub(crate) fullscreen_by_monitor: std::collections::HashMap<String, String>,
     pub(crate) monitor: WorkspaceMonitor,
 }
 
