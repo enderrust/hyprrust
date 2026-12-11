@@ -221,6 +221,16 @@ mod tests {
     }
 
     #[test]
+    fn text_char_raw_preserves_case() {
+        assert_eq!(text_char_raw("A"), Some('A'));
+        assert_eq!(text_char_raw("a"), Some('a'));
+        assert_eq!(text_char_raw("!"), Some('!'));
+        assert_eq!(text_char_raw("ab"), None);
+        assert_eq!(text_char_raw(""), None);
+        assert_eq!(text_char_raw("\u{7f}"), None);
+    }
+
+    #[test]
     fn text_char_takes_single_lowercased_char() {
         assert_eq!(text_char("a"), Some('a'));
         assert_eq!(text_char("A"), Some('a'));

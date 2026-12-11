@@ -129,10 +129,14 @@ pub(crate) fn body_three_objects(first: &str, second: &str, third: &str) -> Vec<
     body
 }
 
-/// Body for an empty `a{sv}` dictionary.
+/// Body for an empty `a{sv}` dictionary: length field (0, at
+/// 4-alignment) plus padding to the 8-byte entry alignment — 8 zero
+/// bytes total, matching libdbus/GDBus on the wire. A bare length
+/// field gets the connection dropped by strict brokers.
 pub(crate) fn body_empty_dict() -> Vec<u8> {
     let mut body = Vec::new();
     put_u32(&mut body, 0);
+    pad(&mut body, 8);
     body
 }
 
@@ -161,21 +165,22 @@ fn put_variant_value(body: &mut Vec<u8>, value: &VariantValue<'_>) {
     }
 }
 
-/// Opens a dict array in `body` (spec layout: length field, then
-/// padding to the 8-byte entry alignment). Returns the length-field
-/// offset and the offset just past it, for [`dict_end`].
+/// Opens a dict array in `body`: length field at 4-alignment, then
+/// padding to the 8-byte entry alignment, matching libdbus/GDBus
+/// (the length excludes that padding). Returns the length-field
+/// offset and the entries start, for [`dict_end`].
 fn dict_begin(body: &mut Vec<u8>) -> (usize, usize) {
     pad(body, 4);
     let len_pos = body.len();
     body.extend_from_slice(&[0; 4]);
     pad(body, 8);
-    (len_pos, len_pos + 4)
+    (len_pos, body.len())
 }
 
-/// Patches a dict length opened by [`dict_begin`]; the length covers
-/// the post-length padding plus all entries.
-fn dict_end(body: &mut [u8], len_pos: usize, after_len: usize) {
-    let len = (body.len() - after_len) as u32;
+/// Patches a dict length opened by [`dict_begin`] to the entry bytes
+/// written since (excluding the post-length padding).
+fn dict_end(body: &mut [u8], len_pos: usize, entries_start: usize) {
+    let len = (body.len() - entries_start) as u32;
     body[len_pos..len_pos + 4].copy_from_slice(&len.to_le_bytes());
 }
 
@@ -677,6 +682,11 @@ impl<'a> Reader<'a> {
         let mut out = Vec::new();
         while self.pos < end {
             self.align(8)?;
+            // Spec layout counts the post-length padding in `len`, so
+            // an empty dict reaches `end` right after this alignment.
+            if self.pos >= end {
+                break;
+            }
             let key = self.string()?.to_owned();
             let value = self.variant()?;
             out.push((key, value));
@@ -1066,6 +1076,7 @@ mod tests {
         );
         let mut r = Reader::new(&body, false);
         let outer_len = r.u32().unwrap() as usize;
+        r.align(8).unwrap();
         let outer_end = r.pos + outer_len;
         let mut sections: Vec<(String, Vec<(String, Basic<'_>)>)> = Vec::new();
         while r.pos < outer_end {
@@ -1073,8 +1084,8 @@ mod tests {
             let name = r.string().unwrap().to_string();
             assert_eq!(r.signature(), Some("a{sa{sv}}"));
             let inner_len = r.u32().unwrap() as usize;
-            let inner_end = r.pos + inner_len;
             r.align(8).unwrap();
+            let inner_end = r.pos + inner_len;
             let mut entries = Vec::new();
             while r.pos < inner_end {
                 r.align(8).unwrap();
@@ -1120,6 +1131,14 @@ mod tests {
             get("connection", "type"),
             Some(&Basic::Text("802-11-wireless"))
         );
+    }
+
+    #[test]
+    fn empty_dict_roundtrips() {
+        let body = body_empty_dict();
+        assert_eq!(body.len(), 8);
+        let mut r = Reader::new(&body, false);
+        assert_eq!(r.dict(), Some(Vec::new()));
     }
 
     #[test]
