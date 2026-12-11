@@ -13,7 +13,9 @@ use crate::{
     actions, config,
     hypr::WorkspaceInfo,
     metrics::{MetricNeeds, clock_signature, sample_metrics, tick_interval},
-    panel::{close_panel, panel_anchor, refresh_popup, resize_panel, update_panel_margin},
+    panel::{
+        close_panel, open_popup, panel_anchor, refresh_popup, resize_panel, update_panel_margin,
+    },
     render::maybe_render,
     state::{State, shutdown_requested},
     wayland::{apply_bar_geometry, pump_session_bus, pump_system_bus},
@@ -288,6 +290,21 @@ fn budget_log(label: &str, started: Instant, threshold_ms: Option<u64>) {
     }
 }
 
+/// Applies one IPC command line: `toggle:<popup>` opens the popup, or
+/// closes it when it is already open (keybind-friendly).
+fn apply_ipc_command(state: &mut State, command: &str, qh: &wayland_client::QueueHandle<State>) {
+    let Some(name) = command.strip_prefix("toggle:") else {
+        eprintln!("Hyprrust: ignoring unknown IPC command {command:?}");
+        return;
+    };
+    if state.panel.panel_open && state.panel.popup_name == name {
+        state.panel.hover_suppressed = true;
+        close_panel(state);
+    } else {
+        open_popup(state, name, None, qh);
+    }
+}
+
 /// Runs until the compositor closes the surface, a fatal error occurs, or a
 /// shutdown signal arrives.
 pub fn run(
@@ -295,6 +312,15 @@ pub fn run(
     conn: &Connection,
     queue: &mut wayland_client::EventQueue<State>,
 ) -> Result<(), Box<dyn Error>> {
+    // IPC socket for `hyprrust toggle-popup <name>` (optional: the bar
+    // runs fine without XDG_RUNTIME_DIR, it just cannot be keybound).
+    let ipc = match crate::ipc::IpcServer::bind() {
+        Ok(server) => Some(server),
+        Err(error) => {
+            eprintln!("Hyprrust: IPC socket unavailable: {error}");
+            None
+        }
+    };
     let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH)?;
     let until_next_second =
         Duration::from_secs(1) - Duration::from_nanos(since_epoch.subsec_nanos().into());
@@ -535,6 +561,11 @@ pub fn run(
                 events: libc::POLLIN,
                 revents: 0,
             },
+            libc::pollfd {
+                fd: ipc.as_ref().map_or(-1, crate::ipc::IpcServer::fd),
+                events: libc::POLLIN,
+                revents: 0,
+            },
         ];
 
         let result = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
@@ -576,6 +607,14 @@ pub fn run(
                 && let Some(workspace) = state.workspace.monitor.pump()
             {
                 apply_workspace(state, workspace);
+            }
+
+            if fds[5].revents != 0
+                && let Some(server) = ipc.as_ref()
+            {
+                for command in server.poll_commands() {
+                    apply_ipc_command(state, &command, &qh);
+                }
             }
         } else {
             drop(guard);
