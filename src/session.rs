@@ -48,6 +48,9 @@ impl DbusMonitor {
                     let reason = reader.u32().unwrap_or(3);
                     let before = self.notif_entries.len();
                     self.notif_entries.retain(|e| e.id != id);
+                    // CloseNotification returns nothing, but the call
+                    // still needs its (empty) method reply.
+                    self.reply(message, "", Vec::new());
                     if self.notif_entries.len() != before {
                         self.emit_notif_closed(id, reason);
                         true
@@ -68,17 +71,49 @@ impl DbusMonitor {
                     );
                     false
                 }
+                (Some("org.kde.StatusNotifierWatcher"), Some("RegisterStatusNotifierItem"))
+                    if self.watcher_owned =>
+                {
+                    self.handle_watcher_register_item(message)
+                }
+                (Some("org.kde.StatusNotifierWatcher"), Some("RegisterStatusNotifierHost"))
+                    if self.watcher_owned =>
+                {
+                    self.tray_host_registered = true;
+                    self.reply(message, "", Vec::new());
+                    false
+                }
+                (Some("org.freedesktop.DBus.Properties"), Some("Get")) if self.watcher_owned => {
+                    self.handle_watcher_get(message)
+                }
+                (Some("org.freedesktop.DBus.Properties"), Some("GetAll")) if self.watcher_owned => {
+                    self.handle_watcher_getall(message)
+                }
                 (Some("org.freedesktop.Notifications"), Some("GetServerInformation")) => {
+                    // (ssss): spec_version is a STRING in the current
+                    // spec; libnotify rejects a (ssssu) reply outright.
                     self.reply(
                         message,
-                        "ssssu",
-                        wire::body_strings_u32(&["Hyprrust", "enderrust", "1.0", ""], 1),
+                        "ssss",
+                        wire::body_string_array(&["Hyprrust", "enderrust", "1.0", "1.2"]),
                     );
                     false
                 }
                 _ => false,
             },
             wire::SIGNAL => match (message.interface.as_deref(), message.member.as_deref()) {
+                (Some("org.freedesktop.DBus"), Some("NameAcquired")) => {
+                    // A queued RequestName was granted (previous owner
+                    // exited): claim server roles we queued for.
+                    let mut reader = wire::Reader::new(&message.body, message.big_endian);
+                    match reader.string() {
+                        Some(name) => {
+                            let name = name.to_owned();
+                            self.claim_name(&name)
+                        }
+                        None => false,
+                    }
+                }
                 (Some("org.freedesktop.DBus"), Some("NameOwnerChanged")) => {
                     self.handle_name_owner_changed(message)
                 }
@@ -255,6 +290,13 @@ impl DbusMonitor {
         let name = name.to_owned();
         let gone = new_owner.is_empty();
 
+        // Belt and braces for the queued-name grant: if the new owner
+        // is this connection, claim the role even without NameAcquired.
+        let ours = self.session.as_ref().map(|bus| bus.unique_name.as_str()) == Some(new_owner);
+        if ours && self.claim_name(&name) {
+            return true;
+        }
+
         if let Some(player) = name.strip_prefix("org.mpris.MediaPlayer2.") {
             let _ = player;
             if gone {
@@ -266,9 +308,149 @@ impl DbusMonitor {
         }
 
         if gone {
+            let removed: Vec<String> = self
+                .tray_entries
+                .iter()
+                .filter(|e| e.service == name)
+                .map(|e| e.key.clone())
+                .collect();
             let before = self.tray_entries.len();
             self.tray_entries.retain(|e| e.service != name);
-            return self.tray_entries.len() != before;
+            let changed = self.tray_entries.len() != before;
+            if self.watcher_owned {
+                for key in &removed {
+                    self.emit_watcher_signal(
+                        "StatusNotifierItemUnregistered",
+                        "s",
+                        &wire::body_string(key),
+                    );
+                }
+            }
+            return changed;
+        }
+        false
+    }
+
+    /// Claims a queued well-known name the daemon granted to this
+    /// connection (previous owner exited). Returns true on transition.
+    fn claim_name(&mut self, name: &str) -> bool {
+        match name {
+            "org.freedesktop.Notifications" if !self.notif_owned => {
+                self.notif_owned = true;
+                // The monitor fallback would double-count from here on.
+                self.session_monitor.take();
+                eprintln!("Hyprrust: claimed org.freedesktop.Notifications");
+                true
+            }
+            "org.kde.StatusNotifierWatcher" if !self.watcher_owned => {
+                self.watcher_owned = true;
+                self.tray_host_registered = true;
+                eprintln!("Hyprrust: claimed org.kde.StatusNotifierWatcher");
+                // No enumerate here: items registered with the previous
+                // watcher do not re-register after its death, and the
+                // startup/reconnect paths enumerate when they should.
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn error_reply(&mut self, message: &Message, error_name: &str, text: &str) {
+        let Some(bus) = self.session.as_mut() else {
+            return;
+        };
+        let serial = bus.next_serial();
+        let bytes = wire::encode_error(
+            serial,
+            message.serial,
+            message.sender.as_deref().unwrap_or_default(),
+            error_name,
+            text,
+        );
+        let _ = bus.send(&bytes);
+    }
+
+    /// Broadcasts a watcher signal (we own the watcher name, so these
+    /// reach every registered host, including ourselves).
+    fn emit_watcher_signal(&mut self, member: &str, signature: &str, body: &[u8]) {
+        let Some(bus) = self.session.as_mut() else {
+            return;
+        };
+        let serial = bus.next_serial();
+        let signal = wire::encode_signal(
+            serial,
+            "/org/kde/StatusNotifierWatcher",
+            "org.kde.StatusNotifierWatcher",
+            member,
+            signature,
+            body,
+        );
+        let _ = bus.send(&signal);
+    }
+
+    fn handle_watcher_register_item(&mut self, message: &Message) -> bool {
+        let mut reader = wire::Reader::new(&message.body, message.big_endian);
+        let Some(service) = reader.string() else {
+            self.error_reply(
+                message,
+                "org.freedesktop.DBus.Error.InvalidArgs",
+                "RegisterStatusNotifierItem needs a service string",
+            );
+            return false;
+        };
+        let key = watcher_item_key(message.sender.as_deref().unwrap_or_default(), service);
+        let changed = self.register_tray_item(&key);
+        self.reply(message, "", Vec::new());
+        self.emit_watcher_signal(
+            "StatusNotifierItemRegistered",
+            "s",
+            &wire::body_string(&key),
+        );
+        changed
+    }
+
+    fn handle_watcher_get(&mut self, message: &Message) -> bool {
+        let mut reader = wire::Reader::new(&message.body, message.big_endian);
+        let (Some(iface), Some(prop)) = (reader.string(), reader.string()) else {
+            return false;
+        };
+        if iface != "org.kde.StatusNotifierWatcher" {
+            self.error_reply(
+                message,
+                "org.freedesktop.DBus.Properties.UnknownInterface",
+                "unknown interface",
+            );
+            return false;
+        }
+        match prop {
+            "RegisteredStatusNotifierItems" => {
+                let keys: Vec<&str> = self.tray_entries.iter().map(|e| e.key.as_str()).collect();
+                self.reply(message, "v", wire::body_variant_string_array(&keys));
+            }
+            "IsStatusNotifierHostRegistered" => {
+                let host = self.tray_host_registered;
+                self.reply(message, "v", wire::body_variant_bool(host));
+            }
+            _ => self.error_reply(
+                message,
+                "org.freedesktop.DBus.Properties.UnknownProperty",
+                "unknown property",
+            ),
+        }
+        false
+    }
+
+    fn handle_watcher_getall(&mut self, message: &Message) -> bool {
+        let mut reader = wire::Reader::new(&message.body, message.big_endian);
+        let Some(iface) = reader.string() else {
+            return false;
+        };
+        if iface == "org.kde.StatusNotifierWatcher" {
+            let keys: Vec<&str> = self.tray_entries.iter().map(|e| e.key.as_str()).collect();
+            let host = self.tray_host_registered;
+            self.reply(message, "a{sv}", wire::body_watcher_getall(&keys, host));
+        } else {
+            self.reply(message, "a{sv}", wire::body_empty_dict());
         }
         false
     }
@@ -850,6 +1032,20 @@ fn expire_after(expire_ms: i32) -> Option<Instant> {
     }
 }
 
+/// Normalizes a `RegisterStatusNotifierItem` service argument into
+/// the tray key format (`<bus name>/<path without leading slash>`):
+/// a leading-slash path is completed with the sender's unique name,
+/// a bare name gets the conventional item path appended.
+fn watcher_item_key(sender: &str, service: &str) -> String {
+    if let Some(rest) = service.strip_prefix('/') {
+        format!("{sender}/{rest}")
+    } else if service.contains('/') {
+        service.to_string()
+    } else {
+        format!("{service}/StatusNotifierItem")
+    }
+}
+
 /// Parses a `Notify` body (`susssasa{sv}i`):
 /// (app, replaces_id, summary, expire_timeout_ms, action pairs).
 type NotifyParsed = (String, u32, String, String, i32, Vec<(String, String)>);
@@ -1202,6 +1398,22 @@ fn icon_from_name(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watcher_item_key_forms() {
+        assert_eq!(
+            watcher_item_key(":1.42", "/StatusNotifierItem"),
+            ":1.42/StatusNotifierItem"
+        );
+        assert_eq!(
+            watcher_item_key(":1.42", ":1.42/StatusNotifierItem"),
+            ":1.42/StatusNotifierItem"
+        );
+        assert_eq!(
+            watcher_item_key(":1.42", "org.example.Item"),
+            "org.example.Item/StatusNotifierItem"
+        );
+    }
 
     fn pad(buf: &mut Vec<u8>, a: usize) {
         while !buf.len().is_multiple_of(a) {

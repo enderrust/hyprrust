@@ -149,6 +149,8 @@ fn put_variant_signature(body: &mut Vec<u8>, signature: &str) {
 enum VariantValue<'a> {
     Text(&'a str),
     Bytes(&'a [u8]),
+    Texts(&'a [&'a str]),
+    Bool(bool),
 }
 
 fn put_variant_value(body: &mut Vec<u8>, value: &VariantValue<'_>) {
@@ -162,7 +164,71 @@ fn put_variant_value(body: &mut Vec<u8>, value: &VariantValue<'_>) {
             put_u32(body, bytes.len() as u32);
             body.extend_from_slice(bytes);
         }
+        VariantValue::Texts(values) => {
+            put_variant_signature(body, "as");
+            let mut elements = Vec::new();
+            for value in *values {
+                put_string(&mut elements, value);
+            }
+            put_u32(body, elements.len() as u32);
+            body.extend_from_slice(&elements);
+        }
+        VariantValue::Bool(value) => {
+            put_variant_signature(body, "b");
+            put_u32(body, u32::from(*value));
+        }
     }
+}
+
+/// Variant-wrapped `as` body (for `Properties.Get` replies).
+pub(crate) fn body_variant_string_array(values: &[&str]) -> Vec<u8> {
+    let mut body = Vec::new();
+    put_variant_value(&mut body, &VariantValue::Texts(values));
+    body
+}
+
+/// Variant-wrapped `b` body (for `Properties.Get` replies).
+pub(crate) fn body_variant_bool(value: bool) -> Vec<u8> {
+    let mut body = Vec::new();
+    put_variant_value(&mut body, &VariantValue::Bool(value));
+    body
+}
+
+/// `a{sv}` body for the StatusNotifierWatcher `GetAll` reply.
+pub(crate) fn body_watcher_getall(items: &[&str], host_registered: bool) -> Vec<u8> {
+    let mut body = Vec::new();
+    let (len_pos, entries_start) = dict_begin(&mut body);
+    for (key, value) in [
+        ("RegisteredStatusNotifierItems", VariantValue::Texts(items)),
+        (
+            "IsStatusNotifierHostRegistered",
+            VariantValue::Bool(host_registered),
+        ),
+    ] {
+        pad(&mut body, 8);
+        put_string(&mut body, key);
+        put_variant_value(&mut body, &value);
+    }
+    dict_end(&mut body, len_pos, entries_start);
+    body
+}
+
+/// Encodes a D-Bus error reply (`s` message body).
+pub(crate) fn encode_error(
+    serial: u32,
+    reply_serial: u32,
+    destination: &str,
+    error_name: &str,
+    message_text: &str,
+) -> Vec<u8> {
+    let mut fields = Vec::new();
+    pad(&mut fields, 8);
+    fields.extend_from_slice(&[5, 1, b'u', 0]);
+    put_u32(&mut fields, reply_serial);
+    put_string_field(&mut fields, 6, b's', destination);
+    put_string_field(&mut fields, 4, b's', error_name);
+    put_signature_field(&mut fields, 8, "s");
+    assemble(ERROR, serial, &fields, &body_string(message_text))
 }
 
 /// Opens a dict array in `body`: length field at 4-alignment, then
@@ -312,16 +378,6 @@ pub(crate) fn body_string_array(values: &[&str]) -> Vec<u8> {
     let mut body = Vec::new();
     put_u32(&mut body, elements.len() as u32);
     body.extend_from_slice(&elements);
-    body
-}
-
-/// Body for `(s, s, s, s, u)` (`GetServerInformation` reply).
-pub(crate) fn body_strings_u32(values: &[&str], number: u32) -> Vec<u8> {
-    let mut body = Vec::new();
-    for value in values {
-        put_string(&mut body, value);
-    }
-    put_u32(&mut body, number);
     body
 }
 
@@ -1139,6 +1195,21 @@ mod tests {
         assert_eq!(body.len(), 8);
         let mut r = Reader::new(&body, false);
         assert_eq!(r.dict(), Some(Vec::new()));
+    }
+
+    #[test]
+    fn watcher_getall_roundtrips() {
+        let body = body_watcher_getall(&[":1.42/StatusNotifierItem"], true);
+        let mut r = Reader::new(&body, false);
+        let dict = r.dict().unwrap();
+        assert_eq!(dict.len(), 2);
+        assert_eq!(dict[0].0, "RegisteredStatusNotifierItems");
+        assert_eq!(dict[0].1, Basic::Texts(vec![":1.42/StatusNotifierItem"]));
+        assert_eq!(dict[1].0, "IsStatusNotifierHostRegistered");
+        assert_eq!(dict[1].1, Basic::Bool(true));
+        let bool_body = body_variant_bool(false);
+        let mut r = Reader::new(&bool_body, false);
+        assert_eq!(r.variant(), Some(Basic::Bool(false)));
     }
 
     #[test]
