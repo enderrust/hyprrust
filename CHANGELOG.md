@@ -2,10 +2,14 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-11
+
 - Application launcher popup (`source = "launcher"`): scans XDG
-  `.desktop` files, type-to-filter with ranked substring matching,
-  Enter/click launches directly. Rice gains a grid icon at the top
-  of the bar.
+  `.desktop` files, type-to-filter with ranked substring matching
+  plus a fuzzy subsequence fallback, Enter/click launches directly.
+  Rice gains a grid icon at the top of the bar.
+- IPC keybinds: `hyprrust toggle-popup <name>` opens/closes a popup
+  on the running bar via `$XDG_RUNTIME_DIR/hyprrust.sock`.
 - Bluetooth toggle from the control center verified working (the
   earlier failure was a wrong ObjectManager path plus stale click
   calibration). Async property-set errors are now logged.
