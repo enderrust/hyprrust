@@ -100,6 +100,8 @@ block to remove the module.
 | `modules` | array of tables | Nested modules of a `group` container |
 | `popup` | string | Named popup opened by clicking this module |
 | `popup_hover` | bool | Open the popup on hover; defaults to true for Bluetooth |
+| `hover_delay_ms` | integer | Delay before a hover-opened popup opens |
+| `step` | integer | Scroll adjustment step (percent) for audio/mic/brightness |
 
 ### Pill styling
 
@@ -221,7 +223,9 @@ An action is one of:
 - `media:play|pause|playpause|toggle|stop|next|previous|prev` control the MPRIS player.
 - `audio:up` / `audio:down` / `audio:mute` and `mic:up` / `mic:down` /
   `mic:mute` adjust volume via the audio worker. Scrolling on `audio`,
-  `mic`, and `brightness` modules adjusts them natively.
+  `mic`, and `brightness` modules adjusts them natively (module `step`
+  percent at a time). Adjustments clamp at the top-level `max_volume`
+  percent (default `100`, range 100–150).
 - `wifi:toggle`, `bluetooth:toggle`, `notifications:dnd` toggle radios
   and notification silent mode (used by the control center popup).
 - `brightness:up` / `brightness:down` adjust backlight via sysfs, falling
@@ -312,6 +316,9 @@ layout and colors (`title`, `format`, `padding_x`, `max_rows`, `radius`,
 | `max_apps` | integer | `launcher` only: catalogue cap; default `512` |
 | `rescan_secs` | integer | `launcher` only: catalogue rescan age in seconds; default `30` |
 | `max_query_chars` | integer | `launcher` only: query length cap; default `64` |
+| `terminal_template` | string | `launcher` only: shell template for `Terminal=true` entries; `{cmd}` is the quoted argv (e.g. `"wezterm start {cmd}"`) |
+| `week_start` | string | `calendar` only: `"monday"` (default) or `"sunday"` |
+| `today_format` | string | `calendar` only: today marker template; `{day}` is the day number (default `"[{day}]"`) |
 
 `format` supports `{name}`, `{line}`, and the 1-based `{index}`. `exec:` output
 is split into one row per non-empty line. One popup is open at a time and it
@@ -358,6 +365,14 @@ Volume/brightness OSDs are popups named `volume`/`brightness` (built in
 when undefined). Their duration, bar glyphs/cells, label formats, and
 built-in titles come from the `[panel]` OSD keys below — or from a user
 `[[popup]]` with the same name, like every other popup.
+
+The `media` popup's first three rows (title/artist/status) can be
+overridden with `lines` templates using `{title}`, `{artist}`,
+`{status}`, `{player}`, `{position}`/`{percent}`; transport rows stay
+fixed. The `notifications` popup's `format` accepts `{app}`,
+`{summary}`, `{body}`, `{name}`/`{line}` (legacy combined label), and
+`{index}`. The `calendar` popup accepts `week_start` and
+`today_format` (see popup keys).
 
 A module opens its popup on left click unless `on_click` is set. Bluetooth also
 opens on hover by default; set `popup_hover = false` to require a click.
@@ -485,6 +500,10 @@ accepts these keys individually.
 | `osd_brightness_format` | string | `"Brightness {value}%"` | Brightness OSD label template |
 | `volume_title` | string | `"Volume"` | Built-in volume OSD title |
 | `brightness_title` | string | `"Brightness"` | Built-in brightness OSD title |
+| `close_delay_ms` | integer | `180` | Pointer-leave grace before an open popup closes |
+| `osd_anchor` | string | _empty_ | `"center"` centers built-in OSDs on the output |
+| `font_size` | float | `0` (inherit) | Panel font size override in pixels |
+| `selected_color` | color | `title_color` | Selected-row highlight color |
 
 The panel width follows its longest visible line, capped by `max_width`. The
 panel anchors to its trigger module (or the bar edge for built-in OSDs) and
