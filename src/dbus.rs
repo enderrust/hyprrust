@@ -19,7 +19,7 @@ use std::{
 
 use crate::{
     bus::{Bus, HANDSHAKE_TIMEOUT, session_addresses},
-    wire::{self, Basic, Call, Message, Reader},
+    wire::{self, Basic, Call, Message},
 };
 
 /// How long the first BlueZ query may take; BlueZ can be started on demand.
@@ -85,6 +85,7 @@ pub(crate) enum SessionPending {
     MediaInfo(String),
     TrayInfo(String),
     TrayMenu(String, i32),
+    TrayList,
 }
 
 /// Snapshot of BlueZ adapter and connected-device state.
@@ -180,6 +181,9 @@ impl DbusMonitor {
         if needs.media {
             monitor.enumerate_players();
         }
+        if needs.tray {
+            monitor.enumerate_tray();
+        }
         Some(monitor)
     }
 
@@ -217,6 +221,9 @@ impl DbusMonitor {
                 self.notif_owned = owned;
                 if self.needs.media {
                     self.enumerate_players();
+                }
+                if self.needs.tray {
+                    self.enumerate_tray();
                 }
             } else {
                 self.session_retry = now + Duration::from_secs(5);
@@ -264,12 +271,9 @@ impl DbusMonitor {
         let mut changed = false;
 
         if let Some(bus) = self.session_monitor.as_mut() {
-            let (messages, dead) = bus.receive();
-            let new = messages.iter().filter(|m| is_new_notification(m)).count();
-            if new > 0 {
-                self.notifications = self.notifications.saturating_add(new as u32);
-                changed = true;
-            }
+            let (_messages, dead) = bus.receive();
+            // Monitored Notify calls (owned by another daemon) are not
+            // counted: without owning the name we cannot list them.
             if dead {
                 eprintln!("Hyprrust: session monitor closed; will reconnect.");
                 self.session_monitor = None;
@@ -391,7 +395,10 @@ impl DbusMonitor {
         } else if self.notif_owned {
             self.notif_entries.len() as u32
         } else {
-            self.notifications
+            // Another daemon owns org.freedesktop.Notifications: we
+            // cannot list or dismiss its notifications, so a passive
+            // count would be a badge the panel cannot back up.
+            0
         }
     }
 
@@ -560,6 +567,7 @@ fn open_session_monitor() -> io::Result<Bus> {
     Ok(bus)
 }
 
+#[cfg(test)]
 fn is_new_notification(message: &Message) -> bool {
     message.kind == wire::METHOD_CALL
         && message.interface.as_deref() == Some("org.freedesktop.Notifications")
@@ -568,12 +576,13 @@ fn is_new_notification(message: &Message) -> bool {
 }
 
 /// Reads `replaces_id`, the second field of the `susssasa{sv}i` body.
+#[cfg(test)]
 fn notification_replaces_id(message: &Message) -> Option<u32> {
     if !message.signature.starts_with("su") {
         return None;
     }
 
-    let mut body = Reader::new(&message.body, message.big_endian);
+    let mut body = wire::Reader::new(&message.body, message.big_endian);
     body.string()?;
     body.u32()
 }

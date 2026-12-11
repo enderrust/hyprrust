@@ -202,26 +202,54 @@ pub(crate) fn draw_bar(
         let mut style = config.font.style(None);
         style.size *= scale;
         style.line_height *= scale;
-        let label = text.fit(
-            &format!("CONFIG ERROR: {error}"),
-            width.saturating_sub(2 * config.bar.padding),
-            style,
-            None,
-        );
-        let label_width = text.measure(&label, style, None);
-        let x = width.saturating_sub(label_width) / 2;
-        let y = height.saturating_sub(style.line_height.ceil() as u32) / 2;
-        text.draw(
-            pixels,
-            width,
-            height,
-            x,
-            y,
-            &label,
-            style,
-            Color::new(255, 90, 90, 255),
-            None,
-        );
+        let max_width = width.saturating_sub(2 * config.bar.padding);
+        let full = format!("CONFIG ERROR: {error}");
+        // Vertical bars are too narrow for one line: wrap by words and
+        // stack lines instead of truncating to "CON…".
+        let lines: Vec<String> = if vertical {
+            let mut lines = Vec::new();
+            let mut current = String::new();
+            for word in full.split_whitespace() {
+                let candidate = if current.is_empty() {
+                    text.fit(word, max_width, style, None)
+                } else {
+                    format!("{current} {word}")
+                };
+                if !candidate.is_empty() && text.measure(&candidate, style, None) <= max_width {
+                    current = candidate;
+                } else {
+                    if !current.is_empty() {
+                        lines.push(std::mem::take(&mut current));
+                    }
+                    current = text.fit(word, max_width, style, None);
+                }
+            }
+            if !current.is_empty() {
+                lines.push(current);
+            }
+            lines
+        } else {
+            vec![text.fit(&full, max_width, style, None)]
+        };
+        let line_height = style.line_height.ceil() as u32;
+        let total_height = line_height * lines.len() as u32;
+        let mut y = height.saturating_sub(total_height) / 2;
+        for line in &lines {
+            let label_width = text.measure(line, style, None);
+            let x = width.saturating_sub(label_width) / 2;
+            text.draw(
+                pixels,
+                width,
+                height,
+                x,
+                y,
+                line,
+                style,
+                Color::new(255, 90, 90, 255),
+                None,
+            );
+            y = y.saturating_add(line_height);
+        }
         return BarLayout::default();
     }
 

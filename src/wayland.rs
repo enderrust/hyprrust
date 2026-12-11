@@ -519,6 +519,46 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
+        // Keymap/modifier/enter events only feed the xkb state that
+        // makes launcher typing layout-correct.
+        match &event {
+            wl_keyboard::Event::Keymap { format, fd, size } => {
+                if *format == WEnum::Value(wl_keyboard::KeymapFormat::XkbV1)
+                    && let Some(text) = crate::xkb::read_keymap(fd, *size)
+                {
+                    match crate::xkb::Xkb::from_keymap_text(&text) {
+                        Some(xkb) => state.input.xkb = Some(xkb),
+                        None => {
+                            eprintln!("Hyprrust: could not compile compositor keymap; US fallback")
+                        }
+                    }
+                }
+                return;
+            }
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                group,
+                ..
+            } => {
+                if let Some(xkb) = state.input.xkb.as_mut() {
+                    // wl_keyboard carries one group (depressed); latched/
+                    // locked groups are 0 (single-layout setups unaffected).
+                    xkb.update_mask(*mods_depressed, *mods_latched, *mods_locked, *group, 0, 0);
+                }
+                return;
+            }
+            wl_keyboard::Event::Enter { keys, .. } => {
+                if let Some(xkb) = state.input.xkb.as_mut() {
+                    for keycode in keys {
+                        xkb.key_text(u32::from(*keycode), true);
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
         let wl_keyboard::Event::Key {
             key,
             state: key_state,
@@ -527,7 +567,14 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
         else {
             return;
         };
-        if key_state != WEnum::Value(wl_keyboard::KeyState::Pressed) || !state.panel.panel_open {
+        let pressed = key_state == WEnum::Value(wl_keyboard::KeyState::Pressed);
+        // Feed xkb on press AND release so modifier/dead-key state tracks.
+        // Outer None = no keymap (US fallback); inner None = key types nothing.
+        let xkb_char: Option<Option<char>> = state.input.xkb.as_mut().map(|xkb| {
+            xkb.key_text(key, pressed)
+                .and_then(|text| crate::xkb::text_char(&text))
+        });
+        if !pressed || !state.panel.panel_open {
             return;
         }
         let is_launcher = matches!(
@@ -600,8 +647,14 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 ) {
                     if key == 14 {
                         crate::launcher::type_char(state, None);
-                    } else if let Some(c) = crate::launcher::key_char(key) {
-                        crate::launcher::type_char(state, Some(c));
+                    } else {
+                        let c = match xkb_char {
+                            Some(v) => v,
+                            None => crate::launcher::key_char(key),
+                        };
+                        if let Some(c) = c {
+                            crate::launcher::type_char(state, Some(c));
+                        }
                     }
                 }
             }

@@ -97,6 +97,17 @@ pub(crate) fn body_string(value: &str) -> Vec<u8> {
     body
 }
 
+/// Body for two strings (`ss`), built in one buffer so the second
+/// string stays 4-aligned (concatenating `body_string` results breaks
+/// alignment whenever the first string's length is not a multiple
+/// of 4 past its header — the broker drops such peers).
+pub(crate) fn body_two_strings(first: &str, second: &str) -> Vec<u8> {
+    let mut body = Vec::new();
+    put_string(&mut body, first);
+    put_string(&mut body, second);
+    body
+}
+
 /// Body for `Properties.Set(interface, property, bool_value)` (`ssv`).
 pub(crate) fn body_set_bool(interface: &str, property: &str, value: bool) -> Vec<u8> {
     let mut body = Vec::new();
@@ -865,6 +876,19 @@ mod tests {
         assert!(matches!(get("Position"), Some(Basic::Long(0))));
         assert!(matches!(get("Metadata"), Some(Basic::Other)));
         assert!(matches!(get("MinimumRate"), Some(Basic::Double(v)) if *v == 1.0));
+    }
+
+    #[test]
+    fn body_two_strings_roundtrips_aligned() {
+        // First string sized so a naive concatenation misaligns the
+        // second (29 chars -> 34 bytes, needs pad to 36).
+        let body = body_two_strings(
+            "org.kde.StatusNotifierWatcher",
+            "RegisteredStatusNotifierItems",
+        );
+        let mut r = Reader::new(&body, false);
+        assert_eq!(r.string(), Some("org.kde.StatusNotifierWatcher"));
+        assert_eq!(r.string(), Some("RegisteredStatusNotifierItems"));
     }
 
     #[test]

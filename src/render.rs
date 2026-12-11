@@ -4,10 +4,33 @@ use std::error::Error;
 
 use crate::{
     config::PopupSource,
-    draw::{BarData, draw_bar, draw_panel},
+    draw::{BarData, BarLayout, draw_bar, draw_panel},
     panel::{close_panel, resize_panel, update_panel_margin},
     state::State,
 };
+
+/// Divides recorded hitboxes by the full buffer scale
+/// (`bar_scale × supersample`) back to logical pixels. No-op at 1.0.
+fn normalize_layout(layout: &mut BarLayout, scale: f32) {
+    if (scale - 1.0).abs() <= f32::EPSILON {
+        return;
+    }
+    let norm = |v: u32| (v as f32 / scale).round() as u32;
+    for (_, l, t, r, b) in &mut layout.module_boxes {
+        *l = norm(*l);
+        *t = norm(*t);
+        *r = norm(*r);
+        *b = norm(*b);
+    }
+    for (_, l, r, _) in &mut layout.tray_boxes {
+        *l = norm(*l);
+        *r = norm(*r);
+    }
+    for (l, r) in &mut layout.bluetooth_boxes {
+        *l = norm(*l);
+        *r = norm(*r);
+    }
+}
 
 /// Draws and commits the bar and, when configured, the Bluetooth panel overlay.
 ///
@@ -109,27 +132,14 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             scale,
             vertical,
         );
-        // Hitboxes were recorded in (possibly supersampled) buffer
-        // pixels; normalize them back to the unsupersampled scale so
-        // pointer hit-testing and panel anchoring are unchanged.
+        // Hitboxes were recorded in buffer pixels (logical × bar_scale
+        // × supersample); normalize to logical pixels so pointer
+        // hit-testing and panel anchoring stay correct at any output
+        // scale, fractional or integer (previously only the
+        // supersample factor was divided out, breaking clicks at
+        // scale > 1).
         let mut layout = layout;
-        if supersample > 1.0 {
-            let norm = |v: u32| (v as f32 / supersample).round() as u32;
-            for (_, l, t, r, b) in &mut layout.module_boxes {
-                *l = norm(*l);
-                *t = norm(*t);
-                *r = norm(*r);
-                *b = norm(*b);
-            }
-            for (_, l, r, _) in &mut layout.tray_boxes {
-                *l = norm(*l);
-                *r = norm(*r);
-            }
-            for (l, r) in &mut layout.bluetooth_boxes {
-                *l = norm(*l);
-                *r = norm(*r);
-            }
-        }
+        normalize_layout(&mut layout, scale);
         if let Some(vp) = viewport.as_ref() {
             vp.set_source(0.0, 0.0, buffer.width as f64, buffer.height as f64);
             vp.set_destination(logical.0 as i32, logical.1 as i32);
@@ -223,6 +233,12 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             }
             _ => None,
         };
+        // Tray menus have no meaningful legacy-panel title; hide it.
+        let tray_panel = (state.panel.popup_name == "__tray_menu").then(|| {
+            let mut p = state.config.panel.clone();
+            p.title = String::new();
+            p
+        });
         let (panel, rows): (&crate::config::PanelConfig, &[String]) =
             match state.config.popup(&state.panel.popup_name) {
                 Some((panel, PopupSource::Exec(_))) => (panel, &state.panel.popup_lines),
@@ -240,7 +256,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
                 }
                 None => (&state.config.panel, [].as_slice()),
             };
-        let panel = osd_panel.as_ref().unwrap_or(panel);
+        let panel = osd_panel.as_ref().or(tray_panel.as_ref()).unwrap_or(panel);
 
         draw_panel(
             buffer.mapping.bytes_mut(),
@@ -320,7 +336,31 @@ fn frame_plan(
 
 #[cfg(test)]
 mod tests {
-    use super::frame_plan;
+    use super::{frame_plan, normalize_layout};
+    use crate::draw::BarLayout;
+
+    #[test]
+    fn hitboxes_normalize_by_full_scale() {
+        // Logical box (10,20)-(110,220) rasterized at bar_scale 1.25 ×
+        // supersample 2 = 2.5 must come back in logical pixels.
+        let mut layout = BarLayout {
+            module_boxes: vec![(3, 25, 50, 275, 550)],
+            tray_boxes: vec![(3, 25, 275, 0)],
+            bluetooth_boxes: vec![(25, 275)],
+        };
+        normalize_layout(&mut layout, 2.5);
+        assert_eq!(layout.module_boxes, vec![(3, 10, 20, 110, 220)]);
+        assert_eq!(layout.tray_boxes, vec![(3, 10, 110, 0)]);
+        assert_eq!(layout.bluetooth_boxes, vec![(10, 110)]);
+
+        // Scale 1.0 is a no-op.
+        let mut layout = BarLayout {
+            module_boxes: vec![(0, 1, 2, 3, 4)],
+            ..Default::default()
+        };
+        normalize_layout(&mut layout, 1.0);
+        assert_eq!(layout.module_boxes, vec![(0, 1, 2, 3, 4)]);
+    }
 
     #[test]
     fn busy_bar_waits_for_release_then_draws() {
