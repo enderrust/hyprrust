@@ -1208,6 +1208,7 @@ pub(crate) fn create_bar(
     layer.set_margin(top, right, bottom, left);
     layer.set_exclusive_zone(state.config.bar.exclusive_zone as i32);
     layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
+    let empty_region = compositor.create_region(qh, ());
     state.bars.push(BarSurface {
         id: output_id,
         surface: Some(surface),
@@ -1224,6 +1225,8 @@ pub(crate) fn create_bar(
         fractional,
         viewport,
         config_override,
+        hidden_applied: false,
+        empty_region: Some(empty_region),
     });
     if let Some(surface) = state.bars.last().and_then(|b| b.surface.as_ref()) {
         surface.commit();

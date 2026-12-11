@@ -255,6 +255,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             layout: workspace.layout,
             active_by_monitor: workspace.active_by_monitor,
             occupied_by_monitor: workspace.occupied_by_monitor,
+            fullscreen_by_monitor: workspace.fullscreen_by_monitor,
             monitor: workspace_monitor,
         },
         commands: crate::state::CommandState {

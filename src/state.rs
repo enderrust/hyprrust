@@ -60,6 +60,10 @@ pub(crate) struct BarSurface {
     pub(crate) viewport: Option<wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport>,
     /// Merged per-output config when a `[[output]]` override matches.
     pub(crate) config_override: Option<std::rc::Rc<crate::config::Config>>,
+    /// True while fullscreen auto-hide has blanked this bar.
+    pub(crate) hidden_applied: bool,
+    /// Empty input region applied while hidden (created at bar creation).
+    pub(crate) empty_region: Option<wl_region::WlRegion>,
 }
 /// User data marking the panel's layer surface and buffers.
 pub(crate) struct PanelRole;
@@ -84,6 +88,7 @@ pub(crate) struct WorkspaceState {
     pub(crate) layout: String,
     pub(crate) active_by_monitor: std::collections::HashMap<String, String>,
     pub(crate) occupied_by_monitor: std::collections::HashMap<String, Vec<String>>,
+    pub(crate) fullscreen_by_monitor: std::collections::HashMap<String, bool>,
     pub(crate) monitor: WorkspaceMonitor,
 }
 

@@ -23,6 +23,7 @@ radius = 0
 layer = "overlay"
 exclusive_zone = 48
 supersample = 2
+auto_hide_fullscreen = true
 background = "#00000000"
 border_width = 0
 border_color = "#00000000"

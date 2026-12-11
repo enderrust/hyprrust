@@ -220,6 +220,10 @@ pub struct BarConfig {
     /// native resolution; 2 looks noticeably smoother on 1x displays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supersample: Option<u32>,
+    /// Hide this bar while a fullscreen window is active on its output
+    /// (games/video), releasing the exclusive zone meanwhile.
+    #[serde(default)]
+    pub auto_hide_fullscreen: bool,
 }
 
 impl Default for BarConfig {
@@ -241,6 +245,7 @@ impl Default for BarConfig {
             border_width: 0,
             border_color: Color::new(0, 0, 0, 0),
             supersample: None,
+            auto_hide_fullscreen: false,
         }
     }
 }

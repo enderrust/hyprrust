@@ -47,6 +47,7 @@ The file is checked once per second while the bar runs.
 | `border_width` | integer | `0` | Border thickness |
 | `border_color` | color | `#00000000` | Border color |
 | `supersample` | integer (1–4) | `1` | Rasterize bar buffers at this multiple of the output scale; the compositor downscales, which smooths edges on 1x displays. Costs more per redraw, nothing at idle |
+| `auto_hide_fullscreen` | bool | `false` | Hide the bar (and release its exclusive zone) while a fullscreen window is active on its output |
 
 The tested Hyprland version needs `overlay` for the bar to receive pointer
 input.
