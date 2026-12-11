@@ -540,7 +540,7 @@ mod tests {
 [Desktop Entry]\nType=Application\nName=Firefox\nGenericName=Web Browser\nKeywords=web;internet;\nExec=firefox %u\nTerminal=false\n";
         let parsed = parse_desktop(text).unwrap();
         assert_eq!(parsed.name, "Firefox");
-        assert_eq!(parsed.generic, "Web Browser");
+        assert_eq!(parsed.generic_lc, "web browser");
         assert_eq!(parsed.argv, vec!["firefox"]);
 
         let hidden = text.replace("Terminal=false", "NoDisplay=true");
