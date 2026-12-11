@@ -515,3 +515,12 @@ Starter templates live in `examples/widgets/` (`blank`, `scaffold`,
 - `hyprrust widget init <blank|scaffold|prebuilt> <path>` — copy a template.
 - `hyprrust check [config]` — validate config + widgets without Wayland.
 - `hyprrust --preview <out.png> [config]` — render the bar offscreen to PNG.
+- `hyprrust toggle-popup <name>` — tell the already-running bar to open
+  a popup (or close it when already open) over a Unix socket in
+  `$XDG_RUNTIME_DIR/hyprrust.sock` (override: `$HYPRRUST_IPC_SOCK`).
+  For compositor keybinds, e.g. Hyprland:
+
+  ```ini
+  bind = SUPER, SPACE, exec, hyprrust toggle-popup launcher
+  bind = SUPER, C, exec, hyprrust toggle-popup dashboard
+  ```

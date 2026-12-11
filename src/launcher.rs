@@ -429,38 +429,79 @@ pub(crate) fn tokenize_exec(exec: &str) -> Vec<String> {
         .collect()
 }
 
+/// Fuzzy subsequence score: every query char must appear in order in
+/// `text` (both already lowercased). Match = 1pt, plus 3pt when the
+/// match is consecutive with the previous one or starts a word
+/// (first char or after a non-alphanumeric). `None` when not a
+/// subsequence. Deterministic; higher is better.
+fn fuzzy_score(query: &str, text: &str) -> Option<i32> {
+    let mut score = 0;
+    let mut needed = query.chars();
+    let mut current = needed.next()?;
+    let mut prev_matched = false;
+    let mut prev_boundary = true;
+    for ch in text.chars() {
+        if ch == current {
+            score += 1;
+            if prev_boundary {
+                score += 3;
+            }
+            if prev_matched {
+                score += 3;
+            }
+            prev_matched = true;
+            match needed.next() {
+                Some(next) => current = next,
+                None => return Some(score),
+            }
+        } else {
+            prev_matched = false;
+        }
+        prev_boundary = !ch.is_alphanumeric();
+    }
+    None
+}
+
 /// Filtered entries for `query`, ranked: name prefix, word prefix,
-/// name substring, generic/keywords substring. Input order (name
-/// sorted at scan time) breaks ties within a rank.
+/// name substring, generic/keywords substring, then fuzzy
+/// subsequence on the name, then fuzzy on generic/keywords. Input
+/// order (name-sorted at scan time) breaks rank ties; fuzzy score
+/// breaks ties within the fuzzy ranks.
 pub(crate) fn filter_apps<'a>(apps: &'a [AppEntry], query: &str) -> Vec<&'a AppEntry> {
     let query = query.to_lowercase();
     if query.is_empty() {
         return apps.iter().collect();
     }
-    let rank = |entry: &AppEntry| -> Option<u8> {
+    let rank = |entry: &AppEntry| -> Option<(u8, i32)> {
         let name = entry.name.to_lowercase();
         if name.starts_with(&query) {
-            return Some(0);
+            return Some((0, 0));
         }
         if name.split_whitespace().any(|w| w.starts_with(&query)) {
-            return Some(1);
+            return Some((1, 0));
         }
         if name.contains(&query) {
-            return Some(2);
+            return Some((2, 0));
         }
-        if entry.generic.to_lowercase().contains(&query)
-            || entry.keywords.to_lowercase().contains(&query)
-        {
-            return Some(3);
+        let generic = entry.generic.to_lowercase();
+        let keywords = entry.keywords.to_lowercase();
+        if generic.contains(&query) || keywords.contains(&query) {
+            return Some((3, 0));
         }
-        None
+        if let Some(score) = fuzzy_score(&query, &name) {
+            return Some((4, score));
+        }
+        let score = fuzzy_score(&query, &generic)
+            .max(fuzzy_score(&query, &keywords))
+            .unwrap_or(i32::MIN);
+        (score != i32::MIN).then_some((5, score))
     };
-    let mut ranked: Vec<(u8, &AppEntry)> = apps
+    let mut ranked: Vec<(u8, i32, &AppEntry)> = apps
         .iter()
-        .filter_map(|e| rank(e).map(|r| (r, e)))
+        .filter_map(|e| rank(e).map(|(r, score)| (r, score, e)))
         .collect();
-    ranked.sort_by_key(|(r, _)| *r);
-    ranked.into_iter().map(|(_, e)| e).collect()
+    ranked.sort_by_key(|(r, score, _)| (*r, -score));
+    ranked.into_iter().map(|(_, _, e)| e).collect()
 }
 
 #[cfg(test)]
@@ -517,6 +558,41 @@ mod tests {
         assert_eq!(names, vec!["Mail Client", "Zebra Mail", "Other"]);
         assert_eq!(filter_apps(&apps, "").len(), 3);
         assert!(filter_apps(&apps, "nope").is_empty());
+    }
+
+    #[test]
+    fn fuzzy_fallback_ranks_below_substring() {
+        assert_eq!(fuzzy_score("kty", "kitty"), Some(6));
+        assert_eq!(fuzzy_score("xyz", "kitty"), None);
+        assert_eq!(fuzzy_score("fb", "firefox browser"), Some(8));
+
+        let apps = vec![
+            entry("Kitty", "", ""),
+            entry("Kettle", "", ""),
+            entry("Other", "kitty clone", ""),
+        ];
+        // "kty" is no substring anywhere: fuzzy name match wins,
+        // generic fuzzy ranks below it.
+        let names: Vec<&str> = filter_apps(&apps, "kty")
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["Kitty", "Other"]);
+
+        // A real substring match still outranks every fuzzy match.
+        let names: Vec<&str> = filter_apps(&apps, "kit")
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(names[0], "Kitty");
+
+        // Better fuzzy score (word-initial) beats scan order.
+        let apps = vec![entry("Keyboard", "", ""), entry("Key Bindings", "", "")];
+        let names: Vec<&str> = filter_apps(&apps, "kb")
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["Key Bindings", "Keyboard"]);
     }
 
     #[test]

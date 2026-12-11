@@ -24,6 +24,7 @@ mod dbus;
 mod dbus_fixtures;
 mod draw;
 mod hypr;
+mod ipc;
 mod launcher;
 mod layout;
 mod metrics;
@@ -104,6 +105,19 @@ fn main() -> Result<(), Box<dyn Error>> {
                 std::fs::write(dest, content)?;
                 println!("wrote {dest}");
                 return Ok(());
+            }
+            Some("toggle-popup") => {
+                let Some(name) = args.get(2) else {
+                    eprintln!("usage: hyprrust toggle-popup <popup>");
+                    std::process::exit(2);
+                };
+                return match crate::ipc::send(&format!("toggle:{name}")) {
+                    Ok(()) => Ok(()),
+                    Err(error) => {
+                        eprintln!("Hyprrust: cannot reach running bar: {error}");
+                        std::process::exit(1);
+                    }
+                };
             }
             Some("--preview") => {
                 let Some(out) = args.get(2) else {
