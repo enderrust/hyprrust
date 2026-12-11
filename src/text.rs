@@ -419,7 +419,7 @@ impl TextRenderer {
         // storm on the next frame.
         if self.fits.len() >= MAX_FITS {
             self.fits.retain({
-                let mut kept = 0;
+                let mut kept: usize = 0;
                 move |_, _| {
                     kept += 1;
                     kept.is_multiple_of(2)
