@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-11
+
 - Fix launcher/panel keyboard: wl_keyboard delivers raw evdev
   keycodes, but the handler assumed evdev+8 — every key typed the
   wrong character (a→u, s→i, d→o) and several keys did nothing.
