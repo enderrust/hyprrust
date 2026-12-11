@@ -153,6 +153,11 @@ pub(crate) struct DbusMonitor {
     system: Option<crate::system::SystemBus>,
     bluetooth: BluetoothState,
     pub(crate) notif_owned: bool,
+    /// True when we own `org.kde.StatusNotifierWatcher` (queued
+    /// RequestName granted immediately or later via NameAcquired).
+    pub(crate) watcher_owned: bool,
+    /// True once a StatusNotifier host (us) registered with the watcher.
+    pub(crate) tray_host_registered: bool,
     /// Notification DND flag (see `toggle_notifications_silent`).
     pub(crate) silent: bool,
     pub(crate) notif_entries: Vec<NotifEntry>,
@@ -184,7 +189,8 @@ impl DbusMonitor {
         }
 
         let deadline = Instant::now() + RECONNECT_BUDGET;
-        let (session, session_monitor, notif_owned) = open_session_buses(needs, deadline);
+        let (session, session_monitor, notif_owned, watcher_owned) =
+            open_session_buses(needs, deadline);
 
         let (system, bluetooth) = if needs.bluetooth || needs.network {
             match crate::system::open_system(needs, deadline) {
@@ -207,6 +213,8 @@ impl DbusMonitor {
             system_retry: Instant::now() + Duration::from_secs(5),
             bluetooth,
             notif_owned,
+            watcher_owned,
+            tray_host_registered: false,
             silent: false,
             notif_entries: Vec::new(),
             next_notif_id: 1,
@@ -260,12 +268,14 @@ impl DbusMonitor {
         let deadline = now + RECONNECT_BUDGET;
         let wants_session = self.needs.notifications || self.needs.media || self.needs.tray;
         if wants_session && self.session.is_none() && now >= self.session_retry {
-            let (session, monitor_bus, owned) = open_session_buses(self.needs, deadline);
+            let (session, monitor_bus, owned, watcher_owned) =
+                open_session_buses(self.needs, deadline);
             if session.is_some() || monitor_bus.is_some() {
                 eprintln!("Hyprrust: session bus reconnected.");
                 self.session = session;
                 self.session_monitor = monitor_bus;
                 self.notif_owned = owned;
+                self.watcher_owned = watcher_owned;
                 if self.needs.media {
                     self.enumerate_players();
                 }
@@ -360,6 +370,9 @@ impl DbusMonitor {
         if dead {
             eprintln!("Hyprrust: session bus closed; will reconnect.");
             self.session = None;
+            self.notif_owned = false;
+            self.watcher_owned = false;
+            self.tray_host_registered = false;
             self.session_retry = Instant::now() + Duration::from_secs(5);
             self.notif_entries.clear();
             self.media_players.clear();
@@ -573,10 +586,14 @@ pub(crate) fn add_match(rule: &str) -> Call<'static> {
 /// well-known name.
 /// Opens the normal session bus (notification server name, MPRIS/tray
 /// matches) plus the monitor-mode fallback when the name is taken.
-fn open_session_buses(needs: BusNeeds, deadline: Instant) -> (Option<Bus>, Option<Bus>, bool) {
+fn open_session_buses(
+    needs: BusNeeds,
+    deadline: Instant,
+) -> (Option<Bus>, Option<Bus>, bool, bool) {
     let mut session = None;
     let mut session_monitor = None;
     let mut notif_owned = false;
+    let mut watcher_owned = false;
 
     if needs.notifications || needs.media || needs.tray {
         match Bus::open(&session_addresses()) {
@@ -593,6 +610,11 @@ fn open_session_buses(needs: BusNeeds, deadline: Instant) -> (Option<Bus>, Optio
                     }
                 }
                 if needs.tray {
+                    // Queue for the watcher name: granted immediately on a
+                    // fresh session, or later via NameAcquired when the
+                    // previous watcher exits (handled in session.rs).
+                    watcher_owned =
+                        request_name(&mut bus, "org.kde.StatusNotifierWatcher", deadline);
                     for rule in [
                         "type='signal',interface='org.kde.StatusNotifierWatcher',member='StatusNotifierItemRegistered'",
                         "type='signal',interface='org.kde.StatusNotifierWatcher',member='StatusNotifierItemUnregistered'",
@@ -627,7 +649,7 @@ fn open_session_buses(needs: BusNeeds, deadline: Instant) -> (Option<Bus>, Optio
         }
     }
 
-    (session, session_monitor, notif_owned)
+    (session, session_monitor, notif_owned, watcher_owned)
 }
 
 fn open_session_monitor(deadline: Instant) -> io::Result<Bus> {
