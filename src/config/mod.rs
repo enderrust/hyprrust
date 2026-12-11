@@ -804,6 +804,8 @@ pub struct OutputOverride {
     pub background: Option<Color>,
     pub border_width: Option<u32>,
     pub border_color: Option<Color>,
+    /// Per-output wallpaper path; empty string disables wallpaper here.
+    pub wallpaper: Option<String>,
 }
 
 impl OutputOverride {
@@ -851,6 +853,15 @@ impl OutputOverride {
     }
 }
 
+/// Static wallpaper background layer. `path` is PNG or JPEG, resolved
+/// relative to the config file's directory (`~/` expands). Unset means
+/// no wallpaper surface.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct WallpaperConfig {
+    pub path: Option<String>,
+}
+
 /// Filesystem roots for system sensors. Defaults are the standard Linux
 /// locations; override for containers, tests, or unusual systems.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -893,6 +904,8 @@ pub struct Config {
     pub max_volume: u32,
     #[serde(default)]
     pub sensors: SensorsConfig,
+    #[serde(default)]
+    pub wallpaper: WallpaperConfig,
     #[serde(rename = "output", default)]
     pub output_overrides: Vec<OutputOverride>,
     #[serde(rename = "popup", default)]
@@ -919,6 +932,7 @@ impl Default for Config {
             panel: PanelConfig::default(),
             max_volume: 100,
             sensors: SensorsConfig::default(),
+            wallpaper: WallpaperConfig::default(),
             output_overrides: Vec::new(),
             popups: Vec::new(),
             modules: default_modules(),
@@ -1147,6 +1161,30 @@ impl Config {
         }
     }
 
+    /// Resolves a wallpaper path value (absolute as-is, else relative
+    /// to the config file's directory; `~/` expands).
+    pub(crate) fn resolved_wallpaper(&self, raw: &str) -> PathBuf {
+        let path = PathBuf::from(theme::expand_tilde(raw.trim()));
+        if path.is_absolute() {
+            path
+        } else {
+            self.config_dir.join(path)
+        }
+    }
+
+    /// Wallpaper image for one output: the `[[output]] wallpaper`
+    /// override when set (empty disables it there), else `[wallpaper]`.
+    pub(crate) fn wallpaper_path_for(&self, output: &str) -> Option<PathBuf> {
+        let raw = self
+            .output_overrides
+            .iter()
+            .find(|o| o.name == output)
+            .and_then(|o| o.wallpaper.as_deref())
+            .map(str::trim)
+            .or_else(|| self.wallpaper.path.as_deref().map(str::trim))?;
+        (!raw.is_empty()).then(|| self.resolved_wallpaper(raw))
+    }
+
     /// Full config with this output's `[bar]` overrides applied, if any.
     pub(crate) fn for_output(&self, name: &str) -> Option<std::rc::Rc<Config>> {
         let ov = self.output_overrides.iter().find(|o| o.name == name)?;
@@ -1263,6 +1301,29 @@ impl Config {
             && !path.is_file()
         {
             return Err(format!("font.path does not exist: {}", path.display()));
+        }
+
+        if let Some(raw) = self.wallpaper.path.as_deref().map(str::trim)
+            && !raw.is_empty()
+        {
+            let path = self.resolved_wallpaper(raw);
+            if !path.is_file() {
+                return Err(format!("wallpaper.path does not exist: {}", path.display()));
+            }
+        }
+        for ov in &self.output_overrides {
+            if let Some(raw) = ov.wallpaper.as_deref().map(str::trim)
+                && !raw.is_empty()
+            {
+                let path = self.resolved_wallpaper(raw);
+                if !path.is_file() {
+                    return Err(format!(
+                        "output {} wallpaper does not exist: {}",
+                        ov.name,
+                        path.display()
+                    ));
+                }
+            }
         }
 
         self.panel.normalize();
