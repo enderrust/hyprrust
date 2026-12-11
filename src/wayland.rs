@@ -530,10 +530,14 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
         if key_state != WEnum::Value(wl_keyboard::KeyState::Pressed) || !state.panel.panel_open {
             return;
         }
-        // evdev keycodes + 8 (wl_keyboard uses evdev+8).
+        let is_launcher = matches!(
+            state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+            Some(crate::config::PopupSource::Launcher)
+        );
+        // wl_keyboard delivers raw evdev keycodes.
         match key {
-            9 => close_panel(state), // Esc
-            116 => {
+            1 => close_panel(state), // Esc
+            108 => {
                 // Down
                 let max = crate::panel::panel_row_count(state);
                 if max > 0 {
@@ -541,12 +545,12 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                     state.panel.panel_dirty = true;
                 }
             }
-            111 => {
+            103 => {
                 // Up
                 state.panel.selected_row = state.panel.selected_row.saturating_sub(1);
                 state.panel.panel_dirty = true;
             }
-            36 | 104 => {
+            28 | 96 => {
                 // Enter / KP Enter
                 let row = state.panel.selected_row;
                 if state.panel.popup_name == "__tray_menu" {
@@ -572,10 +576,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                     run_action(state, &action, None, qh);
                 }
             }
-            10..=18 => {
+            2..=10 if !is_launcher => {
                 // Digit keys 1-9: invoke that notification action.
+                // (Launcher typing falls through to the catch-all.)
                 let row = state.panel.selected_row;
-                let action_idx = (key - 10) as usize;
+                let action_idx = (key - 2) as usize;
                 if matches!(
                     state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
                     Some(crate::config::PopupSource::Notifications)
@@ -593,7 +598,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                     state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
                     Some(crate::config::PopupSource::Launcher)
                 ) {
-                    if key == 22 {
+                    if key == 14 {
                         crate::launcher::type_char(state, None);
                     } else if let Some(c) = crate::launcher::key_char(key) {
                         crate::launcher::type_char(state, Some(c));
