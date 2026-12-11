@@ -134,6 +134,8 @@ pub(crate) struct PanelState {
     pub(crate) panel_close_deadline: Option<Instant>,
     /// True after a click closes the panel; hover cannot reopen until leave.
     pub(crate) hover_suppressed: bool,
+    /// Pending hover-open popup (name, module, deadline) awaiting its delay.
+    pub(crate) hover_pending: Option<(String, usize, Instant)>,
     /// Empty region applied to the panel while it is closed, so it takes no input.
     pub(crate) panel_input_region: Option<wl_region::WlRegion>,
 }

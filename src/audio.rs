@@ -158,6 +158,7 @@ pub(crate) enum AudioCmd {
     ToggleMute,
     AdjustSource(i32),
     ToggleSourceMute,
+    SetMax(u32),
 }
 
 const VOLUME_NORMAL: u32 = 65_536;
@@ -170,10 +171,13 @@ const PA_FLAG_NOAUTOSPAWN: u32 = 0x0001;
 
 /// Starts the worker. The sender is returned immediately; if connecting
 /// fails the shared snapshot simply stays unavailable.
-pub(crate) fn start(shared: Arc<Mutex<AudioInfo>>) -> Option<mpsc::Sender<AudioCmd>> {
+pub(crate) fn start(
+    shared: Arc<Mutex<AudioInfo>>,
+    max_volume: u32,
+) -> Option<mpsc::Sender<AudioCmd>> {
     let (tx, rx) = mpsc::channel::<AudioCmd>();
     std::thread::spawn(move || {
-        unsafe { run(shared, rx) };
+        unsafe { run(shared, rx, max_volume) };
     });
     Some(tx)
 }
@@ -284,7 +288,7 @@ fn unref(op: *mut PaOperation) {
     }
 }
 
-unsafe fn run(shared: Arc<Mutex<AudioInfo>>, rx: mpsc::Receiver<AudioCmd>) {
+unsafe fn run(shared: Arc<Mutex<AudioInfo>>, rx: mpsc::Receiver<AudioCmd>, mut max_volume: u32) {
     let mainloop = unsafe { pa_mainloop_new() };
     if mainloop.is_null() {
         return;
@@ -347,7 +351,7 @@ unsafe fn run(shared: Arc<Mutex<AudioInfo>>, rx: mpsc::Receiver<AudioCmd>) {
             match cmd {
                 AudioCmd::Adjust(delta) => {
                     if local_index != u32::MAX {
-                        let pct = (local_pct as i32 + delta).clamp(0, 100) as u32;
+                        let pct = (local_pct as i32 + delta).clamp(0, max_volume as i32) as u32;
                         let vol = volume_for(pct, local_channels);
                         unref(unsafe {
                             pa_context_set_sink_volume_by_index(
@@ -359,6 +363,9 @@ unsafe fn run(shared: Arc<Mutex<AudioInfo>>, rx: mpsc::Receiver<AudioCmd>) {
                             )
                         });
                     }
+                }
+                AudioCmd::SetMax(max) => {
+                    max_volume = max.clamp(100, 150);
                 }
                 AudioCmd::ToggleMute => {
                     if local_index != u32::MAX {
@@ -375,7 +382,7 @@ unsafe fn run(shared: Arc<Mutex<AudioInfo>>, rx: mpsc::Receiver<AudioCmd>) {
                 }
                 AudioCmd::AdjustSource(delta) => {
                     if src_index != u32::MAX {
-                        let pct = (src_pct as i32 + delta).clamp(0, 100) as u32;
+                        let pct = (src_pct as i32 + delta).clamp(0, max_volume as i32) as u32;
                         let vol = volume_for(pct, src_channels);
                         unref(unsafe {
                             pa_context_set_source_volume_by_index(

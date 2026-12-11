@@ -231,6 +231,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             animation_deadline: None,
             panel_close_deadline: None,
             hover_suppressed: false,
+            hover_pending: None,
             panel_input_region: None,
         },
         input: crate::state::InputState {
@@ -313,7 +314,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .iter()
         .any(|p| matches!(p.source.trim(), "volume" | "control"))
     {
-        state.audio_sender = crate::audio::start(state.audio.clone());
+        state.audio_sender = crate::audio::start(state.audio.clone(), state.config.max_volume);
     }
 
     queue.roundtrip(&mut state)?;
