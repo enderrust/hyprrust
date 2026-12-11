@@ -503,6 +503,9 @@ pub struct PopupConfig {
     pub today_format: Option<String>,
     /// Clipboard: history entries kept (default 50, clamped 1..=500).
     pub max_clips: Option<usize>,
+    /// Wallpaper chooser: directories scanned for images. Unset uses
+    /// the current wallpaper's directory (or `~/Pictures/Wallpapers`).
+    pub wallpaper_dirs: Option<Vec<String>>,
     /// Control center: row keys in display order (any subset/order).
     /// Keys: volume, volume-down, volume-up, brightness,
     /// brightness-down, brightness-up, wifi, bluetooth, idle,
@@ -542,6 +545,7 @@ pub(crate) enum PopupSource<'a> {
     Launcher,
     Clipboard,
     Network,
+    Wallpaper,
 }
 
 /// One bar module. Order in the file is render order inside its zone.
@@ -1140,6 +1144,8 @@ impl Config {
                 PopupSource::Clipboard
             } else if source == "network" {
                 PopupSource::Network
+            } else if source == "wallpaper" {
+                PopupSource::Wallpaper
             } else if let Some(command) = source.strip_prefix("exec:") {
                 PopupSource::Exec(command.trim())
             } else {
@@ -1157,6 +1163,7 @@ impl Config {
             "launcher" => Some((&self.panel, PopupSource::Launcher)),
             "clipboard" => Some((&self.panel, PopupSource::Clipboard)),
             "network" => Some((&self.panel, PopupSource::Network)),
+            "wallpaper" => Some((&self.panel, PopupSource::Wallpaper)),
             _ => None,
         }
     }
@@ -1363,10 +1370,11 @@ impl Config {
                 && source != "launcher"
                 && source != "clipboard"
                 && source != "network"
+                && source != "wallpaper"
                 && !source.starts_with("exec:")
             {
                 return Err(format!(
-                    "popup {} has unknown source {:?}; use bluetooth, exec:<command>, static, media, volume, brightness, calendar, control, launcher, clipboard, network, or notifications",
+                    "popup {} has unknown source {:?}; use bluetooth, exec:<command>, static, media, volume, brightness, calendar, control, launcher, clipboard, network, wallpaper, or notifications",
                     popup.name, popup.source
                 ));
             }

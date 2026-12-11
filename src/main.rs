@@ -319,6 +319,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         network_rows: Vec::new(),
         network_aps: Vec::new(),
         network_password: None,
+        wallpaper_menu_rows: Vec::new(),
+        wallpaper_menu_paths: Vec::new(),
         osd_volume: None,
         osd_brightness: None,
         media_rows: Vec::new(),

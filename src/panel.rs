@@ -122,6 +122,48 @@ pub(crate) fn network_activate(state: &mut State, row: usize) {
     }
 }
 
+/// Directories for the wallpaper chooser popup: the popup's
+/// `wallpaper_dirs` when configured, else the defaults.
+fn wallpaper_choice_dirs(state: &State, name: &str) -> Vec<std::path::PathBuf> {
+    if let Some(dirs) = state
+        .config
+        .popup_spec(name)
+        .and_then(|spec| spec.wallpaper_dirs.as_ref())
+    {
+        return dirs
+            .iter()
+            .map(|d| {
+                let path = std::path::PathBuf::from(crate::config::theme::expand_tilde(d.trim()));
+                if path.is_absolute() {
+                    path
+                } else {
+                    state.config.config_dir.join(path)
+                }
+            })
+            .collect();
+    }
+    crate::wallpaper::default_wallpaper_dirs(&state.config)
+}
+
+/// Activates a wallpaper chooser row: persists the choice to the
+/// config file and forces a reload so the new image applies live.
+/// Returns true on success (panel then closes).
+pub(crate) fn wallpaper_activate(state: &mut State, row: usize) -> bool {
+    let Some(path) = state.wallpaper_menu_paths.get(row).cloned() else {
+        return false;
+    };
+    match crate::wallpaper::set_wallpaper_in_config(&state.config_path, &path) {
+        Ok(()) => {
+            state.config_mtime = None;
+            true
+        }
+        Err(error) => {
+            eprintln!("Hyprrust: wallpaper choice failed: {error}");
+            false
+        }
+    }
+}
+
 /// Types one password character (`None` = backspace) capped at the
 /// WPA passphrase maximum. Returns true when the entry changed.
 pub(crate) fn network_type_char(state: &mut State, ch: Option<char>) -> bool {
@@ -347,6 +389,7 @@ fn active_rows(state: &State) -> &[String] {
         Some(PopupSource::Launcher) => &state.launcher.rows,
         Some(PopupSource::Clipboard) => &state.clipboard.rows,
         Some(PopupSource::Network) => &state.network_rows,
+        Some(PopupSource::Wallpaper) => &state.wallpaper_menu_rows,
         _ => &state.bluetooth_devices,
     }
 }
@@ -870,11 +913,12 @@ pub(crate) fn open_popup(
         // box was not recorded for some reason. OSD popups (volume,
         // brightness) have no trigger module by design.
         let osd = matches!(name, "volume" | "brightness");
-        // Keybind-only popups (clipboard history, Wi-Fi networks) have no
-        // trigger module by design; they anchor at the bar edge like OSDs.
+        // Keybind-only popups (clipboard history, Wi-Fi networks,
+        // wallpaper chooser) have no trigger module by design; they
+        // anchor at the bar edge like OSDs.
         let keybound_only = matches!(
             state.config.popup(name).map(|(_, s)| s),
-            Some(PopupSource::Clipboard | PopupSource::Network)
+            Some(PopupSource::Clipboard | PopupSource::Network | PopupSource::Wallpaper)
         );
         if !osd
             && !keybound_only
@@ -941,6 +985,19 @@ pub(crate) fn open_popup(
                 }
                 // Row 0 is the header; start on the first access point.
                 state.panel.selected_row = usize::from(state.network_rows.len() > 1);
+            }
+            PopupSource::Wallpaper => {
+                let dirs = wallpaper_choice_dirs(state, name);
+                state.wallpaper_menu_paths = crate::wallpaper::scan_wallpapers(&dirs);
+                state.wallpaper_menu_rows = state
+                    .wallpaper_menu_paths
+                    .iter()
+                    .map(|p| {
+                        p.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| p.display().to_string())
+                    })
+                    .collect();
             }
             _ => {}
         }
