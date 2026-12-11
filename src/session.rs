@@ -140,6 +140,30 @@ impl DbusMonitor {
                         message.kind == wire::METHOD_RETURN
                             && self.apply_tray_menu_reply(&key, parent, message)
                     }
+                    Some(SessionPending::TrayActivate(key, x, y)) => {
+                        // No Activate method (e.g. Steam's ayatana item):
+                        // fall back to SecondaryActivate.
+                        if message.kind == wire::ERROR {
+                            let target = self
+                                .tray_entries
+                                .iter()
+                                .find(|e| e.key == key)
+                                .map(|e| (e.service.clone(), e.path.clone()));
+                            if let Some((dest, path)) = target
+                                && let Some(bus) = self.session.as_mut()
+                            {
+                                let _ = bus.call(&Call {
+                                    destination: &dest,
+                                    path: &path,
+                                    interface: "org.kde.StatusNotifierItem",
+                                    member: "SecondaryActivate",
+                                    signature: "ii",
+                                    body: wire::body_two_i32(x, y),
+                                });
+                            }
+                        }
+                        false
+                    }
                     Some(SessionPending::TrayList) => {
                         if message.kind != wire::METHOD_RETURN {
                             false
@@ -775,17 +799,23 @@ impl DbusMonitor {
             return;
         };
         let (dest, path) = (entry.service.clone(), entry.path.clone());
+        let key = entry.key.clone();
         let Some(bus) = self.session.as_mut() else {
             return;
         };
-        let _ = bus.call(&Call {
+        if let Ok(serial) = bus.call(&Call {
             destination: &dest,
             path: &path,
             interface: "org.kde.StatusNotifierItem",
             member: "Activate",
             signature: "ii",
             body: wire::body_two_i32(x, y),
-        });
+        }) {
+            self.session_pending.insert(
+                serial,
+                (SessionPending::TrayActivate(key, x, y), Instant::now()),
+            );
+        }
     }
 
     pub(crate) fn tray_scroll(&mut self, index: usize, delta: i32, orientation: &str) {

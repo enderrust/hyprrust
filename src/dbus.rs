@@ -124,6 +124,9 @@ pub(crate) enum SessionPending {
     TrayInfo(String),
     TrayMenu(String, i32),
     TrayList,
+    /// A tray `Activate` awaiting its reply; on error we retry with
+    /// `SecondaryActivate` (ayatana items like Steam lack `Activate`).
+    TrayActivate(String, i32, i32),
 }
 
 /// Snapshot of BlueZ adapter and connected-device state.
