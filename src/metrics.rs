@@ -366,7 +366,20 @@ pub(crate) struct MetricPaths {
     battery_key: Option<(String, String)>,
     backlight: Option<(String, PathBuf)>,
     gpu: Option<(String, PathBuf)>,
+    /// Negative-cache deadlines: absent hardware is rescanned at most
+    /// once a minute instead of every slow tick forever.
+    thermal_retry: Option<std::time::Instant>,
+    battery_retry: Option<std::time::Instant>,
+    backlight_retry: Option<std::time::Instant>,
+    gpu_retry: Option<std::time::Instant>,
     pub(crate) sensors: crate::config::SensorsConfig,
+}
+
+/// How long a failed hardware scan is remembered before rescanning.
+const SCAN_RETRY: Duration = Duration::from_secs(60);
+
+fn retry_pending(retry: Option<std::time::Instant>) -> bool {
+    retry.is_some_and(|at| std::time::Instant::now() < at)
 }
 
 impl MetricPaths {
@@ -454,7 +467,7 @@ pub(crate) fn sample_metrics(
         temp: if !needs.temp {
             None
         } else if tick.is_multiple_of(SLOW_METRIC_TICKS) || tick == 1 {
-            temperature_celsius(&mut paths.thermal, &paths.sensors.thermal_dir)
+            temperature_celsius(paths)
         } else {
             previous.temp
         },
@@ -553,17 +566,23 @@ fn cpu_percent(previous: (u64, u64), current: (u64, u64)) -> Option<u8> {
 /// Prefers a package/CPU thermal zone (`x86_pkg_temp`, `k10temp`, or a zone
 /// whose type mentions `cpu`). If none is present, uses the hottest zone so
 /// the metric still works on other hardware. Missing zones return `None`.
-fn temperature_celsius(cache: &mut Option<Vec<(PathBuf, bool)>>, root: &str) -> Option<u32> {
-    if let Some(zones) = cache.as_ref() {
+fn temperature_celsius(paths: &mut MetricPaths) -> Option<u32> {
+    if let Some(zones) = paths.thermal.as_ref() {
         if let Some(degrees) = read_thermal(zones) {
             return Some(degrees);
         }
-        *cache = None;
+        paths.thermal = None;
     }
-
-    let zones = scan_thermal_zones(root)?;
+    if retry_pending(paths.thermal_retry) {
+        return None;
+    }
+    let Some(zones) = scan_thermal_zones(&paths.sensors.thermal_dir) else {
+        paths.thermal_retry = Some(std::time::Instant::now() + SCAN_RETRY);
+        return None;
+    };
     let degrees = read_thermal(&zones);
-    *cache = Some(zones);
+    paths.thermal = Some(zones);
+    paths.thermal_retry = None;
     degrees
 }
 
@@ -644,11 +663,18 @@ fn battery_percent(paths: &mut MetricPaths, needs: &MetricNeeds) -> Option<u8> {
     {
         return Some(capacity);
     }
-    let path = scan_battery(
+    if retry_pending(paths.battery_retry) {
+        return None;
+    }
+    let Some(path) = scan_battery(
         &paths.sensors.power_supply_dir,
         &needs.battery_scope,
         needs.battery_device.as_deref(),
-    )?;
+    ) else {
+        paths.battery_retry = Some(std::time::Instant::now() + SCAN_RETRY);
+        return None;
+    };
+    paths.battery_retry = None;
     let capacity = read_battery(&path);
     paths.battery = Some(path);
     paths.battery_key = Some(key);
@@ -794,7 +820,14 @@ fn resolve_backlight(paths: &mut MetricPaths, device: Option<&str>) -> Option<Pa
     {
         return Some(path.clone());
     }
-    let path = scan_backlight(&paths.sensors.backlight_dir, device)?;
+    if retry_pending(paths.backlight_retry) {
+        return None;
+    }
+    let Some(path) = scan_backlight(&paths.sensors.backlight_dir, device) else {
+        paths.backlight_retry = Some(std::time::Instant::now() + SCAN_RETRY);
+        return None;
+    };
+    paths.backlight_retry = None;
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -810,7 +843,14 @@ fn gpu_percent(paths: &mut MetricPaths, needs: &MetricNeeds) -> Option<u32> {
     let path = match &paths.gpu {
         Some((name, p)) if *name == want => p.clone(),
         _ => {
-            let found = scan_gpu(&paths.sensors.drm_dir, needs.gpu_device.as_deref())?;
+            if retry_pending(paths.gpu_retry) {
+                return None;
+            }
+            let Some(found) = scan_gpu(&paths.sensors.drm_dir, needs.gpu_device.as_deref()) else {
+                paths.gpu_retry = Some(std::time::Instant::now() + SCAN_RETRY);
+                return None;
+            };
+            paths.gpu_retry = None;
             let name = found
                 .file_name()
                 .and_then(|n| n.to_str())

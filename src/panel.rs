@@ -16,6 +16,11 @@ use crate::{
 
 /// Replaces row placeholders in a popup template.
 pub(crate) fn fill_row(template: &str, row: &str, index: usize) -> String {
+    // Fast path for the common pass-through templates (one allocation
+    // instead of three chained replaces).
+    if template == "{name}" || template == "{line}" {
+        return row.to_string();
+    }
     template
         .replace("{name}", row)
         .replace("{line}", row)

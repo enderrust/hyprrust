@@ -280,7 +280,14 @@ mod tests {
             .collect()
     }
 
-    fn png_with(width: u32, height: u32, depth: u8, color: u8, extra: &[u8], raw: &[u8]) -> Vec<u8> {
+    fn png_with(
+        width: u32,
+        height: u32,
+        depth: u8,
+        color: u8,
+        extra: &[u8],
+        raw: &[u8],
+    ) -> Vec<u8> {
         let compressed = miniz_oxide::deflate::compress_to_vec_zlib(raw, 6);
         let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
         let mut ihdr = Vec::new();
@@ -357,9 +364,13 @@ mod tests {
         let raw = [0u8, 0b1011_0010];
         let png = png_with(8, 1, 1, 0, &[], &raw);
         let (_, _, rgba) = decode_rgba(&png, 512).expect("gray decodes");
-        let grays: Vec<u8> = rgba.chunks_exact(4).map(|px| px[0]).collect();
+        let grays: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|px| px[0]).collect();
         assert_eq!(grays, vec![255, 0, 255, 255, 0, 0, 255, 0]);
-        assert!(rgba.chunks_exact(4).all(|px| px[0] == px[1] && px[1] == px[2] && px[3] == 255));
+        assert!(rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| px[0] == px[1] && px[1] == px[2] && px[3] == 255));
     }
 
     #[test]
