@@ -21,6 +21,9 @@ wayland-client = "0.31"
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols = { version = "0.32", default-features = false, features = ["client", "staging", "unstable"] }
 miniz_oxide = "0.8"
+# Wallpaper JPEG decode only (PNG stays on the hand-rolled decoder in
+# src/png.rs). Pure Rust, one dependency (zune-core).
+zune-jpeg = { version = "0.5.15", default-features = false, features = ["std"] }
 
 
 # The crate is published as hyprrust-bar (the plain name belongs to an

@@ -44,6 +44,7 @@ mod shm;
 mod state;
 mod system;
 mod text;
+mod wallpaper;
 mod wayland;
 mod widget;
 mod wire;
@@ -232,6 +233,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         seat: None,
         outputs: Vec::new(),
         bars: Vec::new(),
+        wallpapers: Vec::new(),
         next_output_id: 0,
         global_outputs: std::collections::HashMap::new(),
         pointer: None,
@@ -381,6 +383,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         if let Err(error) = crate::wayland::create_bar(&mut state, id, &qh) {
             eprintln!("Hyprrust: bar creation failed: {error}");
         }
+        if let Err(error) = crate::wayland::create_wallpaper(&mut state, id, &qh) {
+            eprintln!("Hyprrust: wallpaper creation failed: {error}");
+        }
     }
 
     let panel_surface = compositor.create_surface(&qh, ());
@@ -436,6 +441,17 @@ fn teardown(state: &mut State) {
     }
     if let Some(surface) = state.panel.panel_surface.take() {
         surface.destroy();
+    }
+    while let Some(layer) = state.wallpapers.pop() {
+        if let Some(buffer) = &layer.buffer {
+            buffer.proxy.destroy();
+        }
+        if let Some(layer_surface) = &layer.layer {
+            layer_surface.destroy();
+        }
+        if let Some(surface) = &layer.surface {
+            surface.destroy();
+        }
     }
     while let Some(bar) = state.bars.pop() {
         if let Some(buffer) = &bar.buffer {

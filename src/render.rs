@@ -52,7 +52,10 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         state.panel.panel_dirty = true;
     }
 
-    if !state.panel.panel_dirty && state.bars.iter().all(|b| !b.dirty) {
+    if !state.panel.panel_dirty
+        && state.bars.iter().all(|b| !b.dirty)
+        && state.wallpapers.iter().all(|w| !w.dirty)
+    {
         return Ok(());
     }
 
@@ -196,6 +199,43 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         state.bars[idx].released = false;
         state.bars[idx].dirty = false;
         state.bars[idx].layout = layout;
+    }
+
+    // Wallpapers draw only when created, reconfigured, or swapped —
+    // never on the bar's per-tick dirty fan-out.
+    for idx in 0..state.wallpapers.len() {
+        let wp = &state.wallpapers[idx];
+        if !wp.dirty || !wp.released || wp.buffer.is_none() || wp.surface.is_none() {
+            continue;
+        }
+        let Some(mut frame) = state.wallpapers[idx].frame.take() else {
+            continue;
+        };
+        let Some(mut buffer) = state.wallpapers[idx].buffer.take() else {
+            state.wallpapers[idx].frame = Some(frame);
+            continue;
+        };
+        let Some(surface) = state.wallpapers[idx].surface.clone() else {
+            state.wallpapers[idx].buffer = Some(buffer);
+            state.wallpapers[idx].frame = Some(frame);
+            continue;
+        };
+        crate::wallpaper::draw_frame(
+            &frame,
+            buffer.mapping.bytes_mut(),
+            buffer.width,
+            buffer.height,
+        );
+        frame.bgra.clear();
+        frame.bgra.shrink_to_fit();
+        surface.set_buffer_scale(state.output_scale(state.wallpapers[idx].id).max(1));
+        surface.attach(Some(&buffer.proxy), 0, 0);
+        surface.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
+        surface.commit();
+        state.wallpapers[idx].frame = Some(frame);
+        state.wallpapers[idx].buffer = Some(buffer);
+        state.wallpapers[idx].released = false;
+        state.wallpapers[idx].dirty = false;
     }
 
     // The panel follows its trigger module on whichever bar rendered it.

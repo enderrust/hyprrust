@@ -108,6 +108,12 @@ fn apply_config(state: &mut State, next: config::Config, qh: &wayland_client::Qu
         update_panel_margin(state);
     }
 
+    if old.wallpaper != state.config.wallpaper
+        || old.output_overrides != state.config.output_overrides
+    {
+        crate::wayland::reconcile_wallpapers(state, qh);
+    }
+
     if panel_changed {
         let panel = state
             .config

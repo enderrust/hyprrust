@@ -19,7 +19,10 @@ use crate::{
     config::{self, BarAlign, BarPosition, Config, LayerSetting},
     panel::{close_panel, open_popup},
     shm::{ShmBuffer, create_shm_buffer},
-    state::{APP_ID, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BarRole, BarSurface, PanelRole, State},
+    state::{
+        APP_ID, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BarRole, BarSurface, PanelRole, State,
+        WallpaperRole, WallpaperSurface,
+    },
 };
 
 /// Binds the globals Hyprrust needs as the registry advertises them.
@@ -146,6 +149,9 @@ impl Dispatch<wl_output::WlOutput, u32> for State {
                 out.done = true;
                 if let Err(error) = create_bar(state, *id, qh) {
                     eprintln!("Hyprrust: bar creation failed: {error}");
+                }
+                if let Err(error) = create_wallpaper(state, *id, qh) {
+                    eprintln!("Hyprrust: wallpaper creation failed: {error}");
                 }
                 crate::panel::update_panel_margin(state);
             }
@@ -1009,6 +1015,108 @@ impl Dispatch<wl_buffer::WlBuffer, PanelRole> for State {
     }
 }
 
+/// Handles configure and close for one wallpaper layer surface.
+/// A zero size or decode failure here must never stop the bar.
+impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, WallpaperRole> for State {
+    fn event(
+        state: &mut Self,
+        layer_surface: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        role: &WallpaperRole,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_layer_surface_v1::Event::Configure {
+                serial,
+                width,
+                height,
+            } => {
+                layer_surface.ack_configure(serial);
+                let Some(idx) = state.wallpapers.iter().position(|w| w.id == role.id) else {
+                    return;
+                };
+                let (width, height) = if width == 0 || height == 0 {
+                    output_logical(state, role.id)
+                } else {
+                    (width, height)
+                };
+                if width == 0 || height == 0 {
+                    return;
+                }
+                // Frame was cropped to the mode size; recrop from the
+                // stored path when the compositor reports a different
+                // logical size.
+                if (
+                    state.wallpapers[idx].logical_w,
+                    state.wallpapers[idx].logical_h,
+                ) != (width, height)
+                {
+                    let path = state.wallpapers[idx].path.clone();
+                    if let Some(frame) = crate::wallpaper::load_frame(&path, width, height) {
+                        state.wallpapers[idx].frame = Some(frame);
+                    }
+                    state.wallpapers[idx].logical_w = width;
+                    state.wallpapers[idx].logical_h = height;
+                }
+                let scale = state.output_scale(role.id).max(1) as f32;
+                let (bw, bh) = (
+                    (width as f32 * scale).round().max(1.0) as u32,
+                    (height as f32 * scale).round().max(1.0) as u32,
+                );
+                let needs_buffer = state.wallpapers[idx]
+                    .buffer
+                    .as_ref()
+                    .is_none_or(|buffer| buffer.width != bw || buffer.height != bh);
+                if needs_buffer {
+                    if let Some(old) = state.wallpapers[idx].buffer.take() {
+                        old.proxy.destroy();
+                    }
+                    match create_buffer(state, bw, bh, qh, WallpaperRole { id: role.id }) {
+                        Ok(buffer) => {
+                            let wp = &mut state.wallpapers[idx];
+                            wp.logical_w = width;
+                            wp.logical_h = height;
+                            wp.buffer = Some(buffer);
+                            wp.released = true;
+                            wp.dirty = true;
+                        }
+                        Err(error) => {
+                            eprintln!("Hyprrust: wallpaper buffer failed: {error}");
+                        }
+                    }
+                } else {
+                    state.wallpapers[idx].dirty = true;
+                }
+            }
+            zwlr_layer_surface_v1::Event::Closed => {
+                if let Some(idx) = state.wallpapers.iter().position(|w| w.id == role.id) {
+                    destroy_wallpaper(state, idx);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Marks a wallpaper buffer reusable when the compositor releases it.
+impl Dispatch<wl_buffer::WlBuffer, WallpaperRole> for State {
+    fn event(
+        state: &mut Self,
+        _: &wl_buffer::WlBuffer,
+        event: wl_buffer::Event,
+        role: &WallpaperRole,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_buffer::Event::Release = event
+            && let Some(wp) = state.wallpapers.iter_mut().find(|w| w.id == role.id)
+        {
+            wp.released = true;
+        }
+    }
+}
+
 /// Reads session-bus traffic and copies changed snapshots (notifications,
 /// media, tray) into the bar state.
 pub fn pump_session_bus(state: &mut State, qh: &QueueHandle<State>) {
@@ -1325,6 +1433,148 @@ pub(crate) fn remove_output(state: &mut State, id: u32) {
     state.outputs.retain(|o| o.id != id);
     if let Some(idx) = state.bar_index(id) {
         destroy_bar(state, idx);
+    }
+    if let Some(idx) = state.wallpapers.iter().position(|w| w.id == id) {
+        destroy_wallpaper(state, idx);
+    }
+}
+
+/// Logical size of an output (mode size / integer scale).
+fn output_logical(state: &State, output_id: u32) -> (u32, u32) {
+    let Some(out) = state.outputs.iter().find(|o| o.id == output_id) else {
+        return (0, 0);
+    };
+    let scale = out.scale.max(1) as u32;
+    (
+        ((out.width.max(0) as u32) / scale).max(1),
+        ((out.height.max(0) as u32) / scale).max(1),
+    )
+}
+
+/// Creates the wallpaper surface for one output when its config names
+/// an image. Background layer, namespace `hyprrust-wallpaper`, no
+/// exclusive zone, no keyboard, no input. Decode+crop is bounded
+/// one-time work on the reload/output path (like the font read).
+pub(crate) fn create_wallpaper(
+    state: &mut State,
+    output_id: u32,
+    qh: &QueueHandle<State>,
+) -> Result<(), Box<dyn Error>> {
+    if state.wallpapers.iter().any(|w| w.id == output_id) {
+        return Ok(());
+    }
+    let Some(out) = state.outputs.iter().find(|o| o.id == output_id) else {
+        return Ok(());
+    };
+    if !out.done {
+        return Ok(());
+    }
+    let Some(path) = state.config.wallpaper_path_for(&out.name) else {
+        return Ok(());
+    };
+    let (tw, th) = output_logical(state, output_id);
+    let Some(frame) = crate::wallpaper::load_frame(&path, tw, th) else {
+        eprintln!(
+            "Hyprrust: wallpaper image failed to decode: {}",
+            path.display()
+        );
+        return Ok(());
+    };
+    create_wallpaper_with_frame(state, output_id, &path, frame, qh)
+}
+
+/// Creates one wallpaper surface around an already-decoded frame.
+fn create_wallpaper_with_frame(
+    state: &mut State,
+    output_id: u32,
+    path: &std::path::Path,
+    frame: crate::wallpaper::Frame,
+    qh: &QueueHandle<State>,
+) -> Result<(), Box<dyn Error>> {
+    let Some(out) = state.outputs.iter().find(|o| o.id == output_id) else {
+        return Ok(());
+    };
+    let (Some(compositor), Some(layer_shell)) =
+        (state.compositor.clone(), state.layer_shell.clone())
+    else {
+        return Ok(());
+    };
+    let output_obj = out.obj.clone();
+    let surface = compositor.create_surface(qh, ());
+    let layer = layer_shell.get_layer_surface(
+        &surface,
+        Some(&output_obj),
+        zwlr_layer_shell_v1::Layer::Background,
+        format!("{APP_ID}-wallpaper").to_string(),
+        qh,
+        WallpaperRole { id: output_id },
+    );
+    layer.set_size(0, 0);
+    layer.set_anchor(
+        zwlr_layer_surface_v1::Anchor::Left
+            | zwlr_layer_surface_v1::Anchor::Right
+            | zwlr_layer_surface_v1::Anchor::Top
+            | zwlr_layer_surface_v1::Anchor::Bottom,
+    );
+    layer.set_exclusive_zone(0);
+    layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
+    let region = compositor.create_region(qh, ());
+    surface.set_input_region(Some(&region));
+    region.destroy();
+    surface.commit();
+    state.wallpapers.push(WallpaperSurface {
+        id: output_id,
+        path: path.to_path_buf(),
+        surface: Some(surface),
+        layer: Some(layer),
+        buffer: None,
+        released: false,
+        dirty: true,
+        logical_w: frame.width,
+        logical_h: frame.height,
+        frame: Some(frame),
+    });
+    Ok(())
+}
+
+/// Destroys one wallpaper surface (buffer, layer, surface).
+pub(crate) fn destroy_wallpaper(state: &mut State, idx: usize) {
+    let mut wp = state.wallpapers.remove(idx);
+    if let Some(buffer) = wp.buffer.take() {
+        buffer.proxy.destroy();
+    }
+    if let Some(layer) = wp.layer.take() {
+        layer.destroy();
+    }
+    if let Some(surface) = wp.surface.take() {
+        surface.destroy();
+    }
+}
+
+/// Swaps all wallpaper frames atomically on config change: every new
+/// frame is decoded before any old surface is destroyed.
+pub(crate) fn reconcile_wallpapers(state: &mut State, qh: &QueueHandle<State>) {
+    let mut frames: Vec<(u32, std::path::PathBuf, crate::wallpaper::Frame)> = Vec::new();
+    for out in state.outputs.iter().filter(|o| o.done) {
+        let Some(path) = state.config.wallpaper_path_for(&out.name) else {
+            continue;
+        };
+        let (tw, th) = output_logical(state, out.id);
+        match crate::wallpaper::load_frame(&path, tw, th) {
+            Some(frame) => frames.push((out.id, path, frame)),
+            None => eprintln!(
+                "Hyprrust: wallpaper image failed to decode: {}",
+                path.display()
+            ),
+        }
+    }
+    while !state.wallpapers.is_empty() {
+        destroy_wallpaper(state, 0);
+    }
+    for (id, path, frame) in frames {
+        if let Err(error) = create_wallpaper_with_frame(state, id, &path, frame, qh) {
+            eprintln!("Hyprrust: wallpaper creation failed: {error}");
+        }
     }
 }
 

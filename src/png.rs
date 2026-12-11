@@ -6,6 +6,17 @@
 /// Decodes PNG bytes to `(width, height, rgba8)`. Bounded: dimensions
 /// and inflated size are checked against the caller's limits first.
 pub(crate) fn decode_rgba(bytes: &[u8], max_edge: u32) -> Option<(u32, u32, Vec<u8>)> {
+    decode_rgba_limited(bytes, max_edge, 1 << 20, 4 << 20)
+}
+
+/// [`decode_rgba`] with caller-chosen byte caps, for wallpaper-sized
+/// images (the tray-icon caps reject full-screen photos).
+pub(crate) fn decode_rgba_limited(
+    bytes: &[u8],
+    max_edge: u32,
+    max_idat: usize,
+    max_raw: usize,
+) -> Option<(u32, u32, Vec<u8>)> {
     const SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
     if bytes.len() < 8 || bytes[..8] != SIGNATURE {
         return None;
@@ -40,7 +51,7 @@ pub(crate) fn decode_rgba(bytes: &[u8], max_edge: u32) -> Option<(u32, u32, Vec<
             }
             b"tRNS" => trns = data.to_vec(),
             b"IDAT" => {
-                if idat.len() + data.len() > 1 << 20 {
+                if idat.len() + data.len() > max_idat {
                     return None;
                 }
                 idat.extend_from_slice(data);
@@ -67,7 +78,7 @@ pub(crate) fn decode_rgba(bytes: &[u8], max_edge: u32) -> Option<(u32, u32, Vec<
     let bits_per_pixel = channels * bit_depth as usize;
     let row_bytes = (width as usize * bits_per_pixel).div_ceil(8);
     let raw_len = (row_bytes + 1).checked_mul(height as usize)?;
-    if raw_len > 4 << 20 {
+    if raw_len > max_raw {
         return None;
     }
     let raw = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&idat, raw_len).ok()?;

@@ -27,6 +27,26 @@ pub(crate) struct BarRole {
     pub(crate) id: u32,
 }
 
+/// User data marking a wallpaper's layer surface and buffers.
+#[derive(Clone, Copy)]
+pub(crate) struct WallpaperRole {
+    pub(crate) id: u32,
+}
+
+/// One output's wallpaper background surface and its single frame.
+pub(crate) struct WallpaperSurface {
+    pub(crate) id: u32,
+    pub(crate) path: PathBuf,
+    pub(crate) surface: Option<wl_surface::WlSurface>,
+    pub(crate) layer: Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
+    pub(crate) buffer: Option<ShmBuffer>,
+    pub(crate) released: bool,
+    pub(crate) dirty: bool,
+    pub(crate) logical_w: u32,
+    pub(crate) logical_h: u32,
+    pub(crate) frame: Option<crate::wallpaper::Frame>,
+}
+
 /// One bound `wl_output` and what it has told us so far.
 pub(crate) struct OutputInfo {
     pub(crate) id: u32,
@@ -176,6 +196,8 @@ pub(crate) struct State {
     /// All bound outputs, in registry order.
     pub(crate) outputs: Vec<OutputInfo>,
     pub(crate) bars: Vec<BarSurface>,
+    /// One wallpaper surface per output with a configured image.
+    pub(crate) wallpapers: Vec<WallpaperSurface>,
     pub(crate) next_output_id: u32,
     /// Registry global name -> output id, for removal handling.
     pub(crate) global_outputs: HashMap<u32, u32>,
