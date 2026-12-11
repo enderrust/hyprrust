@@ -1203,8 +1203,9 @@ pub(crate) fn draw_panel(
     }
 
     let mut style = config.font.style(None);
-    style.size *= scale;
-    style.line_height *= scale;
+    let font_factor = panel.font_factor(config.font.size);
+    style.size *= scale * font_factor;
+    style.line_height *= scale * font_factor;
     let line_height = style.line_height.ceil() as u32;
     let margin = panel.shadow_size;
     let content_width = width.saturating_sub(2 * margin);
@@ -1317,7 +1318,7 @@ pub(crate) fn draw_panel(
             break;
         }
         if index == selected {
-            let hl = panel.title_color;
+            let hl = panel.selected_color.unwrap_or(panel.title_color);
             fill_rect(
                 pixels,
                 width,

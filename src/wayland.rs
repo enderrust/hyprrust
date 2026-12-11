@@ -337,6 +337,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     monitor.tray_scroll(item, if value > 0.0 { -1 } else { 1 }, "vertical");
                     return;
                 }
+                let scroll_step = state
+                    .config
+                    .runtime_modules
+                    .get(index)
+                    .and_then(|m| m.step)
+                    .unwrap_or(5) as i32;
                 if state
                     .config
                     .runtime_modules
@@ -345,9 +351,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 {
                     if let Some(sender) = state.audio_sender.as_ref() {
                         let _ = sender.send(crate::audio::AudioCmd::Adjust(if value > 0.0 {
-                            -5
+                            -scroll_step
                         } else {
-                            5
+                            scroll_step
                         }));
                     }
                     return;
@@ -360,9 +366,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 {
                     if let Some(sender) = state.audio_sender.as_ref() {
                         let _ = sender.send(crate::audio::AudioCmd::AdjustSource(if value > 0.0 {
-                            -5
+                            -scroll_step
                         } else {
-                            5
+                            scroll_step
                         }));
                     }
                     return;
@@ -373,7 +379,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     .get(index)
                     .is_some_and(|m| m.kind == config::ModuleKind::Brightness)
                 {
-                    let delta = if value > 0.0 { -5 } else { 5 };
+                    let delta = if value > 0.0 {
+                        -scroll_step
+                    } else {
+                        scroll_step
+                    };
                     if let Some(pct) = crate::metrics::adjust_brightness(
                         &mut state.metric_paths,
                         brightness_device(&state.config.runtime_modules),
@@ -471,10 +481,40 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                         && hovered.is_some()
                         && hovered == state.panel.popup_module;
 
+                    // A pending delayed hover is cancelled once the pointer
+                    // moves to a different module.
+                    if state
+                        .panel
+                        .hover_pending
+                        .as_ref()
+                        .is_some_and(|(_, idx, _)| Some(*idx) != hovered)
+                    {
+                        state.panel.hover_pending = None;
+                    }
                     if let Some((index, name)) = hover_popup {
                         if !state.panel.hover_suppressed {
                             state.panel.panel_close_deadline = None;
-                            open_popup(state, &name, Some(index), qh);
+                            let delay_ms = state
+                                .config
+                                .runtime_modules
+                                .get(index)
+                                .and_then(|m| m.hover_delay_ms)
+                                .unwrap_or(0);
+                            if delay_ms == 0 {
+                                state.panel.hover_pending = None;
+                                open_popup(state, &name, Some(index), qh);
+                            } else if state
+                                .panel
+                                .hover_pending
+                                .as_ref()
+                                .is_none_or(|(_, idx, _)| *idx != index)
+                            {
+                                state.panel.hover_pending = Some((
+                                    name,
+                                    index,
+                                    Instant::now() + Duration::from_millis(delay_ms),
+                                ));
+                            }
                         }
                     } else if over_active_trigger {
                         // A click-opened popup stays while the pointer is on
@@ -485,7 +525,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                         if state.panel.panel_open && state.panel.panel_close_deadline.is_none() {
                             // Let the pointer cross the gap from the bar to the panel.
                             state.panel.panel_close_deadline =
-                                Some(Instant::now() + Duration::from_millis(180));
+                                Some(Instant::now() + close_delay(state));
                         }
                     }
                 }
@@ -511,8 +551,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     && !state.input.pointer_on_panel
                 {
                     // Give the pointer time to reach the other surface.
-                    state.panel.panel_close_deadline =
-                        Some(Instant::now() + Duration::from_millis(180));
+                    state.panel.panel_close_deadline = Some(Instant::now() + close_delay(state));
                 }
             }
             _ => {}
@@ -930,16 +969,50 @@ pub fn pump_session_bus(state: &mut State, qh: &QueueHandle<State>) {
             monitor.notif_latest(),
             monitor.media_snapshot(),
             monitor.tray_icons(),
-            monitor.notif_summaries(),
+            monitor.notif_details(),
             monitor.take_tray_menu(),
         )
     };
-    let (count, latest, media, tray, rows, menu) = snapshot;
+    let (count, latest, media, tray, details, menu) = snapshot;
     state.notifications = count;
     state.notif_latest = latest;
-    state.notif_rows = rows;
+    // Format rows with the notifications popup's template when defined
+    // (`{app}`, `{summary}`, `{body}`, `{name}`/`{line}`, `{index}`).
+    let notif_format = state
+        .config
+        .popups
+        .iter()
+        .find(|p| p.source.trim() == "notifications")
+        .map(|p| p.panel.format.as_str())
+        .unwrap_or("{name}");
+    state.notif_rows = details
+        .iter()
+        .enumerate()
+        .map(|(index, (app, summary, body))| {
+            let legacy = if app.is_empty() {
+                summary.clone()
+            } else if summary.is_empty() {
+                app.clone()
+            } else {
+                format!("{app}: {summary}")
+            };
+            notif_format
+                .replace("{app}", app)
+                .replace("{summary}", summary)
+                .replace("{body}", body)
+                .replace("{index}", &(index + 1).to_string())
+                .replace("{name}", &legacy)
+                .replace("{line}", &legacy)
+        })
+        .collect();
     state.media = media;
-    state.media_rows = crate::session::media_popup_rows(&state.media);
+    let media_templates = state
+        .config
+        .popups
+        .iter()
+        .find(|p| p.source.trim() == "media")
+        .and_then(|p| p.lines.as_deref());
+    state.media_rows = crate::session::media_popup_rows(&state.media, media_templates);
     if tray != state.tray_icons {
         state.tray_icons = tray;
     }
@@ -1320,6 +1393,16 @@ pub(crate) fn ensure_panel_output(state: &mut State, output_id: u32, qh: &QueueH
     if let Some(surface) = state.panel.panel_surface.as_ref() {
         surface.commit();
     }
+}
+
+/// Pointer-leave grace before the open popup closes (panel config).
+fn close_delay(state: &State) -> Duration {
+    let ms = state
+        .config
+        .popup_panel(&state.panel.popup_name)
+        .map(|p| p.close_delay_ms)
+        .unwrap_or(180);
+    Duration::from_millis(ms)
 }
 
 /// Configured backlight device (`device=` on a brightness module), if any.

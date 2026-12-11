@@ -34,11 +34,13 @@ pub(crate) struct LauncherState {
     pub(crate) query: String,
     pub(crate) rows: Vec<String>,
     terminal: Option<String>,
+    terminal_template: Option<String>,
     prompt: String,
     placeholder: String,
     max_entries: usize,
     rescan_secs: u64,
     max_query_chars: usize,
+    rows_cap: usize,
     scanned_at: Option<Instant>,
     dir_mtimes: Vec<(PathBuf, Option<SystemTime>)>,
 }
@@ -50,11 +52,13 @@ impl Default for LauncherState {
             query: String::new(),
             rows: Vec::new(),
             terminal: None,
+            terminal_template: None,
             prompt: "> ".to_string(),
             placeholder: "type to search".to_string(),
             max_entries: DEFAULT_MAX_ENTRIES,
             rescan_secs: DEFAULT_RESCAN_SECS,
             max_query_chars: DEFAULT_MAX_QUERY_CHARS,
+            rows_cap: usize::MAX,
             scanned_at: None,
             dir_mtimes: Vec::new(),
         }
@@ -63,9 +67,14 @@ impl Default for LauncherState {
 
 impl LauncherState {
     /// Applies popup settings (`None` spec = built-in defaults).
-    pub(crate) fn configure(&mut self, spec: Option<&PopupConfig>) {
+    pub(crate) fn configure(&mut self, spec: Option<&PopupConfig>, fallback_max_rows: usize) {
+        // Stored rows (header + entries) never exceed the drawn cap.
+        self.rows_cap = spec.map_or(fallback_max_rows, |s| s.panel.max_rows) + 1;
         self.terminal = spec
             .and_then(|s| s.terminal.clone())
+            .filter(|t| !t.trim().is_empty());
+        self.terminal_template = spec
+            .and_then(|s| s.terminal_template.clone())
             .filter(|t| !t.trim().is_empty());
         self.prompt = spec
             .and_then(|s| s.search_prompt.clone())
@@ -82,14 +91,17 @@ impl LauncherState {
             .unwrap_or(DEFAULT_MAX_QUERY_CHARS);
     }
 
-    /// Rescans when the catalogue is older than `rescan_secs` or any
-    /// applications directory changed mtime; then rebuilds rows.
+    /// Rescans when any applications directory changed mtime (or the
+    /// catalogue was never scanned). `rescan_secs` only forces a rescan
+    /// when directory mtimes are unavailable, so merely reopening the
+    /// launcher after a quiet period does not re-read every file.
     pub(crate) fn refresh(&mut self, clear_query: bool) {
         let dirs = app_dirs();
-        let stale = match self.scanned_at {
-            None => true,
-            Some(t) => t.elapsed().as_secs() >= self.rescan_secs,
-        };
+        let mtime_unknown = self.dir_mtimes.iter().any(|(_, mtime)| mtime.is_none());
+        let stale = mtime_unknown
+            && self
+                .scanned_at
+                .is_some_and(|t| t.elapsed().as_secs() >= self.rescan_secs);
         let changed = dirs.iter().any(|dir| {
             let now = dir_mtime(dir);
             !self
@@ -122,6 +134,7 @@ impl LauncherState {
                     .iter()
                     .map(|entry| entry.name.clone()),
             )
+            .take(self.rows_cap)
             .collect();
     }
 }
@@ -161,8 +174,30 @@ pub(crate) fn activate(state: &State, row: usize) -> bool {
     }) else {
         return false;
     };
-    launch(entry, &state.launcher.terminal);
+    launch(
+        entry,
+        &state.launcher.terminal,
+        state.launcher.terminal_template.as_deref(),
+    );
     true
+}
+
+/// Shell-joins argv with single-quote escaping for template commands.
+fn shell_join(argv: &[String]) -> String {
+    argv.iter()
+        .map(|arg| {
+            if !arg.is_empty()
+                && arg
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"@%_+=:,./-".contains(&b))
+            {
+                arg.clone()
+            } else {
+                format!("'{}'", arg.replace('\'', "'\\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Terminal program for `Terminal=true` entries, in priority order:
@@ -190,7 +225,16 @@ fn terminal_program(configured: Option<&str>) -> (String, Vec<String>) {
     ("xterm".to_string(), Vec::new())
 }
 
-fn launch(entry: &AppEntry, terminal_config: &Option<String>) {
+fn launch(entry: &AppEntry, terminal_config: &Option<String>, template: Option<&str>) {
+    // A terminal template (`wezterm start {cmd}`) replaces the `-e`
+    // convention entirely; the command line runs through the shell.
+    if entry.terminal
+        && let Some(template) = template.filter(|t| t.contains("{cmd}"))
+    {
+        let cmdline = template.replace("{cmd}", &shell_join(&entry.argv));
+        crate::actions::spawn_shell(&cmdline);
+        return;
+    }
     let Some((program, args)) = entry.argv.split_first() else {
         return;
     };
@@ -662,14 +706,14 @@ mod tests {
         )
         .unwrap();
         let mut state = LauncherState::default();
-        state.configure(Some(&spec));
+        state.configure(Some(&spec), 4);
         assert_eq!(state.prompt, "find: ");
         state.all = vec![entry("kitty", "", "")];
         state.rebuild_rows();
         assert_eq!(state.rows[0], "find: apps");
         assert_eq!(state.max_query_chars, 3);
         // No spec restores the defaults.
-        state.configure(None);
+        state.configure(None, 4);
         state.rebuild_rows();
         assert_eq!(state.rows[0], "> type to search");
     }

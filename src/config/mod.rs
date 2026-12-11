@@ -366,9 +366,26 @@ pub struct PanelConfig {
     /// Built-in OSD titles (used when no `[[popup]]` defines the name).
     pub volume_title: String,
     pub brightness_title: String,
+    /// Pointer-leave grace before an open popup closes, milliseconds.
+    pub close_delay_ms: u64,
+    /// OSD anchoring: empty (bar edge, default) or `"center"`.
+    pub osd_anchor: String,
+    /// Panel font size override in pixels; `0` inherits `[font] size`.
+    pub font_size: f32,
+    /// Selected-row highlight color; defaults to `title_color` at low alpha.
+    pub selected_color: Option<Color>,
 }
 
 impl PanelConfig {
+    /// Multiplier for the base font size when `font_size` overrides it.
+    pub(crate) fn font_factor(&self, base_size: f32) -> f32 {
+        if self.font_size > 0.0 && base_size > 0.0 {
+            self.font_size / base_size
+        } else {
+            1.0
+        }
+    }
+
     /// Clamps values that would panic or render nothing.
     fn normalize(&mut self) {
         self.padding_x = self.padding_x.min(2048);
@@ -388,6 +405,13 @@ impl PanelConfig {
         self.osd_bar_cells = self.osd_bar_cells.clamp(1, 100);
         if self.osd_bar.chars().count() < 2 {
             self.osd_bar = "█░".to_string();
+        }
+        self.close_delay_ms = self.close_delay_ms.min(5000);
+        if self.osd_anchor != "center" {
+            self.osd_anchor.clear();
+        }
+        if !self.font_size.is_finite() || !(0.0..=500.0).contains(&self.font_size) {
+            self.font_size = 0.0;
         }
     }
 }
@@ -427,6 +451,10 @@ impl Default for PanelConfig {
             osd_brightness_format: "Brightness {value}%".to_string(),
             volume_title: "Volume".to_string(),
             brightness_title: "Brightness".to_string(),
+            close_delay_ms: 180,
+            osd_anchor: String::new(),
+            font_size: 0.0,
+            selected_color: None,
         }
     }
 }
@@ -461,6 +489,13 @@ pub struct PopupConfig {
     pub max_apps: Option<usize>,
     pub rescan_secs: Option<u64>,
     pub max_query_chars: Option<usize>,
+    /// Launcher: shell template for `Terminal=true` entries; `{cmd}` is
+    /// replaced by the shell-quoted argv. Overrides `terminal`/`-e`.
+    pub terminal_template: Option<String>,
+    /// Calendar: first weekday (`"monday"`/`"sunday"`, also `mon`/`sun`).
+    pub week_start: Option<String>,
+    /// Calendar: today marker template; `{day}` is the day number.
+    pub today_format: Option<String>,
     /// Control center: row keys in display order (any subset/order).
     /// Keys: volume, volume-down, volume-up, brightness,
     /// brightness-down, brightness-up, wifi, bluetooth, idle,
@@ -585,6 +620,11 @@ pub struct ModuleConfig {
     pub on_scroll_up: Option<String>,
     pub on_scroll_down: Option<String>,
     pub on_hover: Option<String>,
+    /// Scroll adjustment step for audio/mic/brightness native scroll
+    /// handling (percent). Unset means 5.
+    pub step: Option<u32>,
+    /// Delay before a hover-opened popup opens, milliseconds.
+    pub hover_delay_ms: Option<u64>,
     /// `custom` module command and refresh interval in seconds.
     pub command: Option<String>,
     pub interval: Option<u64>,
@@ -704,6 +744,8 @@ impl ModuleConfig {
             on_scroll_up: None,
             on_scroll_down: None,
             on_hover: None,
+            step: None,
+            hover_delay_ms: None,
             command: None,
             interval: None,
             source: None,
@@ -838,6 +880,8 @@ pub struct Config {
     pub bar: BarConfig,
     pub font: FontConfig,
     pub panel: PanelConfig,
+    /// Volume ceiling for audio/mic adjustments, percent (100–150).
+    pub max_volume: u32,
     #[serde(default)]
     pub sensors: SensorsConfig,
     #[serde(rename = "output", default)]
@@ -864,6 +908,7 @@ impl Default for Config {
             bar: BarConfig::default(),
             font: FontConfig::default(),
             panel: PanelConfig::default(),
+            max_volume: 100,
             sensors: SensorsConfig::default(),
             output_overrides: Vec::new(),
             popups: Vec::new(),
@@ -1206,6 +1251,7 @@ impl Config {
         }
 
         self.panel.normalize();
+        self.max_volume = self.max_volume.clamp(100, 150);
 
         if self.runtime_modules.len() > 256 {
             return Err("too many modules (maximum 256)".to_string());
@@ -1259,6 +1305,14 @@ impl Config {
                         ));
                     }
                 }
+            }
+            if let Some(week_start) = popup.week_start.as_deref()
+                && !matches!(week_start, "monday" | "sunday" | "mon" | "sun")
+            {
+                return Err(format!(
+                    "popup {} week_start must be \"monday\" or \"sunday\"",
+                    popup.name
+                ));
             }
             if let Some(value) = &mut popup.max_apps {
                 *value = (*value).clamp(1, 8192);

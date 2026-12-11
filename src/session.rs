@@ -189,12 +189,13 @@ impl DbusMonitor {
             self.reply(message, "u", wire::body_u32(id));
             return false;
         };
-        let (app, replaces_id, summary, expire_ms, actions) = parsed;
+        let (app, replaces_id, summary, body, expire_ms, actions) = parsed;
 
         if replaces_id != 0 && self.notif_entries.iter().any(|e| e.id == replaces_id) {
             if let Some(entry) = self.notif_entries.iter_mut().find(|e| e.id == replaces_id) {
                 entry.app = app;
                 entry.summary = summary;
+                entry.body = body;
                 entry.actions = actions.clone();
                 entry.expire_at = expire_after(expire_ms);
             }
@@ -208,6 +209,7 @@ impl DbusMonitor {
             id,
             app,
             summary,
+            body,
             expire_at: expire_after(expire_ms),
             actions,
         });
@@ -721,18 +723,11 @@ impl DbusMonitor {
         let _ = bus.send(&signal);
     }
 
-    pub(crate) fn notif_summaries(&self) -> Vec<String> {
+    /// (app, summary, body) per entry, for popup row formatting.
+    pub(crate) fn notif_details(&self) -> Vec<(String, String, String)> {
         self.notif_entries
             .iter()
-            .map(|e| {
-                if e.app.is_empty() {
-                    e.summary.clone()
-                } else if e.summary.is_empty() {
-                    e.app.clone()
-                } else {
-                    format!("{}: {}", e.app, e.summary)
-                }
-            })
+            .map(|e| (e.app.clone(), e.summary.clone(), e.body.clone()))
             .collect()
     }
 
@@ -827,14 +822,14 @@ fn expire_after(expire_ms: i32) -> Option<Instant> {
 
 /// Parses a `Notify` body (`susssasa{sv}i`):
 /// (app, replaces_id, summary, expire_timeout_ms, action pairs).
-type NotifyParsed = (String, u32, String, i32, Vec<(String, String)>);
+type NotifyParsed = (String, u32, String, String, i32, Vec<(String, String)>);
 
 fn parse_notify(reader: &mut Reader<'_>) -> Option<NotifyParsed> {
     let app = cap_device_label(reader.string()?);
     let replaces_id = reader.u32()?;
     let _icon = reader.string()?;
     let summary = cap_device_label(reader.string()?);
-    let _body = reader.string()?;
+    let body = cap_device_label(reader.string()?);
     let flat = reader.array_strings()?;
     let mut actions = Vec::new();
     for pair in flat.as_chunks::<2>().0 {
@@ -845,7 +840,7 @@ fn parse_notify(reader: &mut Reader<'_>) -> Option<NotifyParsed> {
     }
     let _hints = reader.dict()?;
     let expire = reader.i32()?;
-    Some((app, replaces_id, summary, expire, actions))
+    Some((app, replaces_id, summary, body, expire, actions))
 }
 
 /// Extracts `xesam:title`/`xesam:artist` from an MPRIS GetAll reply. The
@@ -856,7 +851,13 @@ fn parse_notify(reader: &mut Reader<'_>) -> Option<NotifyParsed> {
 /// hover card plus clickable transport controls):
 /// `[title, artist, status, "", Previous, Play/Pause, Next]`.
 /// Row indices 4-6 are the controls (see `panel::popup_row_action`).
-pub(crate) fn media_popup_rows(media: &crate::metrics::MediaInfo) -> Vec<String> {
+/// `templates` (the popup's `lines`, first three entries) may override
+/// the title/artist/status rows with `{title}`, `{artist}`, `{status}`,
+/// `{player}`, `{position}` (percent) tokens.
+pub(crate) fn media_popup_rows(
+    media: &crate::metrics::MediaInfo,
+    templates: Option<&[String]>,
+) -> Vec<String> {
     if media.title.is_empty() && media.status.is_empty() {
         return vec!["No media".to_owned()];
     }
@@ -870,14 +871,33 @@ pub(crate) fn media_popup_rows(media: &crate::metrics::MediaInfo) -> Vec<String>
         status.push_str(" · ");
         status.push_str(&media.player);
     }
+    let pct = if media.length > 0.0 {
+        (media.position / media.length * 100.0).round() as i64
+    } else {
+        0
+    };
     if media.length > 0.0 {
-        let pct = (media.position / media.length * 100.0).round() as i64;
         status.push_str(&format!(" · {pct}%"));
     }
+    let fill = |template: &str, status: &str| {
+        template
+            .replace("{title}", &media.title)
+            .replace("{artist}", &media.artist)
+            .replace("{status}", status)
+            .replace("{player}", &media.player)
+            .replace("{position}", &pct.to_string())
+            .replace("{percent}", &pct.to_string())
+    };
+    let row = |index: usize, fallback: String, status: &str| {
+        templates
+            .and_then(|t| t.get(index))
+            .map(|t| fill(t, status))
+            .unwrap_or(fallback)
+    };
     vec![
-        media.title.clone(),
-        media.artist.clone(),
-        status,
+        row(0, media.title.clone(), &status),
+        row(1, media.artist.clone(), &status),
+        row(2, status.clone(), &status),
         String::new(),
         "Previous".to_string(),
         if media.status == "playing" {

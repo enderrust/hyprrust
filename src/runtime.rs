@@ -60,6 +60,11 @@ fn apply_config(state: &mut State, next: config::Config, qh: &wayland_client::Qu
     if font_changed {
         state.text.set_font(&state.config.font);
     }
+    if old.max_volume != state.config.max_volume
+        && let Some(sender) = state.audio_sender.as_ref()
+    {
+        let _ = sender.send(crate::audio::AudioCmd::SetMax(state.config.max_volume));
+    }
 
     state.clock = clock_signature(
         &state.config.runtime_modules,
@@ -345,6 +350,17 @@ pub fn run(
             break;
         }
 
+        // Delayed hover-open: fire once the pointer has dwelled on the
+        // module for its configured delay (pending cleared on move-away).
+        if let Some((name, index, deadline)) = state.panel.hover_pending.clone()
+            && Instant::now() >= deadline
+        {
+            state.panel.hover_pending = None;
+            if state.bars.iter().any(|b| b.hover_module == Some(index)) {
+                open_popup(state, &name, Some(index), &qh);
+            }
+        }
+
         let now = Instant::now();
         if now >= next_tick {
             let seg = Instant::now();
@@ -534,6 +550,7 @@ pub fn run(
             .animation_deadline
             .into_iter()
             .chain(state.panel.panel_close_deadline)
+            .chain(state.panel.hover_pending.as_ref().map(|(_, _, at)| *at))
             .fold(next_tick, Instant::min);
         if state.panel.popup_running {
             // Wake soon to apply the worker's result instead of waiting for

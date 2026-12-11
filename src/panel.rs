@@ -144,6 +144,11 @@ pub(crate) fn panel_left_margin(
         return 0;
     }
 
+    // Untriggered popups (built-in OSDs) can center on the output.
+    if trigger_x.is_none() && panel.osd_anchor == "center" {
+        return ((output_width - panel_width as i32) / 2)
+            .clamp(0, (output_width - panel_width as i32).max(0));
+    }
     let bar = &config.bar;
     let bar_left = match bar.align {
         BarAlign::Left => bar.margin_x as i32,
@@ -409,7 +414,11 @@ fn is_leap(year: i32) -> bool {
 /// Builds the calendar popup rows for the current month. `lines`
 /// (the popup's `lines` list) may supply 12 month names plus an
 /// optional 13th weekday-header line; English defaults otherwise.
-pub(crate) fn calendar_rows(lines: Option<&[String]>) -> Vec<String> {
+pub(crate) fn calendar_rows(
+    lines: Option<&[String]>,
+    sunday_start: bool,
+    today_format: &str,
+) -> Vec<String> {
     let Some((year, month, day, _)) = today_ymd() else {
         return vec!["No date".to_string()];
     };
@@ -437,7 +446,12 @@ pub(crate) fn calendar_rows(lines: Option<&[String]>) -> Vec<String> {
         let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy as i32;
         era * 146097 + doe - 719468
     };
-    let first_wday = ((days % 7 + 7) % 7 + 3) % 7; // Mon=0 .. Sun=6; epoch Thu=3
+    let monday_first = ((days % 7 + 7) % 7 + 3) % 7; // Mon=0 .. Sun=6; epoch Thu=3
+    let first_wday = if sunday_start {
+        (monday_first + 1) % 7
+    } else {
+        monday_first
+    };
     let month_len = match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -451,12 +465,16 @@ pub(crate) fn calendar_rows(lines: Option<&[String]>) -> Vec<String> {
     let weekday_header = lines
         .and_then(|lines| lines.get(12))
         .map(String::as_str)
-        .unwrap_or("Mo Tu We Th Fr Sa Su");
+        .unwrap_or(if sunday_start {
+            "Su Mo Tu We Th Fr Sa"
+        } else {
+            "Mo Tu We Th Fr Sa Su"
+        });
     let mut rows = vec![format!("{month_name} {year}"), weekday_header.to_string()];
     let mut cells: Vec<String> = (0..first_wday).map(|_| "  ".to_string()).collect();
     for d in 1..=month_len {
         cells.push(if d == day {
-            format!("[{d}]")
+            today_format.replace("{day}", &d.to_string())
         } else {
             format!("{d:2}")
         });
@@ -527,8 +545,9 @@ pub(crate) fn resize_panel(state: &mut State) {
     let scale = state.panel_scale();
     let spx = |v: u32| (v as f32 * scale).round() as u32;
     let mut style = state.config.font.style(None);
-    style.size *= scale;
-    style.line_height *= scale;
+    let font_factor = panel.font_factor(state.config.font.size);
+    style.size *= scale * font_factor;
+    style.line_height *= scale * font_factor;
     let trigger = trigger_x(state);
 
     let mut scaled = panel.clone();
@@ -701,6 +720,7 @@ pub(crate) fn open_popup(
     state.panel.panel_open = true;
     state.panel.animation_deadline = Some(Instant::now());
     state.panel.panel_close_deadline = None;
+    state.panel.hover_pending = None;
     state.panel.popup_next = Instant::now();
     state.dirty = true;
 
@@ -710,16 +730,23 @@ pub(crate) fn open_popup(
     if let Some((_, source)) = state.config.popup(name) {
         match source {
             PopupSource::Calendar => {
-                let lines = state
-                    .config
-                    .popup_spec(name)
-                    .and_then(|spec| spec.lines.clone());
-                state.calendar_rows = calendar_rows(lines.as_deref());
+                let spec = state.config.popup_spec(name).cloned();
+                let lines = spec.as_ref().and_then(|s| s.lines.clone());
+                let sunday_start = spec
+                    .as_ref()
+                    .is_some_and(|s| matches!(s.week_start.as_deref(), Some("sunday" | "sun")));
+                let today_format = spec
+                    .as_ref()
+                    .and_then(|s| s.today_format.as_deref())
+                    .unwrap_or("[{day}]");
+                state.calendar_rows = calendar_rows(lines.as_deref(), sunday_start, today_format);
             }
             PopupSource::Control => state.control_rows = control_rows(state),
             PopupSource::Launcher => {
                 let spec = state.config.popup_spec(name).cloned();
-                state.launcher.configure(spec.as_ref());
+                state
+                    .launcher
+                    .configure(spec.as_ref(), state.config.panel.max_rows);
                 state.launcher.refresh(true);
                 // Row 0 is the search header; start on the first entry.
                 state.panel.selected_row = usize::from(state.launcher.rows.len() > 1);
@@ -771,6 +798,7 @@ pub(crate) fn close_panel(state: &mut State) {
     state.panel.selected_row = 0;
     state.panel.animation_deadline = Some(Instant::now());
     state.panel.panel_close_deadline = None;
+    state.panel.hover_pending = None;
     state.dirty = true;
 }
 
