@@ -6,9 +6,7 @@ use std::{io, time::Instant};
 
 use crate::{
     bus::{Bus, HANDSHAKE_TIMEOUT, system_addresses},
-    dbus::{
-        BluetoothState, INITIAL_QUERY_TIMEOUT, add_match, cap_device_label, parse_dict_message,
-    },
+    dbus::{BluetoothState, add_match, cap_device_label, parse_dict_message},
     wire::{self, Basic, Call, Message, Reader},
 };
 
@@ -37,7 +35,7 @@ struct NmDevice {
 /// with refresh coalescing so bursts collapse into one in-flight call each.
 pub(crate) struct SystemBus {
     pub(crate) bus: Bus,
-    pub(crate) pending: std::collections::HashMap<u32, SysPending>,
+    pub(crate) pending: std::collections::HashMap<u32, (SysPending, Instant)>,
     pub(crate) bt_queued: bool,
     nm_queued: bool,
     nm_devices: Vec<String>,
@@ -66,12 +64,16 @@ impl SystemBus {
     fn has_pending(&self, kind: &SysPending) -> bool {
         self.pending
             .values()
-            .any(|p| std::mem::discriminant(p) == std::mem::discriminant(kind))
+            .any(|(p, _)| std::mem::discriminant(p) == std::mem::discriminant(kind))
     }
 
     /// Handles one message. Returns a new Bluetooth snapshot when a BlueZ
     /// query completed; network state is kept in `self.network`.
     pub(crate) fn handle(&mut self, message: &Message) -> Option<BluetoothState> {
+        // Drop calls no service answered within the pending timeout so
+        // coalescing flags cannot wedge refreshes forever.
+        self.pending
+            .retain(|_, (_, sent)| sent.elapsed() < crate::dbus::PENDING_TIMEOUT);
         match message.kind {
             wire::SIGNAL if is_relevant_bluez_change(message) => {
                 self.request_refresh();
@@ -87,7 +89,7 @@ impl SystemBus {
             }
             wire::METHOD_RETURN | wire::ERROR => {
                 let serial = message.reply_serial?;
-                match self.pending.remove(&serial)? {
+                match self.pending.remove(&serial).map(|(p, _)| p)? {
                     SysPending::Bluetooth => {
                         let next = (message.kind == wire::METHOD_RETURN)
                             .then(|| parse_managed_objects(message))
@@ -141,7 +143,8 @@ impl SystemBus {
         }
         match self.bus.call(&get_managed_objects()) {
             Ok(serial) => {
-                self.pending.insert(serial, SysPending::Bluetooth);
+                self.pending
+                    .insert(serial, (SysPending::Bluetooth, Instant::now()));
             }
             Err(error) => eprintln!("Hyprrust: Bluetooth refresh failed: {error}"),
         }
@@ -165,7 +168,8 @@ impl SystemBus {
             body: wire::body_set_bool(interface, property, value),
         }) {
             Ok(serial) => {
-                self.pending.insert(serial, SysPending::PropertySet);
+                self.pending
+                    .insert(serial, (SysPending::PropertySet, Instant::now()));
             }
             Err(error) => eprintln!("Hyprrust: property set send failed: {error}"),
         }
@@ -237,7 +241,8 @@ impl SystemBus {
             body: Vec::new(),
         }) {
             Ok(serial) => {
-                self.pending.insert(serial, SysPending::NetworkDevices);
+                self.pending
+                    .insert(serial, (SysPending::NetworkDevices, Instant::now()));
             }
             Err(error) => eprintln!("Hyprrust: network refresh failed: {error}"),
         }
@@ -254,7 +259,7 @@ impl SystemBus {
             if self
                 .pending
                 .values()
-                .any(|p| matches!(p, SysPending::NetworkDevice(p2) if p2 == &path))
+                .any(|(p, _)| matches!(p, SysPending::NetworkDevice(p2) if p2 == &path))
             {
                 continue;
             }
@@ -262,7 +267,8 @@ impl SystemBus {
                 &path.clone(),
                 "org.freedesktop.NetworkManager.Device",
             )) {
-                self.pending.insert(serial, SysPending::NetworkDevice(path));
+                self.pending
+                    .insert(serial, (SysPending::NetworkDevice(path), Instant::now()));
             }
         }
     }
@@ -297,13 +303,14 @@ impl SystemBus {
                 && !self
                     .pending
                     .values()
-                    .any(|p| matches!(p, SysPending::NetworkAp(p2) if p2 == &ap))
+                    .any(|(p, _)| matches!(p, SysPending::NetworkAp(p2) if p2 == &ap))
                 && let Ok(serial) = self.bus.call(&nm_getall(
                     &ap.clone(),
                     "org.freedesktop.NetworkManager.AccessPoint",
                 ))
             {
-                self.pending.insert(serial, SysPending::NetworkAp(ap));
+                self.pending
+                    .insert(serial, (SysPending::NetworkAp(ap), Instant::now()));
             }
             true
         }
@@ -337,13 +344,14 @@ impl SystemBus {
             && !self
                 .pending
                 .values()
-                .any(|p| matches!(p, SysPending::NetworkAp(p2) if p2 == &ap))
+                .any(|(p, _)| matches!(p, SysPending::NetworkAp(p2) if p2 == &ap))
             && let Ok(serial) = self.bus.call(&nm_getall(
                 &ap.clone(),
                 "org.freedesktop.NetworkManager.AccessPoint",
             ))
         {
-            self.pending.insert(serial, SysPending::NetworkAp(ap));
+            self.pending
+                .insert(serial, (SysPending::NetworkAp(ap), Instant::now()));
         }
     }
 
@@ -499,9 +507,11 @@ fn get_managed_objects() -> Call<'static> {
 
 /// Connects to the system bus, subscribes to the enabled producers
 /// (BlueZ/NetworkManager), and reads the initial Bluetooth state.
-pub(crate) fn open_system(needs: super::dbus::BusNeeds) -> io::Result<(SystemBus, BluetoothState)> {
+pub(crate) fn open_system(
+    needs: super::dbus::BusNeeds,
+    deadline: Instant,
+) -> io::Result<(SystemBus, BluetoothState)> {
     let mut bus = Bus::open(&system_addresses())?;
-    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
 
     if needs.bluetooth {
         // Server-side `arg0` filters keep unrelated BlueZ traffic (media
@@ -525,13 +535,10 @@ pub(crate) fn open_system(needs: super::dbus::BusNeeds) -> io::Result<(SystemBus
     }
 
     let state = if needs.bluetooth {
-        bus.request(
-            &get_managed_objects(),
-            Instant::now() + INITIAL_QUERY_TIMEOUT,
-        )
-        .ok()
-        .and_then(|reply| parse_managed_objects(&reply))
-        .unwrap_or_default()
+        bus.request(&get_managed_objects(), deadline)
+            .ok()
+            .and_then(|reply| parse_managed_objects(&reply))
+            .unwrap_or_default()
     } else {
         BluetoothState::default()
     };
