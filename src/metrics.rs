@@ -384,20 +384,37 @@ const SLOW_METRIC_TICKS: u64 = 10;
 const RAM_METRIC_TICKS: u64 = 2;
 
 /// Returns the event-loop tick period for the configured modules.
+/// Minute-precision clocks alone tick once a minute (aligned to the
+/// wall-clock minute by the runtime loop); second-precision clocks
+/// and fast metrics keep the 1s tick; anything else idles at 5s.
 pub(crate) fn tick_interval(modules: &[ModuleConfig]) -> Duration {
-    if modules.iter().any(|module| {
-        matches!(
+    let mut minute_clock = false;
+    for module in modules {
+        let is_clock =
+            module.kind == ModuleKind::Clock || module.source.as_deref() == Some("clock");
+        if is_clock {
+            let fmt = module.text_format();
+            if fmt.contains("%S") || fmt.contains("%T") {
+                return Duration::from_secs(1);
+            }
+            minute_clock = true;
+            continue;
+        }
+        if matches!(
             module.kind,
-            ModuleKind::Clock
-                | ModuleKind::Cpu
+            ModuleKind::Cpu
                 | ModuleKind::Ram
                 | ModuleKind::Temp
                 | ModuleKind::Storage
                 | ModuleKind::Battery
                 | ModuleKind::Custom
         ) || module.source.is_some()
-    }) {
-        Duration::from_secs(1)
+        {
+            return Duration::from_secs(1);
+        }
+    }
+    if minute_clock {
+        Duration::from_secs(60)
     } else {
         Duration::from_secs(5)
     }
@@ -925,6 +942,18 @@ mod tests {
     fn tick_interval_follows_configured_modules() {
         let clock: ModuleConfig = toml::from_str("zone=\"center\"\ntype=\"clock\"").unwrap();
         assert_eq!(tick_interval(&[clock]), Duration::from_secs(1));
+
+        // Minute-precision clock alone ticks once a minute.
+        let minute: ModuleConfig =
+            toml::from_str("zone=\"center\"\ntype=\"clock\"\nformat=\"%H:%M\"").unwrap();
+        assert_eq!(
+            tick_interval(std::slice::from_ref(&minute)),
+            Duration::from_secs(60)
+        );
+
+        // ...but a fast metric alongside keeps the 1s tick.
+        let cpu: ModuleConfig = toml::from_str("zone=\"left\"\ntype=\"cpu\"").unwrap();
+        assert_eq!(tick_interval(&[minute, cpu]), Duration::from_secs(1));
 
         let text: ModuleConfig = toml::from_str("zone=\"left\"\ntype=\"text\"").unwrap();
         assert_eq!(tick_interval(&[text]), Duration::from_secs(5));
