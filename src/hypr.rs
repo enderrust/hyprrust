@@ -959,12 +959,12 @@ mod tests {
             resync: false,
         };
 
-        writer
-            .write_all(b"workspacev2>>0x55ac,2\nactivewindow>>kitty,Term")
-            .unwrap();
+        // Split a single event line across two reads. (workspacev2 is
+        // covered elsewhere; it now triggers a live resync, which would
+        // overwrite this fake state with the real compositor's.)
+        writer.write_all(b"activewindow>>kitty,Term").unwrap();
         writer.write_all(b"inal\n").unwrap();
         let info = monitor.pump().unwrap();
-        assert_eq!(info.name, "2");
         assert_eq!(info.title, "Terminal");
 
         writer
