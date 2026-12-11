@@ -663,3 +663,89 @@ pub(crate) fn parse_managed_objects(message: &Message) -> Option<BluetoothState>
         adapter_path,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bus::Bus;
+
+    fn test_system() -> SystemBus {
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        SystemBus::new(Bus {
+            stream: a,
+            inbuf: Vec::new(),
+            start: 0,
+            queued: Vec::new(),
+            serial: 0,
+            unique_name: String::new(),
+        })
+    }
+
+    #[test]
+    fn device_from_dict_reads_nm_fields() {
+        let dict = vec![
+            ("Interface".to_string(), Basic::Text("wlan0")),
+            ("DeviceType".to_string(), Basic::UInt(2)),
+            ("State".to_string(), Basic::UInt(100)),
+            (
+                "ActiveAccessPoint".to_string(),
+                Basic::Text("/org/freedesktop/NetworkManager/AccessPoint/1"),
+            ),
+        ];
+        let dev = device_from_dict("/dev/1", &dict, None);
+        assert_eq!(dev.interface, "wlan0");
+        assert_eq!(dev.dtype, 2);
+        assert_eq!(dev.state, 100);
+        assert_eq!(
+            dev.access_point.as_deref(),
+            Some("/org/freedesktop/NetworkManager/AccessPoint/1")
+        );
+    }
+
+    #[test]
+    fn recompute_prefers_connected_wifi_with_ap_info() {
+        let mut system = test_system();
+        system.device_info.insert(
+            "/dev/wlan".to_string(),
+            NmDevice {
+                interface: "wlan0".to_string(),
+                dtype: 2,
+                state: 100,
+                access_point: Some("/ap/1".to_string()),
+            },
+        );
+        system.device_info.insert(
+            "/dev/eth".to_string(),
+            NmDevice {
+                interface: "eth0".to_string(),
+                dtype: 1,
+                state: 100,
+                access_point: None,
+            },
+        );
+        system
+            .ap_info
+            .insert("/ap/1".to_string(), ("HomeNet".to_string(), 72));
+        system.recompute_network();
+        assert_eq!(system.network.interface, "wlan0");
+        assert_eq!(system.network.ssid, "HomeNet");
+        assert_eq!(system.network.strength, 72);
+        assert_eq!(system.network.state, "connected");
+    }
+
+    #[test]
+    fn recompute_detects_vpn_tunnel() {
+        let mut system = test_system();
+        system.device_info.insert(
+            "/dev/wg".to_string(),
+            NmDevice {
+                interface: "wg0".to_string(),
+                dtype: 29,
+                state: 100,
+                access_point: None,
+            },
+        );
+        system.recompute_network();
+        assert!(system.network.vpn);
+    }
+}

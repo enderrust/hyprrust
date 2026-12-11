@@ -289,6 +289,34 @@ mod tests {
     }
 
     #[test]
+    fn widget_kind_inference_covers_bus_sources() {
+        let dir = std::env::temp_dir().join(format!("hyprrust-widget-kind-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("w.toml");
+        std::fs::write(
+            &path,
+            "[[row]]\nsource = \"media.title\"\n\n[[row]]\nsource = \"audio.volume\"\n\n[[row]]\nsource = \"mic.muted\"\n\n[[row]]\nsource = \"network.ssid\"\n\n[[row]]\nsource = \"notifications.count\"\n\n[[row]]\nsource = \"bluetooth.state\"\n\n[[row]]\nsource = \"keyboard.layout\"\n\n[[row]]\nsource = \"clock\"\n",
+        )
+        .unwrap();
+        let rows = load_widget(&path, &HashMap::new()).unwrap();
+        let kinds: Vec<ModuleKind> = rows.iter().map(|r| r.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ModuleKind::Media,
+                ModuleKind::Audio,
+                ModuleKind::Mic,
+                ModuleKind::Network,
+                ModuleKind::Notifications,
+                ModuleKind::Bluetooth,
+                ModuleKind::Keyboard,
+                ModuleKind::Clock,
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn missing_widget_is_an_error() {
         assert!(load_widget(Path::new("/nonexistent/widget.toml"), &HashMap::new()).is_err());
     }

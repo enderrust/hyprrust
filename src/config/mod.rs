@@ -1786,6 +1786,53 @@ mod tests {
     }
 
     #[test]
+    fn normalize_rejects_bad_values() {
+        let cases = [
+            // duplicate output override
+            "[[output]]\nname=\"HDMI-A-1\"\n\n[[output]]\nname=\"HDMI-A-1\"\n",
+            // module size <= 0
+            "[[module]]\nzone=\"left\"\ntype=\"text\"\nsize=0\n",
+            // font line_height <= 0
+            "[font]\nline_height=0\n",
+            // bad battery_scope
+            "[[module]]\nzone=\"left\"\ntype=\"battery\"\nbattery_scope=\"bogus\"\n",
+            // bad week_start on a popup
+            "[[popup]]\nname=\"calendar\"\nsource=\"calendar\"\nweek_start=\"wednesday\"\n",
+        ];
+        for (i, text) in cases.iter().enumerate() {
+            let mut config: Config = toml::from_str(text).unwrap();
+            assert!(
+                config.normalize().is_err(),
+                "case {i} must be rejected: {text}"
+            );
+        }
+        // >32 popups rejected.
+        let many = (0..33)
+            .map(|i| format!("[[popup]]\nname=\"p{i}\"\nsource=\"static\"\nlines=[\"x\"]\n"))
+            .collect::<String>();
+        let mut config: Config = toml::from_str(&many).unwrap();
+        assert!(config.normalize().is_err());
+    }
+
+    #[test]
+    #[ignore = "benchmark: run with cargo test --release -- --ignored"]
+    fn bench_config_load() {
+        let rice = std::path::Path::new("examples/rice.toml");
+        let example = std::path::Path::new("config.example.toml");
+        for path in [rice, example] {
+            let start = std::time::Instant::now();
+            for _ in 0..50 {
+                let _ = Config::load_from(path).expect("loads");
+            }
+            eprintln!(
+                "bench config load {}: {:.3}ms/load",
+                path.display(),
+                start.elapsed().as_secs_f64() * 1e3 / 50.0
+            );
+        }
+    }
+
+    #[test]
     fn source_modules_parse_without_a_type() {
         let config: Config =
             toml::from_str("[[module]]\nzone = 'right'\nsource = 'sys.cpu'\nrender = 'bar'\n")

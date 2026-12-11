@@ -1077,4 +1077,26 @@ mod tests {
         // A family that the bundled font does not declare still renders.
         assert!(text.measure("Hi", style, Some("Missing Family")) > 0);
     }
+
+    #[test]
+    #[ignore = "benchmark: run with cargo test --release -- --ignored"]
+    fn bench_measure_warm_vs_cold() {
+        let mut text = TextRenderer::new(&FontConfig::default());
+        let style = TextStyle {
+            size: 20.0,
+            line_height: 24.0,
+            weight: 600,
+        };
+        let start = std::time::Instant::now();
+        for _ in 0..2000 {
+            text.measure("Workspace 3 — some window title", style, None);
+        }
+        let warm = start.elapsed().as_secs_f64() * 1e3 / 2000.0;
+        let start = std::time::Instant::now();
+        for i in 0..2000 {
+            text.measure(&format!("unique title {i}"), style, None);
+        }
+        let cold = start.elapsed().as_secs_f64() * 1e3 / 2000.0;
+        eprintln!("bench measure: warm={warm:.4}ms cold={cold:.4}ms per call");
+    }
 }

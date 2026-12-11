@@ -595,6 +595,35 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "benchmark: run with cargo test --release -- --ignored"]
+    fn bench_scan_and_filter_512() {
+        let base = std::env::temp_dir().join(format!("hyprrust-bench-scan-{}", std::process::id()));
+        let dir = base.join("apps");
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..512 {
+            std::fs::write(
+                dir.join(format!("app{i}.desktop")),
+                format!("[Desktop Entry]\nName=Application Number {i}\nGenericName=Tool {i}\nExec=app{i}\n"),
+            )
+            .unwrap();
+        }
+        let start = std::time::Instant::now();
+        let apps = scan_apps(&[dir], 512);
+        let scan_ms = start.elapsed().as_secs_f64() * 1e3;
+        let start = std::time::Instant::now();
+        for q in ["fi", "app", "number 4", "xyz"] {
+            let _ = filter_apps(&apps, q);
+        }
+        let filter_ms = start.elapsed().as_secs_f64() * 1e3;
+        eprintln!(
+            "bench scan512: scan={scan_ms:.2}ms filter4={filter_ms:.2}ms entries={}",
+            apps.len()
+        );
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(apps.len(), 512);
+    }
+
+    #[test]
     fn scan_dedupes_after_successful_parse() {
         let base = std::env::temp_dir().join(format!("hyprrust-scan-test-{}", std::process::id()));
         let dir1 = base.join("one");
