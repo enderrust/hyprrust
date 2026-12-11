@@ -119,6 +119,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
                 if state.panel.panel_output == Some(out_id) {
                     close_panel(state);
                 }
+                crate::wayland::refresh_wallpaper_margins(state);
             }
             buffer.mapping.bytes_mut().fill(0);
             surface.attach(Some(&buffer.proxy), 0, 0);
@@ -135,6 +136,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
                 layer.set_exclusive_zone(eff_bar.exclusive_zone as i32);
             }
             surface.set_input_region(None);
+            crate::wayland::refresh_wallpaper_margins(state);
         }
         let data = BarData {
             workspace: &state.workspace.name,

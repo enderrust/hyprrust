@@ -47,8 +47,13 @@ pub(crate) fn load_frame(path: &Path, target_w: u32, target_h: u32) -> Option<Fr
 fn decode_image(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
     if bytes.starts_with(&PNG_SIGNATURE) {
-        return crate::png::decode_rgba_limited(bytes, 16384, MAX_FILE_BYTES as usize, MAX_PNG_RAW)
-            .filter(|(w, h, _)| pixel_count_ok(*w, *h));
+        return crate::png::decode_rgba_limited(
+            bytes,
+            16384,
+            MAX_FILE_BYTES as usize,
+            MAX_PNG_RAW,
+            MAX_PIXELS,
+        );
     }
     if bytes.starts_with(&[0xff, 0xd8]) {
         return decode_jpeg(bytes);
@@ -68,6 +73,11 @@ fn decode_jpeg(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     if width == 0 || height == 0 || !pixel_count_ok(width, height) {
         return None;
     }
+    let orientation = info
+        .exif_data
+        .as_deref()
+        .and_then(exif_orientation)
+        .unwrap_or(1);
     let raw = decoder.decode().ok()?;
     let pixels = (width * height) as usize;
     // Output shape follows the component count: gray, RGB, or CMYK
@@ -99,7 +109,119 @@ fn decode_jpeg(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
             .collect(),
         _ => return None,
     };
-    Some((width, height, rgba))
+    Some(apply_orientation(rgba, width, height, orientation))
+}
+
+/// Reads EXIF orientation (tag 0x0112) from a TIFF block (with or
+/// without the `Exif\0\0` APP1 prefix). Bounds-checked; `None` on
+/// any inconsistency (caller defaults to 1 = as stored).
+fn exif_orientation(data: &[u8]) -> Option<u16> {
+    let tiff = data.strip_prefix(b"Exif\0\0").unwrap_or(data);
+    let at = |off: usize, len: usize| tiff.get(off..off + len);
+    let u16_at = |off: usize, le: bool| -> Option<u16> {
+        let b = at(off, 2)?;
+        Some(if le {
+            u16::from_le_bytes([b[0], b[1]])
+        } else {
+            u16::from_be_bytes([b[0], b[1]])
+        })
+    };
+    let u32_at = |off: usize, le: bool| -> Option<u32> {
+        let b = at(off, 4)?;
+        Some(if le {
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        } else {
+            u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+        })
+    };
+    let le = match at(0, 2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    if u16_at(2, le)? != 42 {
+        return None;
+    }
+    let ifd = u32_at(4, le)? as usize;
+    let count = u16_at(ifd, le)? as usize;
+    for i in 0..count {
+        let entry = ifd + 2 + i * 12;
+        if u16_at(entry, le)? == 0x0112 {
+            // SHORT, count 1: value sits in the first 2 bytes of the
+            // 4-byte value field.
+            return u16_at(entry + 8, le);
+        }
+    }
+    None
+}
+
+/// Applies an EXIF orientation (1–8) to stored RGBA pixels, returning
+/// the visual pixels and dimensions.
+fn apply_orientation(rgba: Vec<u8>, w: u32, h: u32, orientation: u16) -> (u32, u32, Vec<u8>) {
+    if !(2..=8).contains(&orientation) || w == 0 || h == 0 {
+        return (w, h, rgba);
+    }
+    let (ow, oh) = if orientation >= 5 { (h, w) } else { (w, h) };
+    let mut out = vec![0u8; rgba.len()];
+    for y in 0..oh {
+        for x in 0..ow {
+            let (sx, sy) = match orientation {
+                2 => (w - 1 - x, y),
+                3 => (w - 1 - x, h - 1 - y),
+                4 => (x, h - 1 - y),
+                5 => (y, x),
+                6 => (y, h - 1 - x),
+                7 => (w - 1 - y, h - 1 - x),
+                _ => (w - 1 - y, x),
+            };
+            let src = (sy as usize * w as usize + sx as usize) * 4;
+            let dst = (y as usize * ow as usize + x as usize) * 4;
+            out[dst..dst + 4].copy_from_slice(&rgba[src..src + 4]);
+        }
+    }
+    (ow, oh, out)
+}
+
+/// Cheap validity probe for config validation: PNG signature + IHDR
+/// dimensions, or JPEG headers via zune — no full decode. Enforces
+/// the same pixel cap as loading.
+pub(crate) fn probe_image(path: &Path) -> Result<(), String> {
+    let mut file =
+        std::fs::File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let mut head = vec![0u8; 256 * 1024];
+    let n = file.read(&mut head).map_err(|e| e.to_string())?;
+    head.truncate(n);
+    const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
+    if head.starts_with(&PNG_SIGNATURE) {
+        let dim = |off: usize| -> Option<u32> {
+            head.get(off..off + 4)
+                .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+        };
+        let (Some(w), Some(h)) = (dim(16), dim(20)) else {
+            return Err("PNG header truncated".to_string());
+        };
+        if !pixel_count_ok(w, h) {
+            return Err(format!("PNG dimensions {w}x{h} exceed pixel limit"));
+        }
+        return Ok(());
+    }
+    if head.starts_with(&[0xff, 0xd8]) {
+        let mut decoder = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(&head[..]));
+        decoder
+            .decode_headers()
+            .map_err(|e| format!("JPEG header error: {e:?}"))?;
+        let Some(info) = decoder.info() else {
+            return Err("JPEG header incomplete".to_string());
+        };
+        if !pixel_count_ok(u32::from(info.width), u32::from(info.height)) {
+            return Err(format!(
+                "JPEG dimensions {}x{} exceed pixel limit",
+                info.width, info.height
+            ));
+        }
+        return Ok(());
+    }
+    Err("unsupported wallpaper format (want PNG or JPEG)".to_string())
 }
 
 /// Center-crops `rgba` to the target aspect and nearest-neighbor
@@ -117,15 +239,15 @@ pub(crate) fn fill_crop(
     let visible_h = f64::from(target_h) / scale;
     let origin_x = ((sw - visible_w) / 2.0).max(0.0);
     let origin_y = ((sh - visible_h) / 2.0).max(0.0);
-    let mut out = vec![0u8; (target_w * target_h * 4) as usize];
+    let mut out = vec![0u8; target_w as usize * target_h as usize * 4];
     for y in 0..target_h {
         let sy = (origin_y + (f64::from(y) + 0.5) / scale) as u32;
         let sy = sy.min(src_h.saturating_sub(1));
         for x in 0..target_w {
             let sx = (origin_x + (f64::from(x) + 0.5) / scale) as u32;
             let sx = sx.min(src_w.saturating_sub(1));
-            let src = ((sy * src_w + sx) * 4) as usize;
-            let dst = ((y * target_w + x) * 4) as usize;
+            let src = (sy as usize * src_w as usize + sx as usize) * 4;
+            let dst = (y as usize * target_w as usize + x as usize) * 4;
             out[dst] = rgba[src + 2];
             out[dst + 1] = rgba[src + 1];
             out[dst + 2] = rgba[src];
@@ -143,12 +265,12 @@ pub(crate) fn draw_frame(frame: &Frame, dst: &mut [u8], buf_w: u32, buf_h: u32) 
     }
     for y in 0..buf_h {
         let sy = ((u64::from(y) * u64::from(frame.height)) / u64::from(buf_h.max(1))) as u32;
-        let src_row = (sy * frame.width * 4) as usize;
-        let dst_row = (y * buf_w * 4) as usize;
+        let src_row = sy as usize * frame.width as usize * 4;
+        let dst_row = y as usize * buf_w as usize * 4;
         for x in 0..buf_w {
             let sx = ((u64::from(x) * u64::from(frame.width)) / u64::from(buf_w.max(1))) as u32;
-            let src = src_row + (sx * 4) as usize;
-            let dst_px = dst_row + (x * 4) as usize;
+            let src = src_row + sx as usize * 4;
+            let dst_px = dst_row + x as usize * 4;
             dst[dst_px..dst_px + 4].copy_from_slice(&frame.bgra[src..src + 4]);
         }
     }
@@ -203,6 +325,30 @@ mod tests {
         assert!(decode_image(&[0xff, 0xd8, 0xff]).is_none());
         assert!(!pixel_count_ok(4000, 4000));
         assert!(pixel_count_ok(3840, 2160));
+    }
+
+    #[test]
+    fn exif_orientation_parses_and_applies() {
+        // Little-endian TIFF: header + IFD with one SHORT entry (0x0112 = 6).
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"Exif\0\0II");
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x0112u16.to_le_bytes());
+        tiff.extend_from_slice(&3u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&6u16.to_le_bytes());
+        tiff.extend_from_slice(&[0, 0]);
+        assert_eq!(exif_orientation(&tiff), Some(6));
+        assert_eq!(exif_orientation(b"garbage"), None);
+        // Stored 2x1 [red, green]; orientation 6 (rotate 90 CW for
+        // display) -> 1x2 [red; green].
+        let rgba = vec![255, 0, 0, 255, 0, 255, 0, 255];
+        let (w, h, out) = apply_orientation(rgba, 2, 1, 6);
+        assert_eq!((w, h), (1, 2));
+        assert_eq!(px(&out, 1, 0, 0), [255, 0, 0, 255]);
+        assert_eq!(px(&out, 1, 0, 1), [0, 255, 0, 255]);
     }
 
     #[test]

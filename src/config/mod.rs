@@ -1310,6 +1310,8 @@ impl Config {
             if !path.is_file() {
                 return Err(format!("wallpaper.path does not exist: {}", path.display()));
             }
+            crate::wallpaper::probe_image(&path)
+                .map_err(|e| format!("wallpaper.path {}: {e}", path.display()))?;
         }
         for ov in &self.output_overrides {
             if let Some(raw) = ov.wallpaper.as_deref().map(str::trim)
@@ -1323,6 +1325,8 @@ impl Config {
                         path.display()
                     ));
                 }
+                crate::wallpaper::probe_image(&path)
+                    .map_err(|e| format!("output {} wallpaper {}: {e}", ov.name, path.display()))?;
             }
         }
 

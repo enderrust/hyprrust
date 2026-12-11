@@ -1053,11 +1053,14 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, WallpaperRole> for Stat
                 ) != (width, height)
                 {
                     let path = state.wallpapers[idx].path.clone();
+                    // Only record the new logical size on a successful
+                    // recrop: otherwise the old frame would stretch to
+                    // the new aspect and never retry the decode.
                     if let Some(frame) = crate::wallpaper::load_frame(&path, width, height) {
+                        state.wallpapers[idx].logical_w = width;
+                        state.wallpapers[idx].logical_h = height;
                         state.wallpapers[idx].frame = Some(frame);
                     }
-                    state.wallpapers[idx].logical_w = width;
-                    state.wallpapers[idx].logical_h = height;
                 }
                 let scale = state.output_scale(role.id).max(1) as f32;
                 let (bw, bh) = (
@@ -1075,8 +1078,6 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, WallpaperRole> for Stat
                     match create_buffer(state, bw, bh, qh, WallpaperRole { id: role.id }) {
                         Ok(buffer) => {
                             let wp = &mut state.wallpapers[idx];
-                            wp.logical_w = width;
-                            wp.logical_h = height;
                             wp.buffer = Some(buffer);
                             wp.released = true;
                             wp.dirty = true;
@@ -1518,28 +1519,7 @@ fn create_wallpaper_with_frame(
     // Pull the surface back over the bar's own exclusive zone (the
     // compositor offsets left/top-anchored surfaces by it), so the
     // image covers the whole output underneath the transparent bar.
-    let bar_cfg = state
-        .config
-        .for_output(&out.name)
-        .map(|c| c.bar.clone())
-        .unwrap_or_else(|| state.config.bar.clone());
-    let bar_shown = state
-        .config
-        .bar
-        .outputs
-        .as_ref()
-        .is_none_or(|names| names.is_empty() || names.iter().any(|n| n == &out.name));
-    let ez = if bar_shown {
-        bar_cfg.exclusive_zone as i32
-    } else {
-        0
-    };
-    let (mt, mr, mb, ml) = match bar_cfg.position {
-        BarPosition::Left => (0, 0, 0, -ez),
-        BarPosition::Right => (0, -ez, 0, 0),
-        BarPosition::Top => (-ez, 0, 0, 0),
-        BarPosition::Bottom => (0, 0, -ez, 0),
-    };
+    let (mt, mr, mb, ml) = wallpaper_margins(state, output_id);
     layer.set_margin(mt, mr, mb, ml);
     layer.set_exclusive_zone(0);
     layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
@@ -1576,14 +1556,68 @@ pub(crate) fn destroy_wallpaper(state: &mut State, idx: usize) {
     }
 }
 
+/// Negative margin pulling a wallpaper surface back over its bar's
+/// exclusive zone. Zero while the bar is fullscreen-hidden on that
+/// output (its zone is released then).
+fn wallpaper_margins(state: &State, output_id: u32) -> (i32, i32, i32, i32) {
+    let Some(out) = state.outputs.iter().find(|o| o.id == output_id) else {
+        return (0, 0, 0, 0);
+    };
+    let bar_cfg = state
+        .config
+        .for_output(&out.name)
+        .map(|c| c.bar.clone())
+        .unwrap_or_else(|| state.config.bar.clone());
+    let bar_shown = state
+        .config
+        .bar
+        .outputs
+        .as_ref()
+        .is_none_or(|names| names.is_empty() || names.iter().any(|n| n == &out.name));
+    let hidden = state
+        .bars
+        .iter()
+        .find(|b| b.id == output_id)
+        .is_some_and(|b| b.hidden_applied);
+    let ez = if bar_shown && !hidden {
+        bar_cfg.exclusive_zone as i32
+    } else {
+        0
+    };
+    match bar_cfg.position {
+        BarPosition::Left => (0, 0, 0, -ez),
+        BarPosition::Right => (0, -ez, 0, 0),
+        BarPosition::Top => (-ez, 0, 0, 0),
+        BarPosition::Bottom => (0, 0, -ez, 0),
+    }
+}
+
+/// Recomputes every wallpaper surface's margin from the current bar
+/// geometry/hide state. Called after bar geometry applies and when
+/// fullscreen auto-hide toggles a bar.
+pub(crate) fn refresh_wallpaper_margins(state: &State) {
+    for wp in &state.wallpapers {
+        if let Some(layer) = wp.layer.as_ref() {
+            let (mt, mr, mb, ml) = wallpaper_margins(state, wp.id);
+            layer.set_margin(mt, mr, mb, ml);
+        }
+        if let Some(surface) = wp.surface.as_ref() {
+            surface.commit();
+        }
+    }
+}
+
 /// Swaps all wallpaper frames atomically on config change: every new
-/// frame is decoded before any old surface is destroyed.
+/// frame is decoded before any old surface is destroyed. If any
+/// configured output fails to decode, the existing wallpapers stay.
 pub(crate) fn reconcile_wallpapers(state: &mut State, qh: &QueueHandle<State>) {
     let mut frames: Vec<(u32, std::path::PathBuf, crate::wallpaper::Frame)> = Vec::new();
+    let mut configured = 0usize;
     for out in state.outputs.iter().filter(|o| o.done) {
         let Some(path) = state.config.wallpaper_path_for(&out.name) else {
             continue;
         };
+        configured += 1;
         let (tw, th) = output_logical(state, out.id);
         match crate::wallpaper::load_frame(&path, tw, th) {
             Some(frame) => frames.push((out.id, path, frame)),
@@ -1592,6 +1626,10 @@ pub(crate) fn reconcile_wallpapers(state: &mut State, qh: &QueueHandle<State>) {
                 path.display()
             ),
         }
+    }
+    if frames.len() != configured {
+        eprintln!("Hyprrust: keeping existing wallpaper (decode failed)");
+        return;
     }
     while !state.wallpapers.is_empty() {
         destroy_wallpaper(state, 0);
@@ -1673,6 +1711,7 @@ pub(crate) fn apply_bar_geometry(state: &mut State) {
             surface.commit();
         }
     }
+    refresh_wallpaper_margins(state);
 }
 
 /// Allocates a buffer for either layer surface, or reports a missing `wl_shm`.

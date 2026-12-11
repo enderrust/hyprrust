@@ -51,16 +51,23 @@ impl ClipboardState {
             .max(1);
     }
 
-    /// Starts a populate worker unless one is already running. The worker
-    /// is the only thread: capture is capped by `actions::capture_lines`.
+    /// Starts a populate worker unless one is already running. A
+    /// result that landed while the popup was closed is drained
+    /// first, so a reopen never waits on (or settles for) a stale
+    /// snapshot with `pending` stuck true.
     pub(crate) fn request_refresh(&mut self) {
         if self.pending {
-            return;
+            self.drain();
+            if self.pending {
+                return;
+            }
         }
         self.pending = true;
         let sender = self.sender.clone();
+        // Sized so `bound` long previews cannot truncate each other.
+        let cap = (self.bound * 4096).clamp(64 * 1024, 1024 * 1024);
         std::thread::spawn(move || {
-            let lines = actions::capture_lines("cliphist list").unwrap_or_default();
+            let lines = actions::capture_lines_sized("cliphist list", cap).unwrap_or_default();
             let _ = sender.send(lines);
         });
     }
@@ -114,8 +121,10 @@ pub(crate) fn parse_entries(lines: &[String], bound: usize) -> Vec<ClipboardEntr
 
 /// Shell pipeline restoring history entry `id` to the clipboard. The id
 /// is a parsed integer, so interpolation cannot inject shell syntax.
+/// Decode goes to a temp file first: a failed decode must not run
+/// `wl-copy` on empty stdin and silently clear the clipboard.
 pub(crate) fn decode_command(id: u64) -> String {
-    format!("cliphist decode {id} | wl-copy")
+    format!("F=$(mktemp) && cliphist decode {id} > \"$F\" && wl-copy < \"$F\"; rm -f \"$F\"")
 }
 
 /// Restores the entry shown at `row`. Returns true when one was restored.
@@ -163,6 +172,9 @@ mod tests {
 
     #[test]
     fn decode_command_is_numeric_only() {
-        assert_eq!(decode_command(42), "cliphist decode 42 | wl-copy");
+        assert_eq!(
+            decode_command(42),
+            "F=$(mktemp) && cliphist decode 42 > \"$F\" && wl-copy < \"$F\"; rm -f \"$F\""
+        );
     }
 }

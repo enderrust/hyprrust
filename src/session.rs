@@ -81,6 +81,7 @@ impl DbusMonitor {
                 {
                     self.tray_host_registered = true;
                     self.reply(message, "", Vec::new());
+                    self.emit_watcher_signal("StatusNotifierHostRegistered", "", &[]);
                     false
                 }
                 (Some("org.freedesktop.DBus.Properties"), Some("Get")) if self.watcher_owned => {
@@ -307,6 +308,23 @@ impl DbusMonitor {
             return self.request_media_refresh(&name);
         }
 
+        // Losing the watcher name invalidates every registered item:
+        // tell hosts, then drop the entries and our flags.
+        if gone && name == "org.kde.StatusNotifierWatcher" && self.watcher_owned {
+            let removed: Vec<String> = self.tray_entries.iter().map(|e| e.key.clone()).collect();
+            for key in &removed {
+                self.emit_watcher_signal(
+                    "StatusNotifierItemUnregistered",
+                    "s",
+                    &wire::body_string(key),
+                );
+            }
+            self.tray_entries.clear();
+            self.watcher_owned = false;
+            self.tray_host_registered = false;
+            return !removed.is_empty();
+        }
+
         if gone {
             let removed: Vec<String> = self
                 .tray_entries
@@ -346,6 +364,8 @@ impl DbusMonitor {
                 self.watcher_owned = true;
                 self.tray_host_registered = true;
                 eprintln!("Hyprrust: claimed org.kde.StatusNotifierWatcher");
+                // Hosts waiting on this signal may register items now.
+                self.emit_watcher_signal("StatusNotifierHostRegistered", "", &[]);
                 // No enumerate here: items registered with the previous
                 // watcher do not re-register after its death, and the
                 // startup/reconnect paths enumerate when they should.
@@ -398,7 +418,15 @@ impl DbusMonitor {
             );
             return false;
         };
-        let key = watcher_item_key(message.sender.as_deref().unwrap_or_default(), service);
+        let Some(key) = watcher_item_key(message.sender.as_deref().unwrap_or_default(), service)
+        else {
+            self.error_reply(
+                message,
+                "org.freedesktop.DBus.Error.InvalidArgs",
+                "RegisterStatusNotifierItem service does not match sender",
+            );
+            return false;
+        };
         let changed = self.register_tray_item(&key);
         self.reply(message, "", Vec::new());
         self.emit_watcher_signal(
@@ -412,6 +440,11 @@ impl DbusMonitor {
     fn handle_watcher_get(&mut self, message: &Message) -> bool {
         let mut reader = wire::Reader::new(&message.body, message.big_endian);
         let (Some(iface), Some(prop)) = (reader.string(), reader.string()) else {
+            self.error_reply(
+                message,
+                "org.freedesktop.DBus.Error.InvalidArgs",
+                "Properties.Get needs (interface, property)",
+            );
             return false;
         };
         if iface != "org.kde.StatusNotifierWatcher" {
@@ -431,6 +464,11 @@ impl DbusMonitor {
                 let host = self.tray_host_registered;
                 self.reply(message, "v", wire::body_variant_bool(host));
             }
+            // Qt's KStatusNotifierItem probes this and only registers
+            // when it reads 0.
+            "ProtocolVersion" => {
+                self.reply(message, "v", wire::body_variant_int(0));
+            }
             _ => self.error_reply(
                 message,
                 "org.freedesktop.DBus.Properties.UnknownProperty",
@@ -443,9 +481,15 @@ impl DbusMonitor {
     fn handle_watcher_getall(&mut self, message: &Message) -> bool {
         let mut reader = wire::Reader::new(&message.body, message.big_endian);
         let Some(iface) = reader.string() else {
+            self.error_reply(
+                message,
+                "org.freedesktop.DBus.Error.InvalidArgs",
+                "Properties.GetAll needs an interface string",
+            );
             return false;
         };
-        if iface == "org.kde.StatusNotifierWatcher" {
+        // "" means all interfaces on the object: answer with ours.
+        if iface == "org.kde.StatusNotifierWatcher" || iface.is_empty() {
             let keys: Vec<&str> = self.tray_entries.iter().map(|e| e.key.as_str()).collect();
             let host = self.tray_host_registered;
             self.reply(message, "a{sv}", wire::body_watcher_getall(&keys, host));
@@ -1036,13 +1080,21 @@ fn expire_after(expire_ms: i32) -> Option<Instant> {
 /// the tray key format (`<bus name>/<path without leading slash>`):
 /// a leading-slash path is completed with the sender's unique name,
 /// a bare name gets the conventional item path appended.
-fn watcher_item_key(sender: &str, service: &str) -> String {
+fn watcher_item_key(sender: &str, service: &str) -> Option<String> {
+    if service.is_empty() || sender.is_empty() {
+        return None;
+    }
     if let Some(rest) = service.strip_prefix('/') {
-        format!("{sender}/{rest}")
-    } else if service.contains('/') {
-        service.to_string()
+        Some(format!("{sender}/{rest}"))
+    } else if let Some((name, _)) = service.split_once('/') {
+        // Unique-name form must name the sender; a well-known name
+        // cannot be verified cheaply and is taken at face value.
+        if name.starts_with(':') && name != sender {
+            return None;
+        }
+        Some(service.to_string())
     } else {
-        format!("{service}/StatusNotifierItem")
+        Some(format!("{service}/StatusNotifierItem"))
     }
 }
 
@@ -1402,17 +1454,20 @@ mod tests {
     #[test]
     fn watcher_item_key_forms() {
         assert_eq!(
-            watcher_item_key(":1.42", "/StatusNotifierItem"),
-            ":1.42/StatusNotifierItem"
+            watcher_item_key(":1.42", "/StatusNotifierItem").as_deref(),
+            Some(":1.42/StatusNotifierItem")
         );
         assert_eq!(
-            watcher_item_key(":1.42", ":1.42/StatusNotifierItem"),
-            ":1.42/StatusNotifierItem"
+            watcher_item_key(":1.42", ":1.42/StatusNotifierItem").as_deref(),
+            Some(":1.42/StatusNotifierItem")
         );
         assert_eq!(
-            watcher_item_key(":1.42", "org.example.Item"),
-            "org.example.Item/StatusNotifierItem"
+            watcher_item_key(":1.42", "org.example.Item").as_deref(),
+            Some("org.example.Item/StatusNotifierItem")
         );
+        assert_eq!(watcher_item_key(":1.42", ""), None);
+        assert_eq!(watcher_item_key(":1.42", ":1.99/StatusNotifierItem"), None);
+        assert_eq!(watcher_item_key("", "/StatusNotifierItem"), None);
     }
 
     fn pad(buf: &mut Vec<u8>, a: usize) {

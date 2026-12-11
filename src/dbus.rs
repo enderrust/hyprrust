@@ -72,6 +72,10 @@ impl BusNeeds {
                 flag_source(source, &mut needs);
             }
         }
+        // The built-in network popup is keybind-reachable with no
+        // module or [[popup]] reference, so the system bus must be up
+        // whenever it could be opened.
+        needs.network = true;
         for popup in &config.popups {
             match popup.source.trim() {
                 "media" => needs.media = true,
@@ -512,17 +516,23 @@ impl DbusMonitor {
     }
 
     /// Activates an open/saved access point by object path.
-    pub(crate) fn activate_network_ap(&mut self, access_point: &str) {
-        if let Some(system) = self.system.as_mut() {
-            system.activate_ap(access_point);
-        }
+    pub(crate) fn activate_network_ap(&mut self, access_point: &str) -> bool {
+        self.system
+            .as_mut()
+            .is_some_and(|system| system.activate_ap(access_point))
     }
 
-    /// Creates and activates a WPA-PSK connection for `ssid`.
-    pub(crate) fn add_and_activate_network_ap(&mut self, ssid: &str, password: &str) {
-        if let Some(system) = self.system.as_mut() {
-            system.add_and_activate_ap(ssid, password);
-        }
+    /// Creates and activates a connection for the clicked AP.
+    /// Returns true when the call was dispatched.
+    pub(crate) fn add_and_activate_network_ap(
+        &mut self,
+        path: &str,
+        ssid: &str,
+        password: &str,
+    ) -> bool {
+        self.system
+            .as_mut()
+            .is_some_and(|system| system.add_and_activate_ap(path, ssid, password))
     }
 
     pub(crate) fn network_snapshot(&self) -> crate::metrics::NetworkInfo {
@@ -619,6 +629,11 @@ fn open_session_buses(
                         "type='signal',interface='org.kde.StatusNotifierWatcher',member='StatusNotifierItemRegistered'",
                         "type='signal',interface='org.kde.StatusNotifierWatcher',member='StatusNotifierItemUnregistered'",
                         "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/kde/StatusNotifierItem',arg0='org.kde.StatusNotifierItem'",
+                        // Generic NameOwnerChanged: tray item/host
+                        // unique names are unknowable in advance, and
+                        // dead-name cleanup (ours or a served watcher's
+                        // Unregistered broadcasts) depends on it.
+                        "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged'",
                     ] {
                         let _ = bus.request(&add_match(rule), deadline);
                     }

@@ -18,9 +18,11 @@ use crate::{
 /// being joined and the (masked when drawn) password typed so far.
 #[derive(Clone, Debug)]
 pub(crate) struct NetworkPassword {
-    /// Index into `State::network_aps` being joined.
-    pub(crate) ap_index: usize,
+    /// Object path of the AP being joined (stable across re-sorts of
+    /// the live AP snapshot, unlike a row index).
+    pub(crate) path: String,
     pub(crate) ssid: String,
+    pub(crate) ssid_bytes: Vec<u8>,
     pub(crate) text: String,
 }
 
@@ -52,24 +54,48 @@ pub(crate) fn sync_network_rows(state: &mut State) {
 pub(crate) fn network_activate(state: &mut State, row: usize) {
     if let Some(pw) = state.network_password.clone() {
         // Activating the header row or the pending AP itself submits
-        // (Enter keeps the AP row selected, so it must submit too);
-        // activating a different AP retargets the entry to it.
-        if row == 0 || row == pw.ap_index + 1 {
-            if let Some(monitor) = state.dbus_monitor.as_mut() {
-                monitor.add_and_activate_network_ap(&pw.ssid, &pw.text);
+        // (Enter keeps an AP row selected, so it must submit too);
+        // activating a different AP retargets the entry to it, or
+        // joins it directly when it is open. AP identity is by object
+        // path/SSID, never row index: live scans re-sort the rows.
+        let clicked = row.checked_sub(1).and_then(|i| state.network_aps.get(i));
+        let submit = row == 0
+            || clicked.is_some_and(|ap| ap.path == pw.path || ap.ssid_bytes == pw.ssid_bytes);
+        if submit {
+            if pw.text.is_empty() {
+                return;
             }
-            state.network_password = None;
-            sync_network_rows(state);
-            close_panel(state);
-        } else if let Some(ap) = state.network_aps.get(row - 1) {
-            state.network_password = Some(NetworkPassword {
-                ap_index: row - 1,
-                ssid: ap.ssid.clone(),
-                text: String::new(),
+            let dispatched = state.dbus_monitor.as_mut().is_some_and(|monitor| {
+                monitor.add_and_activate_network_ap(&pw.path, &pw.ssid, &pw.text)
             });
-            sync_network_rows(state);
-            state.panel.panel_dirty = true;
-            resize_panel(state);
+            if dispatched {
+                state.network_password = None;
+                sync_network_rows(state);
+                close_panel(state);
+            }
+            return;
+        }
+        if let Some(ap) = clicked {
+            if ap.secured {
+                state.network_password = Some(NetworkPassword {
+                    path: ap.path.clone(),
+                    ssid: ap.ssid.clone(),
+                    ssid_bytes: ap.ssid_bytes.clone(),
+                    text: String::new(),
+                });
+                sync_network_rows(state);
+                state.panel.panel_dirty = true;
+                resize_panel(state);
+            } else {
+                let path = ap.path.clone();
+                state.network_password = None;
+                sync_network_rows(state);
+                set_panel_keyboard_exclusive(state, false);
+                if let Some(monitor) = state.dbus_monitor.as_mut() {
+                    monitor.activate_network_ap(&path);
+                }
+                close_panel(state);
+            }
         }
         return;
     }
@@ -78,8 +104,9 @@ pub(crate) fn network_activate(state: &mut State, row: usize) {
     };
     if ap.secured {
         state.network_password = Some(NetworkPassword {
-            ap_index: row - 1,
+            path: ap.path.clone(),
             ssid: ap.ssid.clone(),
+            ssid_bytes: ap.ssid_bytes.clone(),
             text: String::new(),
         });
         sync_network_rows(state);
@@ -103,7 +130,11 @@ pub(crate) fn network_type_char(state: &mut State, ch: Option<char>) -> bool {
     };
     match ch {
         Some(c) => {
-            if pw.text.chars().count() >= 63 {
+            // WPA passphrases are 8–63 chars; a 64-char all-hex PSK is
+            // also valid, so allow a 64th char only while all-hex.
+            let count = pw.text.chars().count();
+            let hex_ok = pw.text.chars().all(|c| c.is_ascii_hexdigit()) && c.is_ascii_hexdigit();
+            if count >= 63 && !(count == 63 && hex_ok) {
                 return false;
             }
             pw.text.push(c);
