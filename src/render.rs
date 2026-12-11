@@ -208,7 +208,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         if !wp.dirty || !wp.released || wp.buffer.is_none() || wp.surface.is_none() {
             continue;
         }
-        let Some(mut frame) = state.wallpapers[idx].frame.take() else {
+        let Some(frame) = state.wallpapers[idx].frame.take() else {
             continue;
         };
         let Some(mut buffer) = state.wallpapers[idx].buffer.take() else {
@@ -226,8 +226,6 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             buffer.width,
             buffer.height,
         );
-        frame.bgra.clear();
-        frame.bgra.shrink_to_fit();
         surface.set_buffer_scale(state.output_scale(state.wallpapers[idx].id).max(1));
         surface.attach(Some(&buffer.proxy), 0, 0);
         surface.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
