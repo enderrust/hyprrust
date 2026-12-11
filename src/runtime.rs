@@ -108,9 +108,12 @@ fn apply_config(state: &mut State, next: config::Config, qh: &wayland_client::Qu
         update_panel_margin(state);
     }
 
-    if old.wallpaper != state.config.wallpaper
+    if bar_changed
+        || old.wallpaper != state.config.wallpaper
         || old.output_overrides != state.config.output_overrides
     {
+        // bar geometry feeds the wallpaper negative margin, so a bar
+        // change must recreate wallpaper surfaces too.
         crate::wayland::reconcile_wallpapers(state, qh);
     }
 
@@ -334,7 +337,18 @@ fn budget_log(label: &str, started: Instant, threshold_ms: Option<u64>) {
 /// closes it when it is already open (keybind-friendly);
 /// `screenshot[:edit|:full|:full-edit]` runs the screenshot action.
 fn apply_ipc_command(state: &mut State, command: &str, qh: &wayland_client::QueueHandle<State>) {
-    if command == "screenshot" || command.starts_with("screenshot:") {
+    // Whitelist exact screenshot commands: anything else falls
+    // through to run_action's raw-shell fallback, which must never
+    // be reachable from the IPC socket.
+    if matches!(
+        command,
+        "screenshot"
+            | "screenshot:edit"
+            | "screenshot:region"
+            | "screenshot:region-edit"
+            | "screenshot:full"
+            | "screenshot:full-edit"
+    ) {
         crate::wayland::run_action(state, command, None, qh);
         return;
     }

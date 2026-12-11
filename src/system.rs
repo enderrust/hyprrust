@@ -32,9 +32,39 @@ pub(crate) enum SysPending {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct NetworkAp {
     pub(crate) path: String,
+    /// Display SSID (lossy, capped). Joining uses `ssid_bytes`.
     pub(crate) ssid: String,
+    /// Raw SSID bytes as broadcast (may not be UTF-8).
+    pub(crate) ssid_bytes: Vec<u8>,
     pub(crate) strength: u8,
     pub(crate) secured: bool,
+    flags: u32,
+    wpa_flags: u32,
+    rsn_flags: u32,
+}
+
+impl NetworkAp {
+    /// Recomputes `secured` from the raw capability properties:
+    /// `Flags` bit 0 is privacy, any Wpa/Rsn flags mean a key is needed.
+    fn refresh_secured(&mut self) {
+        self.secured = self.flags & 0x1 != 0 || self.wpa_flags != 0 || self.rsn_flags != 0;
+    }
+
+    /// NetworkManager `802-11-wireless-security.key-mgmt` for this AP.
+    pub(crate) fn key_mgmt(&self) -> &'static str {
+        // NM80211ApSecurityFlag bits in WpaFlags/RsnFlags.
+        const SAE: u32 = 0x100;
+        const OWE: u32 = 0x200;
+        let rsn = self.rsn_flags;
+        if rsn & SAE != 0 {
+            "sae"
+        } else if rsn & OWE != 0 {
+            "owe"
+        } else {
+            // WPA/RSN PSK (and the fallback for anything else).
+            "wpa-psk"
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -94,6 +124,17 @@ impl SystemBus {
                 None
             }
             wire::SIGNAL if is_relevant_network_change(message) => {
+                // New/gone APs only arrive via these signals (the
+                // initial GetAccessPoints predates the scan): refresh
+                // the AP list so they enter the snapshot without a
+                // popup reopen.
+                if matches!(
+                    message.member.as_deref(),
+                    Some("AccessPointAdded" | "AccessPointRemoved")
+                ) {
+                    self.request_access_points();
+                    return None;
+                }
                 // Update from the signal payload when the path is one we
                 // already track; full refresh only for unknown paths.
                 if !self.apply_network_changed(message) {
@@ -312,9 +353,21 @@ impl SystemBus {
         let Some(paths) = reader.array_strings() else {
             return;
         };
+        // Prune departed APs: only paths NM just returned (plus any
+        // device's active AP) stay joinable.
+        let keep: std::collections::HashSet<&str> = paths
+            .iter()
+            .copied()
+            .chain(
+                self.device_info
+                    .values()
+                    .filter_map(|d| d.access_point.as_deref()),
+            )
+            .collect();
+        self.ap_info.retain(|path, _| keep.contains(path.as_str()));
         // Bounded fan-out: strongest APs win in the snapshot cap below,
         // but GetAll storms are capped here first.
-        for path in paths.iter().take(48) {
+        for path in paths.iter().take(128) {
             let path = (*path).to_string();
             if self
                 .pending
@@ -341,18 +394,19 @@ impl SystemBus {
     }
 
     /// Access points for the Network popup: non-empty SSIDs, strongest
-    /// per SSID, strength descending, capped at 32 rows.
+    /// per (raw SSID, secured) — an open twin must not hide the secured
+    /// AP of the same name — strength descending, capped at 32 rows.
     pub(crate) fn aps_snapshot(&self) -> Vec<NetworkAp> {
-        let mut best: std::collections::HashMap<&str, &NetworkAp> =
+        let mut best: std::collections::HashMap<(&[u8], bool), &NetworkAp> =
             std::collections::HashMap::new();
         for ap in self.ap_info.values() {
-            if ap.ssid.is_empty() {
+            if ap.ssid_bytes.is_empty() {
                 continue;
             }
-            match best.get(ap.ssid.as_str()) {
+            match best.get(&(ap.ssid_bytes.as_slice(), ap.secured)) {
                 Some(existing) if existing.strength >= ap.strength => {}
                 _ => {
-                    best.insert(&ap.ssid, ap);
+                    best.insert((ap.ssid_bytes.as_slice(), ap.secured), ap);
                 }
             }
         }
@@ -363,10 +417,10 @@ impl SystemBus {
     }
 
     /// Activates an open (or saved) access point via
-    /// `ActivateConnection("/", device, ap)`.
-    pub(crate) fn activate_ap(&mut self, access_point: &str) {
+    /// `ActivateConnection("/", device, ap)`. Returns true when sent.
+    pub(crate) fn activate_ap(&mut self, access_point: &str) -> bool {
         let Some(device) = self.wifi_device_path() else {
-            return;
+            return false;
         };
         match self.bus.call(&Call {
             destination: "org.freedesktop.NetworkManager",
@@ -379,23 +433,29 @@ impl SystemBus {
             Ok(serial) => {
                 self.pending
                     .insert(serial, (SysPending::NmActivate, Instant::now()));
+                true
             }
-            Err(error) => eprintln!("Hyprrust: activation failed: {error}"),
+            Err(error) => {
+                eprintln!("Hyprrust: activation failed: {error}");
+                false
+            }
         }
     }
 
-    /// Creates and activates a WPA-PSK connection for `ssid`.
-    pub(crate) fn add_and_activate_ap(&mut self, ssid: &str, password: &str) {
+    /// Creates and activates a connection for the clicked AP `path`
+    /// (falling back to the strongest snapshot entry for `ssid`).
+    /// Returns true when the call was dispatched.
+    pub(crate) fn add_and_activate_ap(&mut self, path: &str, ssid: &str, password: &str) -> bool {
         let Some(device) = self.wifi_device_path() else {
-            return;
+            return false;
         };
         let Some(ap) = self
             .ap_info
-            .values()
-            .find(|ap| ap.ssid == ssid)
-            .map(|ap| ap.path.clone())
+            .get(path)
+            .cloned()
+            .or_else(|| self.aps_snapshot().into_iter().find(|ap| ap.ssid == ssid))
         else {
-            return;
+            return false;
         };
         match self.bus.call(&Call {
             destination: "org.freedesktop.NetworkManager",
@@ -404,18 +464,24 @@ impl SystemBus {
             member: "AddAndActivateConnection",
             signature: "a{sa{sv}}oo",
             body: wire::body_add_and_activate(
-                ssid,
+                &ap.ssid_bytes,
+                &ap.ssid,
                 password,
                 &wire::new_uuid(),
-                &ap,
+                &ap.path,
                 &device.clone(),
+                ap.key_mgmt(),
             ),
         }) {
             Ok(serial) => {
                 self.pending
                     .insert(serial, (SysPending::NmActivate, Instant::now()));
+                true
             }
-            Err(error) => eprintln!("Hyprrust: activation failed: {error}"),
+            Err(error) => {
+                eprintln!("Hyprrust: activation failed: {error}");
+                false
+            }
         }
     }
 
@@ -516,16 +582,25 @@ impl SystemBus {
         for (key, value) in dict {
             match (key.as_str(), value) {
                 ("Ssid", Basic::Bytes(bytes)) => {
+                    ap.ssid_bytes = bytes.iter().copied().take(64).collect();
                     ap.ssid = cap_device_label(&String::from_utf8_lossy(bytes));
                 }
                 ("Strength", Basic::Byte(v)) => ap.strength = *v,
                 ("Strength", Basic::UInt(v)) => ap.strength = (*v).min(255) as u8,
-                // Any WPA/RSN capability flags mean the AP needs a key.
-                // Current NM exposes `Flags` (bit 1 = WPA, bit 2 = RSN);
-                // older versions had separate WPAFlags/RSNFlags.
-                ("Flags", Basic::UInt(v)) if *v & 0x3 != 0 => ap.secured = true,
-                ("WPAFlags", Basic::UInt(v)) if *v != 0 => ap.secured = true,
-                ("RSNFlags", Basic::UInt(v)) if *v != 0 => ap.secured = true,
+                // NM property names are `WpaFlags`/`RsnFlags`; `Flags`
+                // bit 0 is privacy (WPS bits 1+ do not mean secured).
+                ("Flags", Basic::UInt(v)) => {
+                    ap.flags = *v;
+                    ap.refresh_secured();
+                }
+                ("WpaFlags", Basic::UInt(v)) => {
+                    ap.wpa_flags = *v;
+                    ap.refresh_secured();
+                }
+                ("RsnFlags", Basic::UInt(v)) => {
+                    ap.rsn_flags = *v;
+                    ap.refresh_secured();
+                }
                 _ => {}
             }
         }
@@ -929,8 +1004,10 @@ mod tests {
             NetworkAp {
                 path: "/ap/1".to_string(),
                 ssid: "HomeNet".to_string(),
+                ssid_bytes: b"HomeNet".to_vec(),
                 strength: 72,
                 secured: true,
+                ..Default::default()
             },
         );
         system.recompute_network();
@@ -954,8 +1031,10 @@ mod tests {
                 NetworkAp {
                     path: path.to_string(),
                     ssid: ssid.to_string(),
+                    ssid_bytes: ssid.as_bytes().to_vec(),
                     strength,
                     secured,
+                    ..Default::default()
                 },
             );
         }
@@ -974,14 +1053,24 @@ mod tests {
         let dict = vec![
             ("Ssid".to_string(), Basic::Bytes(b"Home")),
             ("Strength".to_string(), Basic::Byte(70)),
-            ("Flags".to_string(), Basic::UInt(3)),
-            ("RSNFlags".to_string(), Basic::UInt(12)),
+            ("Flags".to_string(), Basic::UInt(1)),
+            ("RsnFlags".to_string(), Basic::UInt(0x48)),
         ];
         system.apply_network_ap_dict("/ap/9", &dict);
         let ap = &system.ap_info["/ap/9"];
         assert_eq!(ap.ssid, "Home");
+        assert_eq!(ap.ssid_bytes, b"Home");
         assert_eq!(ap.strength, 70);
         assert!(ap.secured);
+        assert_eq!(ap.key_mgmt(), "wpa-psk");
+        // A later dict with Flags=0 (privacy off, WPS only) and no
+        // Wpa/Rsn flags clears secured again.
+        let open = vec![
+            ("Flags".to_string(), Basic::UInt(6)),
+            ("RsnFlags".to_string(), Basic::UInt(0)),
+        ];
+        system.apply_network_ap_dict("/ap/9", &open);
+        assert!(!system.ap_info["/ap/9"].secured);
     }
 
     #[test]

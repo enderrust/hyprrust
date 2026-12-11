@@ -151,6 +151,7 @@ enum VariantValue<'a> {
     Bytes(&'a [u8]),
     Texts(&'a [&'a str]),
     Bool(bool),
+    Int(i32),
 }
 
 fn put_variant_value(body: &mut Vec<u8>, value: &VariantValue<'_>) {
@@ -177,6 +178,10 @@ fn put_variant_value(body: &mut Vec<u8>, value: &VariantValue<'_>) {
             put_variant_signature(body, "b");
             put_u32(body, u32::from(*value));
         }
+        VariantValue::Int(value) => {
+            put_variant_signature(body, "i");
+            put_u32(body, *value as u32);
+        }
     }
 }
 
@@ -194,6 +199,13 @@ pub(crate) fn body_variant_bool(value: bool) -> Vec<u8> {
     body
 }
 
+/// Variant-wrapped `i` body (for `Properties.Get` replies).
+pub(crate) fn body_variant_int(value: i32) -> Vec<u8> {
+    let mut body = Vec::new();
+    put_variant_value(&mut body, &VariantValue::Int(value));
+    body
+}
+
 /// `a{sv}` body for the StatusNotifierWatcher `GetAll` reply.
 pub(crate) fn body_watcher_getall(items: &[&str], host_registered: bool) -> Vec<u8> {
     let mut body = Vec::new();
@@ -204,6 +216,7 @@ pub(crate) fn body_watcher_getall(items: &[&str], host_registered: bool) -> Vec<
             "IsStatusNotifierHostRegistered",
             VariantValue::Bool(host_registered),
         ),
+        ("ProtocolVersion", VariantValue::Int(0)),
     ] {
         pad(&mut body, 8);
         put_string(&mut body, key);
@@ -254,35 +267,40 @@ fn dict_end(body: &mut [u8], len_pos: usize, entries_start: usize) {
 /// creating a WPA-PSK wireless connection. Built in one buffer so
 /// every dict entry lands on its body-relative 8-byte alignment.
 pub(crate) fn body_add_and_activate(
-    ssid: &str,
+    ssid_bytes: &[u8],
+    ssid_id: &str,
     password: &str,
     uuid: &str,
     access_point: &str,
     device: &str,
+    key_mgmt: &str,
 ) -> Vec<u8> {
     use VariantValue::{Bytes, Text};
+    // OWE needs the security section but no PSK.
+    let security: &[(&str, VariantValue<'_>)] = if key_mgmt == "owe" {
+        &[("key-mgmt", Text(key_mgmt))]
+    } else {
+        &[("key-mgmt", Text(key_mgmt)), ("psk", Text(password))]
+    };
     let sections: [(&str, &[(&str, VariantValue<'_>)]); 5] = [
         (
             "connection",
             &[
                 ("type", Text("802-11-wireless")),
-                ("id", Text(ssid)),
+                ("id", Text(ssid_id)),
                 ("uuid", Text(uuid)),
             ],
         ),
         (
             "802-11-wireless",
             &[
-                ("ssid", Bytes(ssid.as_bytes())),
+                ("ssid", Bytes(ssid_bytes)),
                 ("mode", Text("infrastructure")),
             ],
         ),
         ("ipv4", &[("method", Text("auto"))]),
         ("ipv6", &[("method", Text("auto"))]),
-        (
-            "802-11-wireless-security",
-            &[("key-mgmt", Text("wpa-psk")), ("psk", Text(password))],
-        ),
+        ("802-11-wireless-security", security),
     ];
     let mut body = Vec::new();
     let (outer_pos, outer_after) = dict_begin(&mut body);
@@ -1124,11 +1142,13 @@ mod tests {
         // `a{sa{sv}}` settings written by body_add_and_activate must walk
         // back with the spec dict layout, then the two object paths.
         let body = body_add_and_activate(
+            b"Home",
             "Home",
             "secret123",
             "123e4567-e89b-42d3-a456-426614174000",
             "/org/freedesktop/NetworkManager/AccessPoint/7",
             "/org/freedesktop/NetworkManager/Devices/2",
+            "sae",
         );
         let mut r = Reader::new(&body, false);
         let outer_len = r.u32().unwrap() as usize;
@@ -1184,6 +1204,10 @@ mod tests {
             Some(&Basic::Text("secret123"))
         );
         assert_eq!(
+            get("802-11-wireless-security", "key-mgmt"),
+            Some(&Basic::Text("sae"))
+        );
+        assert_eq!(
             get("connection", "type"),
             Some(&Basic::Text("802-11-wireless"))
         );
@@ -1202,11 +1226,13 @@ mod tests {
         let body = body_watcher_getall(&[":1.42/StatusNotifierItem"], true);
         let mut r = Reader::new(&body, false);
         let dict = r.dict().unwrap();
-        assert_eq!(dict.len(), 2);
+        assert_eq!(dict.len(), 3);
         assert_eq!(dict[0].0, "RegisteredStatusNotifierItems");
         assert_eq!(dict[0].1, Basic::Texts(vec![":1.42/StatusNotifierItem"]));
         assert_eq!(dict[1].0, "IsStatusNotifierHostRegistered");
         assert_eq!(dict[1].1, Basic::Bool(true));
+        assert_eq!(dict[2].0, "ProtocolVersion");
+        assert_eq!(dict[2].1, Basic::Int(0));
         let bool_body = body_variant_bool(false);
         let mut r = Reader::new(&bool_body, false);
         assert_eq!(r.variant(), Some(Basic::Bool(false)));

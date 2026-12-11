@@ -177,10 +177,6 @@ fn reaper() -> &'static mpsc::Sender<Child> {
 const CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const CAPTURE_MAX_BYTES: usize = 64 * 1024;
 
-fn capture_capped(command: &str) -> Option<Vec<u8>> {
-    capture_capped_with(command, CAPTURE_TIMEOUT)
-}
-
 /// Kills the child's whole process group, not just the shell, so detached
 /// grandchildren cannot outlive the deadline holding the output pipe.
 fn kill_group(child: &Child) {
@@ -192,17 +188,19 @@ fn kill_group(child: &Child) {
     }
 }
 
+#[cfg(test)]
 fn capture_capped_with(command: &str, timeout: std::time::Duration) -> Option<Vec<u8>> {
-    capture_capped_with_mode(command, timeout, false)
+    capture_capped_with_mode(command, timeout, CAPTURE_MAX_BYTES, false)
 }
 
 fn capture_capped_first_line(command: &str) -> Option<Vec<u8>> {
-    capture_capped_with_mode(command, CAPTURE_TIMEOUT, true)
+    capture_capped_with_mode(command, CAPTURE_TIMEOUT, CAPTURE_MAX_BYTES, true)
 }
 
 fn capture_capped_with_mode(
     command: &str,
     timeout: std::time::Duration,
+    max_bytes: usize,
     first_line_only: bool,
 ) -> Option<Vec<u8>> {
     use std::{io::Read, os::unix::process::CommandExt, process::Stdio};
@@ -230,7 +228,7 @@ fn capture_capped_with_mode(
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     let mut start = 0;
-                    while start < n && !done && out.len() < CAPTURE_MAX_BYTES {
+                    while start < n && !done && out.len() < max_bytes {
                         if first_line_only
                             && let Some(rel) = buf[start..n].iter().position(|b| *b == b'\n')
                         {
@@ -245,13 +243,13 @@ fn capture_capped_with_mode(
                                 .iter()
                                 .chain(&buf[start..end - 1])
                                 .any(|b| !b.is_ascii_whitespace());
-                            let take = (end - start).min(CAPTURE_MAX_BYTES - out.len());
+                            let take = (end - start).min(max_bytes - out.len());
                             out.extend_from_slice(&buf[start..start + take]);
                             start = end;
                             done = line_nonblank;
                             continue;
                         }
-                        let take = (n - start).min(CAPTURE_MAX_BYTES - out.len());
+                        let take = (n - start).min(max_bytes - out.len());
                         out.extend_from_slice(&buf[start..start + take]);
                         start += take;
                     }
@@ -309,17 +307,29 @@ pub(crate) fn capture(command: &str) -> Option<String> {
 
 /// Runs a command and returns all non-empty output lines.
 pub(crate) fn capture_lines(command: &str) -> Option<Vec<String>> {
+    capture_lines_sized(command, CAPTURE_MAX_BYTES)
+}
+
+/// Like [`capture_lines`] with a caller-chosen output cap (still
+/// deadline-killed), for producers whose legitimate output exceeds
+/// the default 64 KiB.
+pub(crate) fn capture_lines_sized(command: &str, max_bytes: usize) -> Option<Vec<String>> {
     if command.trim().is_empty() {
         return None;
     }
 
     Some(
-        String::from_utf8_lossy(&capture_capped(command)?)
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(str::to_string)
-            .collect(),
+        String::from_utf8_lossy(&capture_capped_with_mode(
+            command,
+            CAPTURE_TIMEOUT,
+            max_bytes,
+            false,
+        )?)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect(),
     )
 }
 
@@ -361,7 +371,7 @@ pub(crate) fn screenshot_command(edit: bool, full: bool) -> String {
         ""
     };
     format!(
-        "mkdir -p {dir} && F={dir}/'Screenshot_'$(date +%Y-%m-%d-%H%M%S)'.png' \
+        "mkdir -p {dir} && F={dir}/'Screenshot_'$(date +%Y-%m-%d-%H%M%S)'_$$.png' \
          && {capture} && [ -s \"$F\" ] && {edit_step}wl-copy --type image/png < \"$F\""
     )
 }
