@@ -77,9 +77,16 @@ shadow_color = "#00000000"
 shadow_offset_y = 0
 animation_ms = 320
 
+# Static wallpaper (PNG/JPEG, fill-cropped per output). Unset = none.
+# A per-output [[output]] block may override `wallpaper` ("" disables).
+#
+# [wallpaper]
+# path = "~/Pictures/Wallpapers/photo.jpg"
+
 # Any module can open a named popup. Popups use the same layout keys as
-# [panel] above. Sources: "bluetooth", "exec:<command>", or "static" with
-# lines = ["one", "two"]. "bluetooth" without a [[popup]] uses [panel].
+# [panel] above. Sources: "bluetooth", "exec:<command>", "static" with
+# lines = ["one", "two"], "clipboard" (cliphist), or "network" (Wi-Fi).
+# "bluetooth" without a [[popup]] uses [panel].
 #
 # [[popup]]
 # name = "calendar"
