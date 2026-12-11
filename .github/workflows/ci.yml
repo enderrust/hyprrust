@@ -27,3 +27,24 @@ jobs:
         run: cargo test --locked
       - name: Build release binary
         run: cargo build --locked --release
+      - name: Smoke check example configs and preview
+        run: |
+          ./target/release/hyprrust check config.example.toml
+          ./target/release/hyprrust check examples/rice.toml
+          ./target/release/hyprrust --preview /tmp/preview.png examples/rice.toml
+          for k in blank scaffold prebuilt; do ./target/release/hyprrust widget init $k /tmp/w-$k.toml; done
+          cp /tmp/w-prebuilt.toml /tmp/w.toml
+          printf '[vars]\ntext="#ffffff"\nmuted="#888888"\nprimary="#ffffff"\nbackground="#000000"\n' > /tmp/smoke.toml
+          printf '[[module]]\nzone="left"\ntype="group"\nwidget="w.toml"\n' >> /tmp/smoke.toml
+          ./target/release/hyprrust check /tmp/smoke.toml
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.89
+      - uses: Swatinem/rust-cache@v2
+      - name: Install libpulse (audio module links libpulse.so.0)
+        run: sudo apt-get update && sudo apt-get install -y libpulse-dev libfreetype-dev libharfbuzz-dev libxkbcommon-dev
+      - name: Check at declared MSRV
+        run: cargo check --locked --all-targets

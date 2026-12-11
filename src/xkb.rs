@@ -171,6 +171,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn read_keymap_handles_sizes_and_truncation() {
+        use std::io::Write;
+        use std::os::fd::{FromRawFd, IntoRawFd};
+
+        fn memfd_with(bytes: &[u8]) -> std::os::fd::OwnedFd {
+            let fd = unsafe { libc::memfd_create(c"hyprrust-xkb-test".as_ptr(), 0) };
+            assert!(fd >= 0);
+            let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+            file.write_all(bytes).unwrap();
+            let _ = file.into_raw_fd();
+            unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) }
+        }
+
+        // Exact fit and NUL padding trimmed.
+        let fd = memfd_with(b"xkb_keymap {}\0\0\0");
+        assert_eq!(read_keymap(&fd, 16).as_deref(), Some("xkb_keymap {}"));
+        // Zero and oversized requests rejected.
+        let fd = memfd_with(b"x");
+        assert_eq!(read_keymap(&fd, 0), None);
+        assert_eq!(read_keymap(&fd, 2_000_000), None);
+        // Truncated fd (size beyond data) fails rather than fabricating.
+        let fd = memfd_with(b"abc");
+        assert_eq!(read_keymap(&fd, 10), None);
+    }
+
+    #[test]
+    fn minimal_keymap_types_evict_char() {
+        // Self-contained keymap (no includes): evdev 30 ('a' key) -> "a".
+        let text = "xkb_keymap {\n\
+            xkb_keycodes { minimum = 8; maximum = 255; <AC01> = 38; };\n\
+            xkb_symbols { key <AC01> { [a] }; };\n\
+            };\n";
+        let mut xkb = Xkb::from_keymap_text(text).expect("minimal keymap compiles");
+        assert_eq!(xkb.key_text(30, true).as_deref(), Some("a"));
+        xkb.key_text(30, false);
+        assert_eq!(xkb.key_text(31, true), None);
+    }
+
+    #[test]
     fn text_char_takes_single_lowercased_char() {
         assert_eq!(text_char("a"), Some('a'));
         assert_eq!(text_char("A"), Some('a'));
