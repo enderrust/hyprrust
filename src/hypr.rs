@@ -47,6 +47,9 @@ pub(crate) struct WorkspaceMonitor {
     /// batches instead of drained per event.
     start: usize,
     next_retry: Instant,
+    /// Current connect-retry backoff, doubling up to 30s on repeated
+    /// failure (the status-query fallback is expensive per attempt).
+    retry_backoff: Duration,
     /// A rename carries the new name only, so ask Hyprland for the full map.
     resync: bool,
 }
@@ -59,6 +62,7 @@ impl WorkspaceMonitor {
             buffer: Vec::new(),
             start: 0,
             next_retry: Instant::now(),
+            retry_backoff: Duration::from_millis(500),
             resync: false,
         };
         if monitor.connect().is_none() && monitor.stream.is_none() {
@@ -147,7 +151,7 @@ impl WorkspaceMonitor {
         if let Some(info) = self.connect() {
             return Some(info);
         }
-        self.next_retry = Instant::now() + Duration::from_millis(500);
+        self.note_connect_failure();
         let next = workspace_status();
         if next == self.info {
             None
@@ -157,19 +161,25 @@ impl WorkspaceMonitor {
         }
     }
 
+    fn note_connect_failure(&mut self) {
+        self.next_retry = Instant::now() + self.retry_backoff;
+        self.retry_backoff = (self.retry_backoff * 2).min(Duration::from_secs(30));
+    }
+
     fn connect(&mut self) -> Option<WorkspaceInfo> {
         let Some(path) = hypr_socket(".socket2.sock") else {
-            self.next_retry = Instant::now() + Duration::from_millis(500);
+            self.note_connect_failure();
             return None;
         };
         let Ok(stream) = UnixStream::connect(path) else {
-            self.next_retry = Instant::now() + Duration::from_millis(500);
+            self.note_connect_failure();
             return None;
         };
         if stream.set_nonblocking(true).is_err() {
-            self.next_retry = Instant::now() + Duration::from_millis(500);
+            self.note_connect_failure();
             return None;
         }
+        self.retry_backoff = Duration::from_millis(500);
         self.stream = Some(stream);
         self.buffer.clear();
         self.start = 0;
@@ -184,7 +194,7 @@ impl WorkspaceMonitor {
         self.stream = None;
         self.buffer.clear();
         self.start = 0;
-        self.next_retry = Instant::now() + Duration::from_millis(500);
+        self.note_connect_failure();
     }
 
     /// Applies one Hyprland event line and reports whether the label changed.
@@ -752,6 +762,7 @@ mod tests {
             buffer: Vec::new(),
             start: 0,
             next_retry: Instant::now(),
+            retry_backoff: Duration::from_millis(500),
             resync: false,
         };
 
@@ -798,6 +809,7 @@ mod tests {
             buffer: Vec::new(),
             start: 0,
             next_retry: Instant::now(),
+            retry_backoff: Duration::from_millis(500),
             resync: false,
         };
 
@@ -817,6 +829,7 @@ mod tests {
             buffer: Vec::new(),
             start: 0,
             next_retry: Instant::now(),
+            retry_backoff: Duration::from_millis(500),
             resync: false,
         };
 
