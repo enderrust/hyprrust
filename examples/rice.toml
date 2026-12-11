@@ -304,6 +304,15 @@ title_color = "$muted"
 item_color = "$text"
 muted_color = "$muted"
 
+# Weather stays an exec popup (wttr.in): no native HTTP client.
+# [[popup]]
+# name = "weather"
+# source = "exec:curl -s --max-time 3 'wttr.in/?format=%C+%t'"
+# title = "Weather"
+# format = "{line}"
+# interval = 900
+# max_rows = 1
+
 [[popup]]
 name = "network"
 source = "network"
