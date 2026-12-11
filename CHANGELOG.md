@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-11
+
 - New `clipboard` popup source: `cliphist` history populated on open
   (bounded by `max_clips`, default 50); Enter/click restores the entry
   via `cliphist decode | wl-copy`. Works from `hyprrust toggle-popup
@@ -16,8 +18,18 @@
   hand-rolled decoder, JPEG via `zune-jpeg`), fill-cropped at decode,
   one frame per output, swapped live on reload; `[[output]] wallpaper`
   overrides per output.
+- New `wallpaper` popup source: chooser over PNG/JPEG files
+  (newest first, `wallpaper_dirs` configurable); picking one persists
+  it to `[wallpaper] path` (validated before writing) and applies
+  live. Keybind example: `hyprrust toggle-popup wallpaper`.
 - `[bar] auto_hide_fullscreen`: hide the bar (releasing its exclusive
   zone) while a fullscreen window is active on its output.
+- Notification/watcher ownership handoff: queued well-known-name
+  grants (`NameAcquired`) claim `org.freedesktop.Notifications` and
+  the StatusNotifierWatcher when the previous owner exits; the
+  watcher is served when owned (item registration, properties,
+  broadcasts). `GetServerInformation` spec_version is now a string,
+  and `CloseNotification` replies properly.
 
 ## [0.4.0] - 2026-12-11
 
