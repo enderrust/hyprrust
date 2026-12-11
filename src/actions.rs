@@ -140,7 +140,9 @@ fn reaper() -> &'static mpsc::Sender<Child> {
                     Err(mpsc::TryRecvError::Disconnected) => break,
                 }
                 pending.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                // 1s poll: a zombie lingering up to a second is invisible,
+                // and a long-lived child no longer wakes the thread at 20 Hz.
+                std::thread::sleep(std::time::Duration::from_secs(1));
             }
         });
         sender

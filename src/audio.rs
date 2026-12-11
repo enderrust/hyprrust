@@ -265,11 +265,14 @@ unsafe extern "C" fn on_subscribe(
 
 fn volume_for(pct: u32, channels: u8) -> PaCvolume {
     let raw = (pct as u64 * VOLUME_NORMAL as u64 / 100) as u32;
+    // values has room for 32 channels; clamp so a bogus channel count
+    // from server info can never panic the slice.
+    let channels = channels.clamp(1, 32);
     let mut vol = PaCvolume {
-        channels: channels.max(1),
+        channels,
         values: [0; 32],
     };
-    for v in &mut vol.values[..channels.max(1) as usize] {
+    for v in &mut vol.values[..channels as usize] {
         *v = raw;
     }
     vol
@@ -465,9 +468,13 @@ unsafe fn run(shared: Arc<Mutex<AudioInfo>>, rx: mpsc::Receiver<AudioCmd>) {
         }
 
         if connected {
-            let want = sink_name.lock().ok().and_then(|g| g.clone());
-            if let Some(name) = want.as_ref()
-                && sink_asked_for.as_ref() != Some(name)
+            // Compare under the lock; clone only on an actual change so
+            // idle iterations allocate nothing.
+            let want_sink = sink_name.lock().ok().and_then(|g| match g.as_ref() {
+                Some(name) if sink_asked_for.as_ref() != Some(name) => Some(name.clone()),
+                _ => None,
+            });
+            if let Some(name) = want_sink.as_ref()
                 && let Ok(c_name) = CString::new(name.as_str())
             {
                 sink_asked_for = Some(name.clone());
@@ -482,9 +489,11 @@ unsafe fn run(shared: Arc<Mutex<AudioInfo>>, rx: mpsc::Receiver<AudioCmd>) {
                 };
                 unref(op);
             }
-            let want = source_name.lock().ok().and_then(|g| g.clone());
-            if let Some(name) = want.as_ref()
-                && source_asked_for.as_ref() != Some(name)
+            let want_source = source_name.lock().ok().and_then(|g| match g.as_ref() {
+                Some(name) if source_asked_for.as_ref() != Some(name) => Some(name.clone()),
+                _ => None,
+            });
+            if let Some(name) = want_source.as_ref()
                 && let Ok(c_name) = CString::new(name.as_str())
             {
                 source_asked_for = Some(name.clone());
