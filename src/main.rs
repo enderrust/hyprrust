@@ -166,7 +166,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     let workspace_monitor = WorkspaceMonitor::start();
     let workspace = workspace_monitor.snapshot();
-    let mut dbus_monitor = DbusMonitor::start(crate::dbus::BusNeeds::from_config(&config));
+    let dbus_monitor = DbusMonitor::start(crate::dbus::BusNeeds::from_config(&config));
     let initial_bluetooth = dbus_monitor
         .as_ref()
         .map(DbusMonitor::bluetooth_snapshot)
