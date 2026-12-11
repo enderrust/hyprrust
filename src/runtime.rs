@@ -450,7 +450,19 @@ pub fn run(
             }
             push_history(state);
             update_custom(state, now);
-            if let Some(monitor) = state.dbus_monitor.as_mut() {
+            // Position polling costs a D-Bus round-trip per tick; only
+            // pay it when something displays playback position (media
+            // circle rings or the open media popup).
+            let media_position_needed = state.panel.panel_open
+                && matches!(
+                    state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                    Some(crate::config::PopupSource::Media)
+                )
+                || state.config.runtime_modules.iter().any(|m| {
+                    m.kind == config::ModuleKind::Media
+                        && m.render == Some(config::RenderKind::Circle)
+                });
+            if media_position_needed && let Some(monitor) = state.dbus_monitor.as_mut() {
                 monitor.poll_playing_media();
             }
 
@@ -495,7 +507,8 @@ pub fn run(
             } else {
                 (state.panel.panel_progress - step).max(target)
             };
-            state.dirty = true;
+            // Panel-only change: do not fan out to every bar.
+            state.panel.panel_dirty = true;
 
             if state.panel.panel_progress != target {
                 state.panel.animation_deadline = Some(now + Duration::from_millis(40));
