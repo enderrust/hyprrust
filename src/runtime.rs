@@ -292,7 +292,12 @@ fn apply_workspace(state: &mut State, workspace: WorkspaceInfo) {
             .as_ref()
             .map(|c| c.bar.auto_hide_fullscreen)
             .unwrap_or(state.config.bar.auto_hide_fullscreen);
-        let hide = auto_hide && state.workspace.fullscreen_by_monitor.get(&monitor) == Some(&true);
+        let hide = auto_hide
+            && state
+                .workspace
+                .fullscreen_by_monitor
+                .get(&monitor)
+                .is_some_and(|ws| state.workspace.active_by_monitor.get(&monitor) == Some(ws));
         if hide != state.bars[idx].hidden_applied {
             state.bars[idx].dirty = true;
         }

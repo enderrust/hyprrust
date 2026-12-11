@@ -99,7 +99,11 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         // zone while a fullscreen window owns this output.
         let eff_bar = &cfg_rc.as_deref().unwrap_or(&state.config).bar;
         let hide = eff_bar.auto_hide_fullscreen
-            && state.workspace.fullscreen_by_monitor.get(&out_name) == Some(&true);
+            && state
+                .workspace
+                .fullscreen_by_monitor
+                .get(&out_name)
+                .is_some_and(|ws| state.workspace.active_by_monitor.get(&out_name) == Some(ws));
         if hide {
             if !state.bars[idx].hidden_applied {
                 state.bars[idx].hidden_applied = true;

@@ -33,7 +33,7 @@ pub(crate) struct WorkspaceInfo {
     /// Occupied workspace names per monitor, for per-output filtering.
     pub(crate) occupied_by_monitor: std::collections::HashMap<String, Vec<String>>,
     /// Monitors whose active workspace has a fullscreen window.
-    pub(crate) fullscreen_by_monitor: std::collections::HashMap<String, bool>,
+    pub(crate) fullscreen_by_monitor: std::collections::HashMap<String, String>,
 }
 
 /// Follows the Hyprland event socket from the main loop.
@@ -593,7 +593,7 @@ pub(crate) fn workspace_status() -> WorkspaceInfo {
         layout,
         fullscreen_by_monitor: clients_json
             .as_deref()
-            .map(|json| fullscreen_by_monitor(json, &active_by_monitor, &monitor_names))
+            .map(|json| fullscreen_by_monitor(json, &monitor_names))
             .unwrap_or_default(),
         active_by_monitor,
         occupied_by_monitor: workspaces_json
@@ -614,12 +614,15 @@ fn monitor_names_by_id(json: &str) -> std::collections::HashMap<i64, String> {
     out
 }
 
-/// Monitors whose active workspace currently has a fullscreen client.
+/// Monitor -> workspace holding a fullscreen client (first found).
 fn fullscreen_by_monitor(
     clients_json: &str,
-    active_by_monitor: &std::collections::HashMap<String, String>,
     monitor_names: &std::collections::HashMap<i64, String>,
-) -> std::collections::HashMap<String, bool> {
+) -> std::collections::HashMap<String, String> {
+    // Monitor -> workspace name holding a fullscreen client. Callers
+    // compare against the monitor's ACTIVE workspace, so switching
+    // away from the fullscreen workspace unhides without needing a
+    // resync of this map.
     let mut out = std::collections::HashMap::new();
     for segment in json_objects(clients_json) {
         if json_int(segment, "fullscreen").unwrap_or(0) == 0 {
@@ -636,9 +639,8 @@ fn fullscreen_by_monitor(
         let Some(workspace) = json_string(&segment[pos..], "name") else {
             continue;
         };
-        if active_by_monitor.get(&monitor) == Some(&clean_label(&workspace)) {
-            out.insert(monitor, true);
-        }
+        out.entry(monitor)
+            .or_insert_with(|| clean_label(&workspace));
     }
     out
 }
@@ -820,28 +822,13 @@ mod tests {
     #[test]
     fn fullscreen_by_monitor_matches_active_workspace() {
         let json = "[\n    {\n        \"address\": \"0x1\",\n        \"monitor\": 1,\n        \"fullscreen\": 1,\n        \"workspace\": {\n            \"id\": 1,\n            \"name\": \"1\"\n        }\n    },\n    {\n        \"address\": \"0x2\",\n        \"monitor\": 1,\n        \"fullscreen\": 2,\n        \"workspace\": {\n            \"id\": 3,\n            \"name\": \"3\"\n        }\n    },\n    {\n        \"address\": \"0x3\",\n        \"monitor\": 1,\n        \"fullscreen\": 0,\n        \"workspace\": {\n            \"id\": 1,\n            \"name\": \"1\"\n        }\n    }\n]";
-        let active: std::collections::HashMap<String, String> =
-            [("HDMI-A-2".to_string(), "1".to_string())]
-                .into_iter()
-                .collect();
         let names: std::collections::HashMap<i64, String> =
             [(1i64, "HDMI-A-2".to_string())].into_iter().collect();
-        let out = fullscreen_by_monitor(json, &active, &names);
-        assert_eq!(out.get("HDMI-A-2"), Some(&true));
-        // Fullscreen on an inactive workspace does not count.
-        let active3: std::collections::HashMap<String, String> =
-            [("HDMI-A-2".to_string(), "3".to_string())]
-                .into_iter()
-                .collect();
-        assert_eq!(
-            fullscreen_by_monitor(json, &active3, &names).get("HDMI-A-2"),
-            Some(&true)
-        );
-        let active9: std::collections::HashMap<String, String> =
-            [("HDMI-A-2".to_string(), "9".to_string())]
-                .into_iter()
-                .collect();
-        assert!(fullscreen_by_monitor(json, &active9, &names).is_empty());
+        // First fullscreen client per monitor wins (ws "1"); callers
+        // compare against the active workspace to decide visibility.
+        let out = fullscreen_by_monitor(json, &names);
+        assert_eq!(out.get("HDMI-A-2").map(String::as_str), Some("1"));
+        assert!(fullscreen_by_monitor("[]", &names).is_empty());
     }
 
     #[test]
