@@ -366,11 +366,12 @@ mod tests {
         let (_, _, rgba) = decode_rgba(&png, 512).expect("gray decodes");
         let grays: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|px| px[0]).collect();
         assert_eq!(grays, vec![255, 0, 255, 255, 0, 0, 255, 0]);
-        assert!(rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|px| px[0] == px[1] && px[1] == px[2] && px[3] == 255));
+        assert!(
+            rgba.as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px[0] == px[1] && px[1] == px[2] && px[3] == 255)
+        );
     }
 
     #[test]
