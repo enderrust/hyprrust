@@ -973,10 +973,18 @@ fn draw_image(
     if w == 0 || h == 0 || src_w == 0 || src_h == 0 {
         return;
     }
-    for dy in 0..h {
-        let sy = ((dy as u64 * src_h as u64) / h as u64) as u32;
-        for dx in 0..w {
-            let sx = ((dx as u64 * src_w as u64) / w as u64) as u32;
+    // Preserve source aspect: fit inside the box, centered. (Vertical
+    // layout widens runs to the pill width, which previously stretched
+    // square tray icons into wide ellipses.)
+    let scale = (w as f32 / src_w as f32).min(h as f32 / src_h as f32);
+    let dw = (((src_w as f32 * scale).round() as u32).max(1)).min(w);
+    let dh = (((src_h as f32 * scale).round() as u32).max(1)).min(h);
+    let ox = x + (w - dw) / 2;
+    let oy = y + (h - dh) / 2;
+    for dy in 0..dh {
+        let sy = ((dy as u64 * src_h as u64) / dh as u64) as u32;
+        for dx in 0..dw {
+            let sx = ((dx as u64 * src_w as u64) / dw as u64) as u32;
             let off = ((sy * src_w + sx) * 4) as usize;
             let Some(px) = rgba.get(off..off + 4) else {
                 continue;
@@ -996,8 +1004,8 @@ fn draw_image(
                 pixels,
                 buffer_width,
                 buffer_height,
-                (x + dx) as i32,
-                (y + dy) as i32,
+                (ox + dx) as i32,
+                (oy + dy) as i32,
                 Color::new(un(px[0]), un(px[1]), un(px[2]), px[3]),
             );
         }
@@ -1460,6 +1468,20 @@ mod tests {
         let layout = BarLayout::default();
         assert!(!layout.over_bluetooth(0.0, 0.0, 32));
         assert_eq!(layout.bluetooth_trigger(), None);
+    }
+
+    #[test]
+    fn draw_image_preserves_aspect_in_wide_box() {
+        // Square 4x4 source into a 16x8 box: fitted 8x8 centered at x=4.
+        let src = [255u8, 0, 0, 255].repeat(16);
+        let mut pixels = vec![0u8; 16 * 8 * 4];
+        draw_image(&mut pixels, 16, 8, 0, 0, 16, 8, 4, 4, &src);
+        let px = |x: usize, y: usize| &pixels[(y * 16 + x) * 4..(y * 16 + x) * 4 + 4];
+        assert_eq!(px(0, 0), &[0, 0, 0, 0]); // letterbox left
+        assert_eq!(px(3, 4), &[0, 0, 0, 0]);
+        assert_ne!(px(4, 0), &[0, 0, 0, 0]); // fitted area starts
+        assert_ne!(px(11, 7), &[0, 0, 0, 0]);
+        assert_eq!(px(12, 4), &[0, 0, 0, 0]); // letterbox right
     }
 
     #[test]
