@@ -110,6 +110,8 @@ pub(crate) struct WorkspaceState {
     pub(crate) occupied_by_monitor: std::collections::HashMap<String, Vec<String>>,
     pub(crate) fullscreen_by_monitor:
         std::collections::HashMap<String, std::collections::HashSet<String>>,
+    pub(crate) maximized_by_monitor:
+        std::collections::HashMap<String, std::collections::HashSet<String>>,
     pub(crate) monitor: WorkspaceMonitor,
 }
 
@@ -190,6 +192,10 @@ pub(crate) struct State {
     pub(crate) config_mtime: Option<SystemTime>,
     /// Short message shown in the bar after a rejected config reload.
     pub(crate) config_error: Option<String>,
+    /// True while the animated wallpaper engine is SIGSTOP-paused
+    /// because every output is covered by a fullscreen/maximized
+    /// window (see `wallpaper::outputs_covered`).
+    pub(crate) engine_paused: bool,
     // Wayland globals discovered from the registry.
     pub(crate) compositor: Option<wl_compositor::WlCompositor>,
     pub(crate) fractional_manager: Option<wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,

@@ -64,7 +64,12 @@ stored in `engine`, (re)launched via `linux-wallpaperengine` as a
 transient user unit that survives bar restarts and relaunches at
 bar startup, while `path` remains the static fallback drawn
 underneath it. Picking a static image clears `engine` and stops
-the engine, so the two never fight over the screen.
+the engine, so the two never fight over the screen. The engine is
+launched muted with particles/parallax/mouse interaction disabled
+(cost trimming; scenes built around those features fall back to
+their base layer), and hyprrust SIGSTOP-pauses it while every
+output is covered by a fullscreen or maximized window, resuming
+automatically when uncovered.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |

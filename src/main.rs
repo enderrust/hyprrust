@@ -238,6 +238,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         config_path,
         config_mtime,
         config_error,
+        engine_paused: false,
         compositor: None,
         fractional_manager: None,
         viewporter: None,
@@ -301,6 +302,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             active_by_monitor: workspace.active_by_monitor,
             occupied_by_monitor: workspace.occupied_by_monitor,
             fullscreen_by_monitor: workspace.fullscreen_by_monitor,
+            maximized_by_monitor: workspace.maximized_by_monitor,
             monitor: workspace_monitor,
         },
         commands: crate::state::CommandState {
