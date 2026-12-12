@@ -107,12 +107,11 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
                 .active_by_monitor
                 .get(&out_name)
                 .is_some_and(|active| {
-                    [
-                        &state.workspace.fullscreen_by_monitor,
-                        &state.workspace.maximized_by_monitor,
-                    ]
-                    .iter()
-                    .any(|map| map.get(&out_name).is_some_and(|set| set.contains(active)))
+                    state
+                        .workspace
+                        .fullscreen_by_monitor
+                        .get(&out_name)
+                        .is_some_and(|set| set.contains(active))
                 });
         if hide {
             if !state.bars[idx].hidden_applied {

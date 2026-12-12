@@ -73,6 +73,10 @@ fn apply_config(state: &mut State, next: config::Config, qh: &wayland_client::Qu
         if engine.is_empty() {
             crate::actions::spawn_shell(crate::wallpaper::ENGINE_STOP_COMMAND);
         } else {
+            // Fresh launch: any previous pause flag referred to the
+            // old engine process; the sync below (and the tick)
+            // re-decides for the new one once it exists.
+            state.engine_paused = false;
             let target = state.config.resolved_wallpaper(&engine);
             let outputs: Vec<String> = state.outputs.iter().map(|o| o.name.clone()).collect();
             crate::wallpaper::spawn_engine(&target, &outputs, true);
@@ -320,21 +324,17 @@ fn apply_workspace(state: &mut State, workspace: WorkspaceInfo) {
             .as_ref()
             .map(|c| c.bar.auto_hide_fullscreen)
             .unwrap_or(state.config.bar.auto_hide_fullscreen);
-        // Hyprland's fullscreen toggle lands on maximized (2)
-        // first and true fullscreen (1) second; both count as
-        // covering the bar for auto-hide purposes.
         let hide = auto_hide
             && state
                 .workspace
                 .active_by_monitor
                 .get(&monitor)
                 .is_some_and(|active| {
-                    [
-                        &state.workspace.fullscreen_by_monitor,
-                        &state.workspace.maximized_by_monitor,
-                    ]
-                    .iter()
-                    .any(|map| map.get(&monitor).is_some_and(|set| set.contains(active)))
+                    state
+                        .workspace
+                        .fullscreen_by_monitor
+                        .get(&monitor)
+                        .is_some_and(|set| set.contains(active))
                 });
         if hide != state.bars[idx].hidden_applied {
             state.bars[idx].dirty = true;
@@ -364,11 +364,12 @@ fn sync_engine_pause(state: &mut State) {
         &state.workspace.maximized_by_monitor,
     );
     if covered != state.engine_paused {
-        state.engine_paused = covered;
-        let signal = if covered { "STOP" } else { "CONT" };
-        crate::actions::spawn_shell(&format!(
-            "kill -{signal} $(pidof linux-wallpaperengine mpvpaper) 2>/dev/null; true"
-        ));
+        // Synchronous: only record the pause state that actually
+        // applied (no pid yet during a launch = retry next tick).
+        let signaled = crate::wallpaper::signal_engine(if covered { "-STOP" } else { "-CONT" });
+        if signaled {
+            state.engine_paused = covered;
+        }
     }
 }
 
@@ -790,6 +791,12 @@ pub fn run(
         } else {
             drop(guard);
         }
+    }
+
+    // The engine is a transient unit that survives the bar by
+    // design; don't leave it SIGSTOP-frozen after a clean exit.
+    if state.engine_paused {
+        crate::wallpaper::cont_engine();
     }
 
     Ok(())

@@ -966,11 +966,16 @@ pub(crate) fn outputs_covered(
 /// (muted + no analysis), no particle systems, no parallax/mouse
 /// tracking. Scenes designed around those features degrade to
 /// their static base layer instead of simulating per frame.
-const ENGINE_TRIM_FLAGS: [&str; 4] = [
+const ENGINE_TRIM_FLAGS: [&str; 5] = [
     "--silent",
     "--disable-particles",
     "--disable-parallax",
     "--disable-mouse",
+    // hyprrust is the only pauser (its covered check is per active
+    // workspace); the engine's own global fullscreen detector would
+    // freeze the wallpaper for fullscreen windows on other
+    // workspaces where it is perfectly visible.
+    "--no-fullscreen-pause",
 ];
 
 /// Engine argv (after the binary name) for `target` on `outputs`.
@@ -1056,20 +1061,33 @@ fn pid_alive(pid: u32) -> bool {
 /// instance (whose in-memory pause flag died with it); synchronous
 /// so the first covered-evaluation afterwards ordering is exact.
 pub(crate) fn cont_engine() {
-    if let Ok(out) = std::process::Command::new("pidof")
+    signal_engine("-CONT");
+}
+
+/// Sends `signal` (e.g. "-STOP") to every running wallpaper player
+/// process synchronously; true when at least one was signaled.
+/// Synchronous so callers only record state that actually applied
+/// (a fire-and-forget shell kill racing a launch would desync).
+pub(crate) fn signal_engine(signal: &str) -> bool {
+    let Ok(out) = std::process::Command::new("pidof")
         .args(["linux-wallpaperengine", "mpvpaper"])
         .output()
-    {
-        for token in String::from_utf8_lossy(&out.stdout).split_whitespace() {
-            if token.parse::<u32>().is_ok() {
-                let _ = std::process::Command::new("kill")
-                    .args(["-CONT", token])
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status();
-            }
+    else {
+        return false;
+    };
+    let mut signaled = false;
+    for token in String::from_utf8_lossy(&out.stdout).split_whitespace() {
+        if token.parse::<u32>().is_ok() {
+            let ok = std::process::Command::new("kill")
+                .args([signal, token])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            signaled |= ok;
         }
     }
+    signaled
 }
 
 /// True when `hyprctl layers` output lists an engine surface owned
@@ -1167,6 +1185,10 @@ fn engine_switch(target: &Path, outputs: &[String]) {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
 
+    // A covered-paused old engine cannot die on SIGTERM until
+    // continued (systemctl stop would block on it); CONT everyone
+    // first (the new engine is running, so CONT is a no-op for it).
+    cont_engine();
     for other in ALL_ENGINE_UNITS {
         if other != unit {
             run_quiet("systemctl", &["--user", "stop", other]);
@@ -1732,6 +1754,7 @@ mod tests {
                 "--disable-particles",
                 "--disable-parallax",
                 "--disable-mouse",
+                "--no-fullscreen-pause",
                 "--screen-root",
                 "HDMI-A-2",
                 "--bg",
