@@ -228,9 +228,91 @@ pub(crate) fn wallpaper_activate(state: &mut State, row: usize) -> bool {
 pub(crate) fn wallpaper_type_char(state: &mut State, ch: Option<char>) {
     if state.wallpaper_menu.type_char(ch) {
         state.panel.selected_row = 0;
+        state.panel.scroll_offset = 0;
+        state.panel.scroll_accum = 0.0;
         state.panel.panel_dirty = true;
         resize_panel(state);
     }
+}
+
+/// Applies a color swatch filter from the chooser's filter bar.
+pub(crate) fn wallpaper_set_filter(state: &mut State, filter: Option<&'static str>) {
+    state.wallpaper_menu.set_color_filter(filter);
+    state.panel.selected_row = 0;
+    state.panel.scroll_offset = 0;
+    state.panel.scroll_accum = 0.0;
+    state.panel.panel_dirty = true;
+    resize_panel(state);
+}
+
+/// One color-filter swatch in the wallpaper chooser's filter bar:
+/// an "all" reset circle (`color: None`) followed by one circle
+/// per present category. Geometry is shared by drawing and hit
+/// testing so clicks land on the painted circles.
+pub(crate) struct Swatch {
+    pub x: u32,
+    pub y: u32,
+    pub size: u32,
+    pub color: Option<&'static str>,
+}
+
+pub(crate) fn wallpaper_swatches(
+    panel: &PanelConfig,
+    line_height: u32,
+    gap: u32,
+    categories: &[&'static str],
+) -> Vec<Swatch> {
+    let mut top = panel.shadow_size.saturating_add(panel.padding_y);
+    if !panel.title.is_empty() {
+        top = top
+            .saturating_add(line_height)
+            .saturating_add(panel.title_gap);
+    }
+    let size = line_height.max(1);
+    let mut out = Vec::with_capacity(categories.len() + 1);
+    let mut x = panel.shadow_size.saturating_add(panel.padding_x);
+    out.push(Swatch {
+        x,
+        y: top,
+        size,
+        color: None,
+    });
+    x = x.saturating_add(size).saturating_add(gap);
+    for category in categories {
+        out.push(Swatch {
+            x,
+            y: top,
+            size,
+            color: Some(*category),
+        });
+        x = x.saturating_add(size).saturating_add(gap);
+    }
+    out
+}
+
+/// Swatch filter under a panel-local pointer position: outer
+/// `None` = not a swatch, `Some(None)` = the "all" reset swatch,
+/// `Some(Some(category))` = that category's swatch.
+pub(crate) fn wallpaper_filter_at(state: &State, x: f64, y: f64) -> Option<Option<&'static str>> {
+    if !matches!(
+        state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+        Some(PopupSource::Wallpaper)
+    ) {
+        return None;
+    }
+    let panel = active_panel(state)?;
+    let line_height = state.config.font.style(None).line_height.ceil() as u32;
+    let categories = state.wallpaper_menu.present_colors();
+    for swatch in wallpaper_swatches(panel, line_height, 8, &categories) {
+        if x >= f64::from(swatch.x)
+            && x < f64::from(swatch.x + swatch.size)
+            && y >= f64::from(swatch.y)
+            && y < f64::from(swatch.y + swatch.size)
+        {
+            return Some(swatch.color);
+        }
+    }
+    None
 }
 
 /// Types one password character (`None` = backspace) capped at the
@@ -818,6 +900,7 @@ pub(crate) fn resize_panel(state: &mut State) {
     if count > 0 {
         state.panel.selected_row = state.panel.selected_row.min(count - 1);
     }
+    ensure_panel_visible(state);
     let Some(panel) = active_panel(state).cloned() else {
         return;
     };
@@ -852,7 +935,7 @@ pub(crate) fn resize_panel(state: &mut State) {
 
     let line_height = style.line_height.ceil() as u32;
     let rows = active_rows(state).to_vec();
-    let (mut pixel_w, pixel_h) = {
+    let (mut pixel_w, mut pixel_h) = {
         let text = &mut state.text;
         panel_size(&scaled, &rows, line_height, |label| {
             text.measure(label, style, None)
@@ -866,6 +949,8 @@ pub(crate) fn resize_panel(state: &mut State) {
         pixel_w = pixel_w
             .saturating_add(2 * line_height + spx(8))
             .min(scaled.max_width + 2 * scaled.shadow_size);
+        // Plus the color-filter swatch bar above the rows.
+        pixel_h = pixel_h.saturating_add(line_height + scaled.row_gap);
     }
     let (width, height) = (
         (pixel_w as f32 / scale).ceil() as u32,
@@ -1159,13 +1244,28 @@ pub(crate) fn close_panel(state: &mut State) {
     state.dirty = true;
 }
 
-/// Number of rows the active popup would draw.
+/// Total rows in the active popup. Selection can reach every row;
+/// drawing shows a `max_rows` window starting at `scroll_offset`.
 pub(crate) fn panel_row_count(state: &State) -> usize {
-    active_rows(state).len().min(
-        active_panel(state)
-            .map(|p| p.max_rows)
-            .unwrap_or(usize::MAX),
-    )
+    active_rows(state).len()
+}
+
+/// Keeps the selection inside the drawn window: scrolls just
+/// enough that `selected_row` is visible, then clamps the offset
+/// to the last full window.
+pub(crate) fn ensure_panel_visible(state: &mut State) {
+    let count = panel_row_count(state);
+    let max_rows = active_panel(state).map(|p| p.max_rows).unwrap_or(1).max(1);
+    let selected = state.panel.selected_row;
+    if selected < state.panel.scroll_offset {
+        state.panel.scroll_offset = selected;
+    } else if selected >= state.panel.scroll_offset + max_rows {
+        state.panel.scroll_offset = selected + 1 - max_rows;
+    }
+    let max_offset = count.saturating_sub(max_rows);
+    if state.panel.scroll_offset > max_offset {
+        state.panel.scroll_offset = max_offset;
+    }
 }
 
 /// Row index under a panel-local pointer position, if any. Geometry mirrors
@@ -1174,6 +1274,15 @@ pub(crate) fn panel_row_at(state: &State, x: f64, y: f64) -> Option<usize> {
     let panel = active_panel(state)?;
     let style = state.config.font.style(None);
     let line_height = style.line_height.ceil() as u32;
+    // The wallpaper chooser draws a color-filter bar above its rows.
+    let top_extra = if matches!(
+        state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+        Some(PopupSource::Wallpaper)
+    ) {
+        line_height.saturating_add(panel.row_gap)
+    } else {
+        0
+    };
     row_at(
         panel,
         line_height,
@@ -1181,12 +1290,16 @@ pub(crate) fn panel_row_at(state: &State, x: f64, y: f64) -> Option<usize> {
         active_rows(state).len(),
         x,
         y,
+        top_extra,
+        state.panel.scroll_offset,
     )
 }
 
-/// Pure hit-test core of `panel_row_at`: row count is capped by
-/// `panel.max_rows` exactly like drawing/sizing, so clicks can never
-/// resolve to a row that is not drawn.
+/// Pure hit-test core of `panel_row_at`: the visible window is
+/// capped by `panel.max_rows` below `top_extra`, exactly like
+/// drawing, so clicks can never resolve to a row that is not
+/// drawn. Returns the absolute row index (`scroll` + visible).
+#[allow(clippy::too_many_arguments)]
 fn row_at(
     panel: &PanelConfig,
     line_height: u32,
@@ -1194,6 +1307,8 @@ fn row_at(
     total_rows: usize,
     x: f64,
     y: f64,
+    top_extra: u32,
+    scroll: usize,
 ) -> Option<usize> {
     let margin = panel.shadow_size;
     let mut top = margin.saturating_add(panel.padding_y);
@@ -1202,6 +1317,7 @@ fn row_at(
             .saturating_add(line_height)
             .saturating_add(panel.title_gap);
     }
+    top = top.saturating_add(top_extra);
     let stride = line_height.saturating_add(panel.row_gap).max(1);
     let y = y as i32;
     if y < top as i32 {
@@ -1216,8 +1332,12 @@ fn row_at(
     if x < left || (panel_width > 0 && x > right) {
         return None;
     }
-    let row = (rel / stride) as usize;
-    (row < total_rows.min(panel.max_rows)).then_some(row)
+    let visible = (rel / stride) as usize;
+    if visible >= panel.max_rows {
+        return None;
+    }
+    let row = scroll + visible;
+    (row < total_rows).then_some(row)
 }
 
 #[cfg(test)]
@@ -1232,22 +1352,30 @@ mod tests {
             ..Default::default()
         };
         // padding_y=8, no title: row0 = y8..26, gap 26..28, row1 = 28..46.
-        assert_eq!(row_at(&panel, 18, 200, 5, 50.0, 10.0), Some(0));
-        assert_eq!(row_at(&panel, 18, 200, 5, 50.0, 27.0), None);
-        assert_eq!(row_at(&panel, 18, 200, 5, 50.0, 30.0), Some(1));
+        assert_eq!(row_at(&panel, 18, 200, 5, 50.0, 10.0, 0, 0), Some(0));
+        assert_eq!(row_at(&panel, 18, 200, 5, 50.0, 27.0, 0, 0), None);
+        assert_eq!(row_at(&panel, 18, 200, 5, 50.0, 30.0, 0, 0), Some(1));
         // Row 2 exists in the data but is past max_rows: not clickable.
-        assert_eq!(row_at(&panel, 18, 200, 5, 50.0, 50.0), None);
-        assert_eq!(row_at(&panel, 18, 200, 5, 500.0, 10.0), None);
-        assert_eq!(row_at(&panel, 18, 200, 5, 5.0, 10.0), None);
-        assert_eq!(row_at(&panel, 18, 200, 5, 50.0, 4.0), None);
+        assert_eq!(row_at(&panel, 18, 200, 5, 50.0, 50.0, 0, 0), None);
+        assert_eq!(row_at(&panel, 18, 200, 5, 500.0, 10.0, 0, 0), None);
+        assert_eq!(row_at(&panel, 18, 200, 5, 5.0, 10.0, 0, 0), None);
+        assert_eq!(row_at(&panel, 18, 200, 5, 50.0, 4.0, 0, 0), None);
 
         // With a title, rows start below title + gap (28 in this config).
         let titled = PanelConfig {
             title: "T".to_string(),
             ..Default::default()
         };
-        assert_eq!(row_at(&titled, 18, 200, 5, 50.0, 10.0), None);
-        assert_eq!(row_at(&titled, 18, 200, 5, 50.0, 30.0), Some(0));
+        assert_eq!(row_at(&titled, 18, 200, 5, 50.0, 10.0, 0, 0), None);
+        assert_eq!(row_at(&titled, 18, 200, 5, 50.0, 30.0, 0, 0), Some(0));
+
+        // Scroll offset shifts the visible window; top_extra (the
+        // wallpaper filter bar) pushes rows down by one stride.
+        assert_eq!(row_at(&panel, 18, 200, 5, 50.0, 10.0, 0, 3), Some(3));
+        assert_eq!(row_at(&panel, 18, 200, 5, 50.0, 30.0, 0, 3), Some(4));
+        assert_eq!(row_at(&panel, 18, 200, 5, 50.0, 30.0, 0, 4), None);
+        assert_eq!(row_at(&panel, 18, 200, 5, 50.0, 10.0, 26, 0), None);
+        assert_eq!(row_at(&panel, 18, 200, 5, 50.0, 36.0, 26, 0), Some(0));
     }
 
     #[test]

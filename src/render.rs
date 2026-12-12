@@ -376,6 +376,16 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             Vec::new()
         };
         let thumbs = is_wallpaper.then_some(view_thumbs.as_slice());
+        let present_colors: Vec<&'static str> = if is_wallpaper {
+            state.wallpaper_menu.present_colors()
+        } else {
+            Vec::new()
+        };
+        let color_filter = if is_wallpaper {
+            state.wallpaper_menu.color_filter
+        } else {
+            None
+        };
         draw_panel(
             buffer.mapping.bytes_mut(),
             buffer.width,
@@ -388,6 +398,9 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             panel_scale,
             state.panel.selected_row,
             thumbs,
+            state.panel.scroll_offset,
+            color_filter,
+            &present_colors,
         );
 
         surface.set_buffer_scale(panel_scale.round() as i32);

@@ -1188,6 +1188,9 @@ pub(crate) fn draw_panel(
     scale: f32,
     selected: usize,
     thumbs: Option<&[Option<crate::metrics::TrayIcon>]>,
+    scroll_offset: usize,
+    color_filter: Option<&'static str>,
+    present_colors: &[&'static str],
 ) {
     let scale = scale.max(1.0);
     let mut scaled_panel;
@@ -1314,6 +1317,68 @@ pub(crate) fn draw_panel(
     let max_text_width = content_width
         .saturating_sub(2 * panel.padding_x)
         .saturating_sub(thumb_advance);
+    // Color-filter swatches (wallpaper chooser): an "all" reset
+    // ring followed by one filled circle per present category.
+    // Drawn even with no matching rows so the filter stays
+    // clearable. Geometry mirrors panel::wallpaper_filter_at.
+    if thumbs.is_some() {
+        let swatches =
+            crate::panel::wallpaper_swatches(panel, line_height, spx(8, scale), present_colors);
+        for sw in &swatches {
+            let size = sw.size.max(1);
+            let radius = size / 2;
+            match sw.color {
+                None => {
+                    let col = panel.item_color;
+                    crate::paint::draw_arc_ring(
+                        pixels,
+                        width,
+                        height,
+                        (sw.x + size / 2) as i32,
+                        (sw.y + size / 2) as i32,
+                        radius.saturating_sub(1).max(1) as i32,
+                        spx(2, scale).max(1) as i32,
+                        1.0,
+                        Color::new(
+                            col.r,
+                            col.g,
+                            col.b,
+                            if color_filter.is_none() { 255 } else { 120 },
+                        ),
+                    );
+                }
+                Some(category) => {
+                    let (r, g, b) = crate::wallpaper::color_rgb(category);
+                    let active = color_filter == sw.color;
+                    if active {
+                        fill_round_rect(
+                            pixels,
+                            width,
+                            height,
+                            sw.x.saturating_sub(2),
+                            sw.y.saturating_sub(2),
+                            size + 4,
+                            size + 4,
+                            radius + 2,
+                            Color::new(255, 255, 255, 255),
+                        );
+                    }
+                    fill_round_rect(
+                        pixels,
+                        width,
+                        height,
+                        sw.x,
+                        sw.y,
+                        size,
+                        size,
+                        radius,
+                        Color::new(r, g, b, if active { 255 } else { 110 }),
+                    );
+                }
+            }
+        }
+        y = y.saturating_add(line_height + panel.row_gap);
+    }
     if rows.is_empty() {
         let label = text.fit(&panel.empty, max_text_width, style, None);
         text.draw(
@@ -1331,8 +1396,14 @@ pub(crate) fn draw_panel(
     }
 
     let clip_bottom = margin.saturating_add(visible_height);
-    for (index, row) in rows.iter().take(panel.max_rows).enumerate() {
-        let row_y = y + index as u32 * (line_height + panel.row_gap);
+    for (visible_index, row) in rows
+        .iter()
+        .skip(scroll_offset)
+        .take(panel.max_rows)
+        .enumerate()
+    {
+        let index = scroll_offset + visible_index;
+        let row_y = y + visible_index as u32 * (line_height + panel.row_gap);
         if row_y + line_height > clip_bottom {
             break;
         }
