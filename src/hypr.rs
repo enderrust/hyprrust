@@ -592,20 +592,28 @@ fn detect_backend() -> Backend {
     }
 }
 
+/// One short IPC round-trip: connect, send `payload`, read the reply
+/// (250 ms timeout, 64 KiB cap). Shared by the Hyprland and MinRust
+/// query paths so timeout/cap policy lives in exactly one place.
+fn socket_query(socket_path: &std::path::Path, payload: &[u8]) -> Option<String> {
+    let mut stream = UnixStream::connect(socket_path).ok()?;
+    // Keep a stalled compositor from freezing the bar's event loop.
+    stream
+        .set_read_timeout(Some(Duration::from_millis(250)))
+        .ok()?;
+    stream.write_all(payload).ok()?;
+    stream.shutdown(Shutdown::Write).ok()?;
+    let mut response = String::new();
+    // Cap the read: a stalled or bogus peer must not grow memory without bound.
+    stream.take(64 * 1024).read_to_string(&mut response).ok()?;
+    Some(response)
+}
+
 /// One MinRust query on a short connection: sends `query <query>\n` and
 /// returns the reply without its trailing newline. `err:` replies and
 /// transport failures are `None`.
 fn minrust_query(socket_path: &std::path::Path, query: &str) -> Option<String> {
-    let mut stream = UnixStream::connect(socket_path).ok()?;
-    stream
-        .set_read_timeout(Some(Duration::from_millis(250)))
-        .ok()?;
-    stream
-        .write_all(format!("query {query}\n").as_bytes())
-        .ok()?;
-    stream.shutdown(Shutdown::Write).ok()?;
-    let mut response = String::new();
-    stream.take(64 * 1024).read_to_string(&mut response).ok()?;
+    let response = socket_query(socket_path, format!("query {query}\n").as_bytes())?;
     let response = response.trim_end_matches(['\n', '\r']);
     (!response.starts_with("err:")).then(|| response.to_string())
 }
@@ -880,18 +888,7 @@ pub(crate) fn query_minrust(query: &str) -> Option<String> {
 /// used per query because the socket has no response delimiter. This avoids
 /// spawning `hyprctl` every second. Returns `None` outside Hyprland.
 fn hypr_json(query: &str) -> Option<String> {
-    let mut stream = UnixStream::connect(hypr_socket(".socket.sock")?).ok()?;
-    // Keep a stalled compositor from freezing the bar's event loop.
-    stream
-        .set_read_timeout(Some(Duration::from_millis(250)))
-        .ok()?;
-    stream.write_all(query.as_bytes()).ok()?;
-    stream.shutdown(Shutdown::Write).ok()?;
-
-    let mut response = String::new();
-    // Cap the read: a stalled or bogus peer must not grow memory without bound.
-    stream.take(64 * 1024).read_to_string(&mut response).ok()?;
-    Some(response)
+    socket_query(&hypr_socket(".socket.sock")?, query.as_bytes())
 }
 
 /// Extracts one string value from a Hyprland JSON response.

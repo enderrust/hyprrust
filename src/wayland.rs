@@ -1594,32 +1594,6 @@ pub(crate) fn destroy_wallpaper(state: &mut State, idx: usize) {
     }
 }
 
-/// Negative margin pulling a wallpaper surface back over its bar's
-/// exclusive zone. Zero while the bar is fullscreen-hidden on that
-/// output (its zone is released then).
-fn wallpaper_margins(_state: &State, _output_id: u32) -> (i32, i32, i32, i32) {
-    // Wallpaper surfaces use exclusive zone -1 (DontCare, full
-    // output on every compositor), so no margin compensation for
-    // the bar's exclusive zone is ever needed. Kept as a seam for
-    // refresh_wallpaper_margins callers.
-    (0, 0, 0, 0)
-}
-
-/// Recomputes every wallpaper surface's margin from the current bar
-/// geometry/hide state. Called after bar geometry applies and when
-/// fullscreen auto-hide toggles a bar.
-pub(crate) fn refresh_wallpaper_margins(state: &State) {
-    for wp in &state.wallpapers {
-        if let Some(layer) = wp.layer.as_ref() {
-            let (mt, mr, mb, ml) = wallpaper_margins(state, wp.id);
-            layer.set_margin(mt, mr, mb, ml);
-        }
-        if let Some(surface) = wp.surface.as_ref() {
-            surface.commit();
-        }
-    }
-}
-
 /// Swaps all wallpaper frames atomically on config change: every new
 /// frame is decoded before any old surface is destroyed. If any
 /// configured output fails to decode, the existing wallpapers stay.
@@ -1731,7 +1705,6 @@ pub(crate) fn apply_bar_geometry(state: &mut State) {
             surface.commit();
         }
     }
-    refresh_wallpaper_margins(state);
 }
 
 /// Allocates a buffer for either layer surface, or reports a missing `wl_shm`.
