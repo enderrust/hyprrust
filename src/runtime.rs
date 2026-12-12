@@ -75,9 +75,7 @@ fn apply_config(state: &mut State, next: config::Config, qh: &wayland_client::Qu
         } else {
             let target = state.config.resolved_wallpaper(&engine);
             let outputs: Vec<String> = state.outputs.iter().map(|o| o.name.clone()).collect();
-            crate::actions::spawn_shell(&crate::wallpaper::engine_launch_command(
-                &target, true, &outputs,
-            ));
+            crate::wallpaper::spawn_engine(&target, &outputs, true);
         }
     }
 
@@ -413,9 +411,7 @@ pub fn run(
     if !engine.is_empty() {
         let target = state.config.resolved_wallpaper(&engine);
         let outputs: Vec<String> = state.outputs.iter().map(|o| o.name.clone()).collect();
-        crate::actions::spawn_shell(&crate::wallpaper::engine_launch_command(
-            &target, false, &outputs,
-        ));
+        crate::wallpaper::spawn_engine(&target, &outputs, false);
     }
     let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH)?;
     let until_next_second =

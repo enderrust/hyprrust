@@ -804,13 +804,211 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// Transient engine units, primary and alternate. Switching
+/// launches on the inactive one so the old engine keeps painting
+/// until the new surface maps (no static-layer flash).
+pub(crate) const ENGINE_UNIT: &str = "hyprrust-wallpaperengine";
+const ENGINE_UNIT_NEXT: &str = "hyprrust-wallpaperengine-next";
+
+fn wayland_display() -> String {
+    std::env::var("WAYLAND_DISPLAY").unwrap_or_default()
+}
+
+/// Engine argv (after the binary name) for `target` on `outputs`.
+fn engine_argv(target: &Path, outputs: &[String]) -> Vec<String> {
+    let target = target.display().to_string();
+    if outputs.is_empty() {
+        return vec![target];
+    }
+    let mut argv = Vec::new();
+    for name in outputs {
+        argv.extend(
+            [
+                "--screen-root",
+                name,
+                "--bg",
+                &target,
+                "--scaling",
+                "fill",
+                "--clamp",
+                "border",
+            ]
+            .iter()
+            .map(|s| s.to_string()),
+        );
+    }
+    argv
+}
+
+/// Which unit the next switch launches on: the alternate when only
+/// the primary is active, otherwise the primary.
+fn pick_target_unit(primary_active: bool, next_active: bool) -> &'static str {
+    if primary_active && !next_active {
+        ENGINE_UNIT_NEXT
+    } else {
+        ENGINE_UNIT
+    }
+}
+
+/// systemd-run argv prefix carrying the session env the engine
+/// needs (a transient unit gets neither var by default).
+fn systemd_run_env_args() -> Vec<String> {
+    let mut args = vec!["--setenv=XDG_SESSION_TYPE=wayland".to_string()];
+    let display = wayland_display();
+    if !display.is_empty() {
+        args.push(format!("--setenv=WAYLAND_DISPLAY={display}"));
+    }
+    args
+}
+
+fn run_quiet(program: &str, args: &[&str]) -> bool {
+    std::process::Command::new(program)
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn unit_active(unit: &str) -> bool {
+    run_quiet("systemctl", &["--user", "is-active", "--quiet", unit])
+}
+
+fn unit_main_pid(unit: &str) -> Option<u32> {
+    let out = std::process::Command::new("systemctl")
+        .args(["--user", "show", unit, "-p", "MainPID", "--value"])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+fn pid_alive(pid: u32) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// True when `hyprctl layers` output lists an engine surface owned
+/// by `pid` (the new scene is actually on screen).
+fn layers_contain_pid(layers: &str, pid: u32) -> bool {
+    let needle = format!("namespace: linux-wallpaperengine, pid: {pid}");
+    // The char after the pid must not be another digit (pid 424
+    // must not match the line for pid 4242).
+    let mut from = 0;
+    while let Some(at) = layers[from..].find(&needle) {
+        let after = from + at + needle.len();
+        if !layers[after..].starts_with(|c: char| c.is_ascii_digit()) {
+            return true;
+        }
+        from = after;
+    }
+    false
+}
+
+/// Starts the animated wallpaper at `target`. With `replace`
+/// (chooser/config picks) the new engine launches on the alternate
+/// transient unit and the old one is stopped only after the new
+/// surface maps, so the static fallback never flashes through.
+/// Without `replace` (bar startup) an already-running engine is
+/// left alone.
+pub(crate) fn spawn_engine(target: &Path, outputs: &[String], replace: bool) {
+    if !replace {
+        crate::actions::spawn_shell(&engine_launch_command(target, outputs));
+        return;
+    }
+    let target = target.to_path_buf();
+    let outputs = outputs.to_vec();
+    std::thread::spawn(move || engine_switch(&target, &outputs));
+}
+
+fn engine_switch(target: &Path, outputs: &[String]) {
+    let primary_active = unit_active(ENGINE_UNIT);
+    let next_active = unit_active(ENGINE_UNIT_NEXT);
+    let unit = pick_target_unit(primary_active, next_active);
+    run_quiet("systemctl", &["--user", "stop", unit]);
+    run_quiet("systemctl", &["--user", "reset-failed", unit]);
+
+    let mut args: Vec<String> = vec![
+        "--user".into(),
+        "--collect".into(),
+        format!("--unit={unit}"),
+    ];
+    args.extend(systemd_run_env_args());
+    args.push("linux-wallpaperengine".into());
+    args.extend(engine_argv(target, outputs));
+    let started = std::process::Command::new("systemd-run")
+        .args(&args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    let new_pid = started.then(|| unit_main_pid(unit)).flatten();
+    let Some(new_pid) = new_pid.filter(|&pid| pid > 0) else {
+        // Launch failed outright: fall back to the plain shell path
+        // against the primary unit (stops everything, starts fresh).
+        crate::actions::spawn_shell(&format!(
+            "kill $(pidof linux-wallpaperengine) 2>/dev/null; true; {}",
+            engine_launch_command(target, outputs)
+        ));
+        return;
+    };
+
+    // Wait until the new surface is mapped (or the pid dies / a
+    // generous timeout passes), keeping the old engine painting.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        if !pid_alive(new_pid) {
+            break;
+        }
+        match std::process::Command::new("hyprctl").arg("layers").output() {
+            Ok(out) if out.status.success() => {
+                if layers_contain_pid(&String::from_utf8_lossy(&out.stdout), new_pid) {
+                    break;
+                }
+            }
+            _ => {
+                // No hyprctl to poll: give the engine a moment, then swap.
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                break;
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+
+    for other in [ENGINE_UNIT, ENGINE_UNIT_NEXT] {
+        if other != unit {
+            run_quiet("systemctl", &["--user", "stop", other]);
+        }
+    }
+    if let Ok(out) = std::process::Command::new("pidof")
+        .arg("linux-wallpaperengine")
+        .output()
+    {
+        for token in String::from_utf8_lossy(&out.stdout).split_whitespace() {
+            if let Ok(pid) = token.parse::<u32>()
+                && pid != new_pid
+            {
+                let _ = std::process::Command::new("kill")
+                    .arg(pid.to_string())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
+        }
+    }
+    if !pid_alive(new_pid) {
+        crate::actions::spawn_shell(&engine_launch_command(target, outputs));
+    }
+}
+
 /// Shell command that runs the animated wallpaper at `target` (a
 /// workshop directory) under `linux-wallpaperengine`, managed as the
 /// transient user unit `hyprrust-wallpaperengine` so it survives bar
-/// restarts (a plain child would die with the service cgroup). With
-/// `replace`, any running engine is killed first; otherwise an
-/// already-running engine is left alone.
-pub(crate) fn engine_launch_command(target: &Path, replace: bool, outputs: &[String]) -> String {
+/// restarts (a plain child would die with the service cgroup). An
+/// already-running engine is left alone. Used at bar startup and as
+/// the fallback when the overlap switch cannot launch.
+pub(crate) fn engine_launch_command(target: &Path, outputs: &[String]) -> String {
     let quoted = shell_quote(&target.display().to_string());
     // Without a screen specification this engine build creates no
     // layer surface at all (verified live): give every output an
@@ -834,7 +1032,7 @@ pub(crate) fn engine_launch_command(target: &Path, replace: bool, outputs: &[Str
     // cannot detect the window server otherwise) and needs
     // WAYLAND_DISPLAY. Neither is in a transient unit's environment
     // by default, so pass both explicitly on every launch path.
-    let wayland_display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
+    let wayland_display = wayland_display();
     let setenv = if wayland_display.is_empty() {
         "--setenv=XDG_SESSION_TYPE=wayland ".to_string()
     } else {
@@ -857,21 +1055,7 @@ pub(crate) fn engine_launch_command(target: &Path, replace: bool, outputs: &[Str
          || {env_prefix}setsid systemd-cat -t hyprrust-wallpaperengine \
             linux-wallpaperengine {engine_args} >/dev/null 2>&1 &"
     );
-    if replace {
-        // Stop the previous transient unit synchronously so the
-        // fixed unit name is free (a fixed sleep raced teardown and
-        // silently fell into the setsid path), then kill by pidof
-        // (exact exe match, never pkill -f: a cmdline pattern also
-        // matches this launcher shell itself) for manually started
-        // engines.
-        format!(
-            "systemctl --user stop hyprrust-wallpaperengine.service 2>/dev/null; \
-             systemctl --user reset-failed hyprrust-wallpaperengine.service 2>/dev/null; \
-             kill $(pidof linux-wallpaperengine) 2>/dev/null; true; {launch}"
-        )
-    } else {
-        format!("pidof linux-wallpaperengine >/dev/null || {launch}")
-    }
+    format!("pidof linux-wallpaperengine >/dev/null || {launch}")
 }
 
 /// Shell command that stops the animated engine however it was started.
@@ -1270,7 +1454,6 @@ mod tests {
     fn engine_launch_includes_screen_root_per_output() {
         let cmd = engine_launch_command(
             Path::new("/ws/431960/42"),
-            true,
             &["HDMI-A-2".to_string(), "DP-1".to_string()],
         );
         assert!(
@@ -1282,12 +1465,35 @@ mod tests {
             "{cmd}"
         );
         assert!(cmd.contains("--setenv=XDG_SESSION_TYPE=wayland"), "{cmd}");
-        assert!(
-            cmd.contains("systemctl --user stop hyprrust-wallpaperengine.service"),
-            "{cmd}"
-        );
+        assert!(cmd.contains("pidof linux-wallpaperengine"), "{cmd}");
         assert!(!cmd.contains("pkill"), "{cmd}");
-        let bare = engine_launch_command(Path::new("/ws/42"), false, &[]);
+        let bare = engine_launch_command(Path::new("/ws/42"), &[]);
         assert!(bare.contains("linux-wallpaperengine '/ws/42'"), "{bare}");
+    }
+
+    #[test]
+    fn overlap_switch_picks_alternate_unit_and_matches_layers() {
+        assert_eq!(pick_target_unit(true, false), ENGINE_UNIT_NEXT);
+        assert_eq!(pick_target_unit(false, false), ENGINE_UNIT);
+        assert_eq!(pick_target_unit(false, true), ENGINE_UNIT);
+        assert_eq!(pick_target_unit(true, true), ENGINE_UNIT);
+        let layers = "\t\tLayer 0x1: xywh: 0 0 1920 1080, a: 1, namespace: linux-wallpaperengine, pid: 4242\n\t\tLayer 0x2: xywh: 0 0 48 1080, a: 1, namespace: hyprrust, pid: 99\n";
+        assert!(layers_contain_pid(layers, 4242));
+        assert!(!layers_contain_pid(layers, 424));
+        assert!(!layers_contain_pid(layers, 99));
+        let argv = engine_argv(Path::new("/ws/42"), &["HDMI-A-2".to_string()]);
+        assert_eq!(
+            argv,
+            vec![
+                "--screen-root",
+                "HDMI-A-2",
+                "--bg",
+                "/ws/42",
+                "--scaling",
+                "fill",
+                "--clamp",
+                "border"
+            ]
+        );
     }
 }
