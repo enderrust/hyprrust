@@ -39,14 +39,36 @@ pub(crate) struct IpcServer {
 }
 
 impl IpcServer {
-    /// Binds the socket (removing a stale socket file first).
+    /// Binds the socket (removing a stale socket file first). A
+    /// live owner is never unlinked: a second instance (test run,
+    /// manual launch) must not steal the running bar's IPC socket
+    /// and then delete it on exit, which would silently kill every
+    /// `toggle-popup` keybind until the service restarts.
     pub(crate) fn bind() -> std::io::Result<Self> {
         let path = socket_path()
             .ok_or_else(|| std::io::Error::other("no IPC socket path (set XDG_RUNTIME_DIR)"))?;
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path)?;
+        Self::bind_at(&path)
+    }
+
+    fn bind_at(path: &std::path::Path) -> std::io::Result<Self> {
+        if path.exists() {
+            match UnixStream::connect(path) {
+                Ok(_) => {
+                    return Err(std::io::Error::other(
+                        "another hyprrust instance owns the IPC socket",
+                    ));
+                }
+                Err(_) => {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+        let listener = UnixListener::bind(path)?;
         listener.set_nonblocking(true)?;
-        Ok(Self { listener, path })
+        Ok(Self {
+            listener,
+            path: path.to_path_buf(),
+        })
     }
 
     pub(crate) fn fd(&self) -> RawFd {
@@ -129,6 +151,26 @@ mod tests {
         let commands = server.poll_commands();
         assert_eq!(commands, vec!["toggle:launcher".to_string()]);
         drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bind_refuses_live_owner_and_rebinds_after_stale() {
+        let dir = std::env::temp_dir().join(format!("hyprrust-ipc-bind-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("live.sock");
+        let first = IpcServer::bind_at(&path).unwrap();
+        // A second bind must not unlink the live owner's socket.
+        assert!(IpcServer::bind_at(&path).is_err());
+        assert!(path.exists());
+        drop(first);
+        // After the owner exits, bind works again.
+        let second = IpcServer::bind_at(&path).unwrap();
+        drop(second);
+        // A stale non-socket file is replaced, not fatal.
+        std::fs::write(&path, b"stale").unwrap();
+        let third = IpcServer::bind_at(&path).unwrap();
+        drop(third);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

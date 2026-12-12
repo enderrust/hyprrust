@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Fix: a second hyprrust instance no longer unlinks the running
+  bar's IPC socket on bind (which silently killed every
+  `toggle-popup` keybind until restart); bind now probes for a
+  live owner and only replaces stale socket files.
+
 - MinRustWM backend: on compositors without Hyprland IPC, workspace
   state comes from MinRustWM's socket (subscribe + queries) and
   workspace actions route through `minrustwm msg`. Per-output
