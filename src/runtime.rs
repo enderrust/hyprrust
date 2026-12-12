@@ -367,7 +367,7 @@ fn sync_engine_pause(state: &mut State) {
         state.engine_paused = covered;
         let signal = if covered { "STOP" } else { "CONT" };
         crate::actions::spawn_shell(&format!(
-            "kill -{signal} $(pidof linux-wallpaperengine) 2>/dev/null; true"
+            "kill -{signal} $(pidof linux-wallpaperengine mpvpaper) 2>/dev/null; true"
         ));
     }
 }

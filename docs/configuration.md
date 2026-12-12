@@ -74,7 +74,7 @@ automatically when uncovered.
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `path` | string | unset | Static image file; relative to the config directory, `~/` expands. A missing file is a config error. |
-| `engine` | string | empty | Animated scene directory (Wallpaper Engine workshop item) last picked in the chooser; empty means no animated wallpaper. Managed by the chooser, but manual edits apply on reload too (set = launch, empty = stop). A nonexistent directory is a config error. |
+| `engine` | string | empty | Moving wallpaper last picked in the chooser: a Wallpaper Engine workshop directory (played by `linux-wallpaperengine`) or a media file (`.mp4`/`.webm`/`.mov`/`.mkv`/`.gif`, played by `mpvpaper`); empty means no moving wallpaper. Managed by the chooser, but manual edits apply on reload too (set = launch, empty = stop). A nonexistent path is a config error. |
 
 Per-output overrides use `wallpaper =` inside `[[output]]` (empty
 string disables wallpaper on that output).
@@ -417,7 +417,10 @@ popup and needs no trigger module.
 
 The `wallpaper` source is a wallpaper chooser: it lists animated
 Wallpaper Engine workshop scenes first (`~/.local/share/Steam/steamapps/workshop/content/431960`,
-shown with a `[live]` prefix and their workshop title), then
+shown with a `[live]` prefix and their workshop title; video-type
+workshop items appear as `[video]` rows pointing at their media
+file and play through `mpvpaper` when picked — install `mpvpaper`
+(AUR `mpvpaper-git`) for those), then
 PNG/JPEG files from `wallpaper_dirs` (default: the current
 wallpaper's directory, else `~/Pictures/Wallpapers`), newest first.
 Just start typing to search — the panel title shows the query and
@@ -430,8 +433,10 @@ after open (large images take a few seconds, shown as a muted
 placeholder until ready; decoded thumbnails are cached across
 opens). Enter or click applies the choice immediately (validated
 before writing): a static image is persisted to `[wallpaper] path`
-and stops any running `linux-wallpaperengine`; an animated scene
-is persisted to `[wallpaper] engine` and (re)launched, surviving
+and stops any running moving-wallpaper player; a `[live]` scene
+or `[video]` file is persisted to `[wallpaper] engine` and
+(re)launched (overlap switch on the alternate transient unit, so
+the static fallback never flashes through), surviving
 bar restarts. The built-in name `wallpaper`
 works without defining a popup and needs no trigger module, e.g.
 `hyprctl dispatch`/`bind = SUPER, W, exec, hyprrust toggle-popup wallpaper`.

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Wallpaper chooser gains `[video]` rows for video-type workshop
+  items, played via mpvpaper (hardware decode) with the same
+  overlap-switch mechanics as scenes; `[wallpaper] engine` now
+  accepts a media file path as well as a workshop directory.
+
 - Switching animated wallpapers no longer flashes the static
   fallback: the new engine launches on an alternate transient
   unit and the old one stops only after the new surface maps.

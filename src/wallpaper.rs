@@ -60,6 +60,10 @@ pub(crate) fn make_thumbnail(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
 pub(crate) enum WallKind {
     Static,
     Animated,
+    /// A video workshop item: `path` is the media file itself,
+    /// played by mpvpaper (hardware decode, occlusion-aware
+    /// pausing) instead of linux-wallpaperengine.
+    Video,
 }
 
 /// One chooser entry. For animated entries `path` is the workshop
@@ -81,6 +85,7 @@ impl WallpaperEntry {
     fn display_label(&self) -> String {
         match self.kind {
             WallKind::Animated => format!("[live] {}", self.label),
+            WallKind::Video => format!("[video] {}", self.label),
             WallKind::Static => self.label.clone(),
         }
     }
@@ -91,6 +96,7 @@ impl WallpaperEntry {
             || color.is_some_and(|c| c.contains(query_lc))
             || match self.kind {
                 WallKind::Animated => "animated live moving".contains(query_lc),
+                WallKind::Video => "video movie film mp4 webm animated".contains(query_lc),
                 WallKind::Static => "static image".contains(query_lc),
             }
     }
@@ -661,7 +667,9 @@ pub(crate) fn workshop_root() -> std::path::PathBuf {
 pub(crate) struct ProjectInfo {
     pub(crate) title: Option<String>,
     pub(crate) animated: bool,
+    pub(crate) video: bool,
     pub(crate) preview: Option<String>,
+    pub(crate) file: Option<String>,
 }
 
 /// Extracts one top-level (brace depth 1) string field from
@@ -730,16 +738,40 @@ fn json_string_field(text: &str, key: &str) -> Option<String> {
 }
 
 pub(crate) fn parse_project_json(text: &str) -> Option<ProjectInfo> {
-    let ty = json_string_field(text, "type")?;
+    let ty = json_string_field(text, "type")?.to_ascii_lowercase();
     Some(ProjectInfo {
         title: json_string_field(text, "title"),
-        animated: matches!(ty.to_ascii_lowercase().as_str(), "scene" | "video" | "web"),
+        animated: matches!(ty.as_str(), "scene" | "video" | "web"),
+        video: ty == "video",
         preview: json_string_field(text, "preview"),
+        file: json_string_field(text, "file"),
     })
+}
+
+/// First media file (mp4/webm/mov/mkv) in `dir`, name-sorted.
+fn find_media_file(dir: &Path) -> Option<std::path::PathBuf> {
+    let mut candidates: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                matches!(
+                    e.to_ascii_lowercase().as_str(),
+                    "mp4" | "webm" | "mov" | "mkv"
+                )
+            })
+        })
+        .collect();
+    candidates.sort();
+    candidates.into_iter().next()
 }
 
 /// Scans a workshop root for animated items (directories whose
 /// `project.json` declares a scene/video/web type), title-sorted.
+/// Video items become `[video]` entries pointing at their media
+/// file; scene/web items become `[live]` entries pointing at the
+/// workshop directory.
 pub(crate) fn scan_animated_workshop(root: &Path) -> Vec<WallpaperEntry> {
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
@@ -768,11 +800,31 @@ pub(crate) fn scan_animated_workshop(root: &Path) -> Vec<WallpaperEntry> {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| dir.display().to_string())
             });
+        let preview = info.preview.as_ref().map(|p| dir.join(p));
+        if info.video {
+            // Video items ship the media file directly (named by
+            // the top-level "file" field); play that with mpvpaper.
+            let media = info
+                .file
+                .as_ref()
+                .map(|f| dir.join(f))
+                .filter(|p| p.is_file())
+                .or_else(|| find_media_file(&dir));
+            if let Some(media) = media {
+                found.push(WallpaperEntry {
+                    path: media,
+                    kind: WallKind::Video,
+                    label,
+                    preview,
+                });
+            }
+            continue;
+        }
         found.push(WallpaperEntry {
-            preview: info.preview.map(|p| dir.join(p)),
             path: dir,
             kind: WallKind::Animated,
             label,
+            preview,
         });
     }
     found.sort_by_key(|e| e.label.to_lowercase());
@@ -809,6 +861,83 @@ fn shell_quote(value: &str) -> String {
 /// until the new surface maps (no static-layer flash).
 pub(crate) const ENGINE_UNIT: &str = "hyprrust-wallpaperengine";
 const ENGINE_UNIT_NEXT: &str = "hyprrust-wallpaperengine-next";
+pub(crate) const MPV_UNIT: &str = "hyprrust-mpvpaper";
+const MPV_UNIT_NEXT: &str = "hyprrust-mpvpaper-next";
+
+/// Which external player renders a moving wallpaper target:
+/// workshop directories go to linux-wallpaperengine, media files
+/// to mpvpaper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlayerKind {
+    Scene,
+    Video,
+}
+
+fn player_for_path(target: &Path) -> PlayerKind {
+    // Media extension → mpvpaper; anything else (workshop
+    // directory) → linux-wallpaperengine. Extension-based so it
+    // also works for paths that do not exist (yet).
+    let is_media = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "mp4" | "webm" | "mov" | "mkv" | "gif"
+            )
+        });
+    if is_media {
+        PlayerKind::Video
+    } else {
+        PlayerKind::Scene
+    }
+}
+
+fn player_bin(kind: PlayerKind) -> &'static str {
+    match kind {
+        PlayerKind::Scene => "linux-wallpaperengine",
+        PlayerKind::Video => "mpvpaper",
+    }
+}
+
+fn player_namespace(kind: PlayerKind) -> &'static str {
+    match kind {
+        PlayerKind::Scene => "linux-wallpaperengine",
+        PlayerKind::Video => "mpvpaper",
+    }
+}
+
+fn player_units(kind: PlayerKind) -> [&'static str; 2] {
+    match kind {
+        PlayerKind::Scene => [ENGINE_UNIT, ENGINE_UNIT_NEXT],
+        PlayerKind::Video => [MPV_UNIT, MPV_UNIT_NEXT],
+    }
+}
+
+const ALL_ENGINE_UNITS: [&str; 4] = [ENGINE_UNIT, ENGINE_UNIT_NEXT, MPV_UNIT, MPV_UNIT_NEXT];
+
+/// mpvpaper argv for `target`: one process covers every output
+/// (`ALL`), or the single named output when there is exactly one.
+fn mpvpaper_argv(target: &Path, outputs: &[String]) -> Vec<String> {
+    let output = if outputs.len() == 1 {
+        outputs[0].clone()
+    } else {
+        "ALL".to_string()
+    };
+    vec![
+        "-o".to_string(),
+        "no-audio loop-file=inf".to_string(),
+        output,
+        target.display().to_string(),
+    ]
+}
+
+fn player_argv(kind: PlayerKind, target: &Path, outputs: &[String]) -> Vec<String> {
+    match kind {
+        PlayerKind::Scene => engine_argv(target, outputs),
+        PlayerKind::Video => mpvpaper_argv(target, outputs),
+    }
+}
 
 fn wayland_display() -> String {
     std::env::var("WAYLAND_DISPLAY").unwrap_or_default()
@@ -873,11 +1002,16 @@ fn engine_argv(target: &Path, outputs: &[String]) -> Vec<String> {
 
 /// Which unit the next switch launches on: the alternate when only
 /// the primary is active, otherwise the primary.
-fn pick_target_unit(primary_active: bool, next_active: bool) -> &'static str {
+fn pick_target_unit(
+    primary_active: bool,
+    next_active: bool,
+    primary: &'static str,
+    next: &'static str,
+) -> &'static str {
     if primary_active && !next_active {
-        ENGINE_UNIT_NEXT
+        next
     } else {
-        ENGINE_UNIT
+        primary
     }
 }
 
@@ -923,7 +1057,7 @@ fn pid_alive(pid: u32) -> bool {
 /// so the first covered-evaluation afterwards ordering is exact.
 pub(crate) fn cont_engine() {
     if let Ok(out) = std::process::Command::new("pidof")
-        .arg("linux-wallpaperengine")
+        .args(["linux-wallpaperengine", "mpvpaper"])
         .output()
     {
         for token in String::from_utf8_lossy(&out.stdout).split_whitespace() {
@@ -940,8 +1074,8 @@ pub(crate) fn cont_engine() {
 
 /// True when `hyprctl layers` output lists an engine surface owned
 /// by `pid` (the new scene is actually on screen).
-fn layers_contain_pid(layers: &str, pid: u32) -> bool {
-    let needle = format!("namespace: linux-wallpaperengine, pid: {pid}");
+fn layers_contain_pid(layers: &str, pid: u32, namespace: &str) -> bool {
+    let needle = format!("namespace: {namespace}, pid: {pid}");
     // The char after the pid must not be another digit (pid 424
     // must not match the line for pid 4242).
     let mut from = 0;
@@ -972,9 +1106,9 @@ pub(crate) fn spawn_engine(target: &Path, outputs: &[String], replace: bool) {
 }
 
 fn engine_switch(target: &Path, outputs: &[String]) {
-    let primary_active = unit_active(ENGINE_UNIT);
-    let next_active = unit_active(ENGINE_UNIT_NEXT);
-    let unit = pick_target_unit(primary_active, next_active);
+    let kind = player_for_path(target);
+    let [primary, next] = player_units(kind);
+    let unit = pick_target_unit(unit_active(primary), unit_active(next), primary, next);
     run_quiet("systemctl", &["--user", "stop", unit]);
     run_quiet("systemctl", &["--user", "reset-failed", unit]);
 
@@ -984,8 +1118,8 @@ fn engine_switch(target: &Path, outputs: &[String]) {
         format!("--unit={unit}"),
     ];
     args.extend(systemd_run_env_args());
-    args.push("linux-wallpaperengine".into());
-    args.extend(engine_argv(target, outputs));
+    args.push(player_bin(kind).into());
+    args.extend(player_argv(kind, target, outputs));
     let started = std::process::Command::new("systemd-run")
         .args(&args)
         .stdout(std::process::Stdio::null())
@@ -997,8 +1131,8 @@ fn engine_switch(target: &Path, outputs: &[String]) {
         // Launch failed outright: fall back to the plain shell path
         // against the primary unit (stops everything, starts fresh).
         crate::actions::spawn_shell(&format!(
-            "kill -CONT $(pidof linux-wallpaperengine) 2>/dev/null; \
-             kill $(pidof linux-wallpaperengine) 2>/dev/null; true; {}",
+            "kill -CONT $(pidof linux-wallpaperengine mpvpaper) 2>/dev/null; \
+             kill $(pidof linux-wallpaperengine mpvpaper) 2>/dev/null; true; {}",
             engine_launch_command(target, outputs)
         ));
         return;
@@ -1013,7 +1147,11 @@ fn engine_switch(target: &Path, outputs: &[String]) {
         }
         match std::process::Command::new("hyprctl").arg("layers").output() {
             Ok(out) if out.status.success() => {
-                if layers_contain_pid(&String::from_utf8_lossy(&out.stdout), new_pid) {
+                if layers_contain_pid(
+                    &String::from_utf8_lossy(&out.stdout),
+                    new_pid,
+                    player_namespace(kind),
+                ) {
                     break;
                 }
             }
@@ -1029,13 +1167,13 @@ fn engine_switch(target: &Path, outputs: &[String]) {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
 
-    for other in [ENGINE_UNIT, ENGINE_UNIT_NEXT] {
+    for other in ALL_ENGINE_UNITS {
         if other != unit {
             run_quiet("systemctl", &["--user", "stop", other]);
         }
     }
     if let Ok(out) = std::process::Command::new("pidof")
-        .arg("linux-wallpaperengine")
+        .args(["linux-wallpaperengine", "mpvpaper"])
         .output()
     {
         for token in String::from_utf8_lossy(&out.stdout).split_whitespace() {
@@ -1065,25 +1203,18 @@ fn engine_switch(target: &Path, outputs: &[String]) {
 /// already-running engine is left alone. Used at bar startup and as
 /// the fallback when the overlap switch cannot launch.
 pub(crate) fn engine_launch_command(target: &Path, outputs: &[String]) -> String {
-    let quoted = shell_quote(&target.display().to_string());
-    // Without a screen specification this engine build creates no
-    // layer surface at all (verified live): give every output an
-    // explicit `--screen-root … --bg …`. Zero outputs (outputs not
-    // bound yet) falls back to the bare positional form.
-    let engine_args = if outputs.is_empty() {
-        quoted.clone()
-    } else {
-        outputs
-            .iter()
-            .map(|name| {
-                format!(
-                    "--screen-root {} --bg {quoted} --scaling fill --clamp border",
-                    shell_quote(name)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
+    let kind = player_for_path(target);
+    let bin = player_bin(kind);
+    let unit = player_units(kind)[0];
+    // Without a screen specification the WE build creates no layer
+    // surface at all (verified live): scene argv carries an
+    // explicit `--screen-root … --bg …` per output. mpvpaper argv
+    // names one output or ALL.
+    let engine_args = player_argv(kind, target, outputs)
+        .iter()
+        .map(|arg| shell_quote(arg))
+        .collect::<Vec<_>>()
+        .join(" ");
     // The engine refuses to start without XDG_SESSION_TYPE (it
     // cannot detect the window server otherwise) and needs
     // WAYLAND_DISPLAY. Neither is in a transient unit's environment
@@ -1105,22 +1236,21 @@ pub(crate) fn engine_launch_command(target: &Path, outputs: &[String]) -> String
             shell_quote(&wayland_display)
         )
     };
-    let engine_args = format!("{} {engine_args}", ENGINE_TRIM_FLAGS.join(" "));
     let launch = format!(
-        "systemd-run --user --collect --unit=hyprrust-wallpaperengine {setenv}\
-         linux-wallpaperengine {engine_args} \
-         || {env_prefix}setsid systemd-cat -t hyprrust-wallpaperengine \
-            linux-wallpaperengine {engine_args} >/dev/null 2>&1 &"
+        "systemd-run --user --collect --unit={unit} {setenv}\
+         {bin} {engine_args} \
+         || {env_prefix}setsid systemd-cat -t {unit} \
+            {bin} {engine_args} >/dev/null 2>&1 &"
     );
-    format!("pidof linux-wallpaperengine >/dev/null || {launch}")
+    format!("pidof {bin} >/dev/null || {launch}")
 }
 
 /// Shell command that stops the animated engine however it was
 /// started. CONT first: a SIGSTOP-paused engine cannot act on a
 /// pending SIGTERM until it is continued, so TERM alone would
 /// leave it frozen (and its stale frame on screen) forever.
-pub(crate) const ENGINE_STOP_COMMAND: &str = "kill -CONT $(pidof linux-wallpaperengine) 2>/dev/null; \
-     kill $(pidof linux-wallpaperengine) 2>/dev/null; true";
+pub(crate) const ENGINE_STOP_COMMAND: &str = "kill -CONT $(pidof linux-wallpaperengine mpvpaper) 2>/dev/null; \
+     kill $(pidof linux-wallpaperengine mpvpaper) 2>/dev/null; true";
 
 /// Persists several `[wallpaper]` keys in the config file at
 /// `config_path`, preserving every other line. The new text is
@@ -1400,6 +1530,12 @@ mod tests {
         assert_eq!(info.preview.as_deref(), Some("preview.gif"));
         let img = parse_project_json(r#"{"title":"Pic","type":"image"}"#).unwrap();
         assert!(!img.animated);
+        let vid = parse_project_json(
+            r#"{"title":"Clip","type":"video","file":"Above Nyc 4K V2.mp4","preview":"preview.jpg"}"#,
+        )
+        .unwrap();
+        assert!(vid.animated && vid.video);
+        assert_eq!(vid.file.as_deref(), Some("Above Nyc 4K V2.mp4"));
         assert_eq!(parse_project_json("not json"), None);
         let esc = parse_project_json(r#"{"type":"Scene","title":"a \"quoted\" name"}"#).unwrap();
         assert!(esc.animated);
@@ -1422,14 +1558,19 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(
                 dir.join("project.json"),
-                format!(r#"{{"title":"Item {id}","type":"{ty}","preview":"preview.jpg"}}"#),
+                format!(r#"{{"title":"Item {id}","type":"{ty}","file":"clip.mp4","preview":"preview.jpg"}}"#),
             )
             .unwrap();
         }
+        std::fs::write(root.join("333/clip.mp4"), b"not a real video").unwrap();
         std::fs::create_dir_all(root.join("444")).unwrap(); // no project.json
         let found = scan_animated_workshop(&root);
         let labels: Vec<&str> = found.iter().map(|e| e.label.as_str()).collect();
         assert_eq!(labels, vec!["Item 111", "Item 333"]);
+        assert_eq!(found[0].kind, WallKind::Animated);
+        assert_eq!(found[0].path, root.join("111"));
+        assert_eq!(found[1].kind, WallKind::Video);
+        assert_eq!(found[1].path, root.join("333/clip.mp4"));
         assert!(found.iter().all(|e| e.preview.as_deref()
             == Some(root.join("111").join("preview.jpg").as_path())
             || e.preview.as_deref() == Some(root.join("333").join("preview.jpg").as_path())));
@@ -1507,6 +1648,13 @@ mod tests {
         let loaded = crate::config::Config::load_from(&cfg).unwrap();
         assert_eq!(loaded.wallpaper.engine, "");
         assert_eq!(loaded.wallpaper.path.as_deref(), Some(img.as_str()));
+        // A media file is also a valid engine target (mpvpaper).
+        let clip = dir.join("clip.mp4");
+        std::fs::write(&clip, b"").unwrap();
+        let clip = clip.to_str().unwrap().to_string();
+        set_wallpaper_keys(&cfg, &[("engine", &clip)]).unwrap();
+        let loaded = crate::config::Config::load_from(&cfg).unwrap();
+        assert_eq!(loaded.wallpaper.engine, clip);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1517,30 +1665,65 @@ mod tests {
             &["HDMI-A-2".to_string(), "DP-1".to_string()],
         );
         assert!(
-            cmd.contains("--screen-root 'HDMI-A-2' --bg '/ws/431960/42'"),
+            cmd.contains("'--screen-root' 'HDMI-A-2' '--bg' '/ws/431960/42'"),
             "{cmd}"
         );
         assert!(
-            cmd.contains("--screen-root 'DP-1' --bg '/ws/431960/42'"),
+            cmd.contains("'--screen-root' 'DP-1' '--bg' '/ws/431960/42'"),
             "{cmd}"
         );
         assert!(cmd.contains("--setenv=XDG_SESSION_TYPE=wayland"), "{cmd}");
         assert!(cmd.contains("pidof linux-wallpaperengine"), "{cmd}");
         assert!(!cmd.contains("pkill"), "{cmd}");
         let bare = engine_launch_command(Path::new("/ws/42"), &[]);
-        assert!(bare.contains("--disable-mouse '/ws/42'"), "{bare}");
+        assert!(bare.contains("--disable-mouse"), "{bare}");
+        assert!(bare.contains("'/ws/42'"), "{bare}");
+        // Video targets launch mpvpaper on its own unit.
+        let video = engine_launch_command(
+            Path::new("/ws/431960/42/clip.mp4"),
+            &["HDMI-A-2".to_string(), "DP-1".to_string()],
+        );
+        assert!(video.contains("--unit=hyprrust-mpvpaper"), "{video}");
+        assert!(video.contains("mpvpaper"), "{video}");
+        assert!(video.contains("'ALL'"), "{video}");
+        assert!(video.contains("pidof mpvpaper"), "{video}");
     }
 
     #[test]
     fn overlap_switch_picks_alternate_unit_and_matches_layers() {
-        assert_eq!(pick_target_unit(true, false), ENGINE_UNIT_NEXT);
-        assert_eq!(pick_target_unit(false, false), ENGINE_UNIT);
-        assert_eq!(pick_target_unit(false, true), ENGINE_UNIT);
-        assert_eq!(pick_target_unit(true, true), ENGINE_UNIT);
-        let layers = "\t\tLayer 0x1: xywh: 0 0 1920 1080, a: 1, namespace: linux-wallpaperengine, pid: 4242\n\t\tLayer 0x2: xywh: 0 0 48 1080, a: 1, namespace: hyprrust, pid: 99\n";
-        assert!(layers_contain_pid(layers, 4242));
-        assert!(!layers_contain_pid(layers, 424));
-        assert!(!layers_contain_pid(layers, 99));
+        assert_eq!(
+            pick_target_unit(true, false, ENGINE_UNIT, ENGINE_UNIT_NEXT),
+            ENGINE_UNIT_NEXT
+        );
+        assert_eq!(
+            pick_target_unit(false, false, ENGINE_UNIT, ENGINE_UNIT_NEXT),
+            ENGINE_UNIT
+        );
+        assert_eq!(
+            pick_target_unit(false, true, MPV_UNIT, MPV_UNIT_NEXT),
+            MPV_UNIT
+        );
+        assert_eq!(
+            pick_target_unit(true, true, MPV_UNIT, MPV_UNIT_NEXT),
+            MPV_UNIT
+        );
+        let layers = "\t\tLayer 0x1: xywh: 0 0 1920 1080, a: 1, namespace: linux-wallpaperengine, pid: 4242\n\t\tLayer 0x2: xywh: 0 0 48 1080, a: 1, namespace: hyprrust, pid: 99\n\t\tLayer 0x3: xywh: 0 0 1920 1080, a: 1, namespace: mpvpaper, pid: 777\n";
+        assert!(layers_contain_pid(layers, 4242, "linux-wallpaperengine"));
+        assert!(!layers_contain_pid(layers, 424, "linux-wallpaperengine"));
+        assert!(!layers_contain_pid(layers, 99, "linux-wallpaperengine"));
+        assert!(layers_contain_pid(layers, 777, "mpvpaper"));
+        assert!(!layers_contain_pid(layers, 777, "linux-wallpaperengine"));
+        assert_eq!(
+            mpvpaper_argv(Path::new("/v/clip.mp4"), &["HDMI-A-2".to_string()]),
+            vec!["-o", "no-audio loop-file=inf", "HDMI-A-2", "/v/clip.mp4"]
+        );
+        assert_eq!(
+            mpvpaper_argv(
+                Path::new("/v/clip.mp4"),
+                &["HDMI-A-2".to_string(), "DP-1".to_string()]
+            ),
+            vec!["-o", "no-audio loop-file=inf", "ALL", "/v/clip.mp4"]
+        );
         let argv = engine_argv(Path::new("/ws/42"), &["HDMI-A-2".to_string()]);
         assert_eq!(
             argv,
