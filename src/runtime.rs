@@ -282,7 +282,9 @@ fn update_custom(state: &mut State, now: Instant) {
 }
 
 /// Copies a changed Hyprland label into the bar state.
-fn apply_workspace(state: &mut State, workspace: WorkspaceInfo) {
+fn apply_workspace(state: &mut State, mut workspace: WorkspaceInfo) {
+    let output_names: Vec<String> = state.outputs.iter().map(|o| o.name.clone()).collect();
+    crate::hypr::expand_global_monitors(&mut workspace, &output_names);
     if workspace.name == state.workspace.name
         && workspace.title == state.workspace.title
         && workspace.class == state.workspace.class

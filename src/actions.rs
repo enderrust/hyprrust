@@ -384,8 +384,15 @@ pub(crate) fn screenshot_command(edit: bool, full: bool) -> String {
     )
 }
 
-/// Sends a workspace navigation request through `hyprctl`.
+/// Sends a workspace navigation request through `hyprctl`, or through
+/// MinRustWM's IPC when it is the selected backend (`minrustwm msg
+/// 'workspace next|prev'`, per MinRustWM `action::parse`).
 pub(crate) fn dispatch_workspace(forward: bool) {
+    if crate::hypr::minrust_active() {
+        let direction = if forward { "next" } else { "prev" };
+        spawn_shell(&format!("minrustwm msg 'workspace {direction}'"));
+        return;
+    }
     let step = if forward { "+1" } else { "-1" };
     spawn_shell(&format!("hyprctl dispatch workspace e{step}"));
 }

@@ -42,12 +42,27 @@ pub(crate) struct WorkspaceInfo {
         std::collections::HashMap<String, std::collections::HashSet<String>>,
 }
 
-/// Follows the Hyprland event socket from the main loop.
+/// Compositor backend behind the monitor. Hyprland wins when present;
+/// MinRustWM is selected only otherwise (see `detect_backend`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Backend {
+    #[default]
+    Hypr,
+    MinRust,
+}
+
+/// Follows the compositor event socket from the main loop.
 ///
 /// The socket is non-blocking and polled with the Wayland and D-Bus fds, so no
 /// worker thread is needed. When the socket is unavailable, the periodic tick
 /// falls back to the previous polled query.
 pub(crate) struct WorkspaceMonitor {
+    backend: Backend,
+    /// Last successful MinRust state query (or last throttled attempt).
+    last_query: Option<Instant>,
+    /// Submap tracked from MinRust `submap-enter`/`submap-exit` events;
+    /// state queries carry no submap field.
+    minrust_submap: Option<String>,
     info: WorkspaceInfo,
     stream: Option<UnixStream>,
     buffer: Vec<u8>,
@@ -65,6 +80,9 @@ pub(crate) struct WorkspaceMonitor {
 impl WorkspaceMonitor {
     pub(crate) fn start() -> Self {
         let mut monitor = Self {
+            backend: detect_backend(),
+            last_query: None,
+            minrust_submap: None,
             info: WorkspaceInfo::default(),
             stream: None,
             buffer: Vec::new(),
@@ -73,7 +91,14 @@ impl WorkspaceMonitor {
             retry_backoff: Duration::from_millis(500),
             resync: false,
         };
-        if monitor.connect().is_none() && monitor.stream.is_none() {
+        if monitor.backend == Backend::MinRust {
+            if monitor.connect_minrust().is_none()
+                && monitor.stream.is_none()
+                && let Some(info) = monitor.minrust_status_current()
+            {
+                monitor.info = info;
+            }
+        } else if monitor.connect().is_none() && monitor.stream.is_none() {
             monitor.info = workspace_status();
         }
         monitor
@@ -120,7 +145,11 @@ impl WorkspaceMonitor {
             let end = self.start + offset;
             let line = String::from_utf8_lossy(&self.buffer[self.start..end]).into_owned();
             self.start = end + 1;
-            changed |= self.apply_event(&line);
+            changed |= if self.backend == Backend::MinRust {
+                self.apply_minrust_event(&line)
+            } else {
+                self.apply_event(&line)
+            };
         }
         if self.start == self.buffer.len() {
             self.buffer.clear();
@@ -132,9 +161,17 @@ impl WorkspaceMonitor {
 
         // A rename only tells us the new name. Rebuild the workspace list from
         // Hyprland so the old name disappears instead of lingering as stale.
+        // MinRust events carry no payload enough to patch state, so any
+        // event line reruns the state queries instead.
         if std::mem::take(&mut self.resync) {
-            let next = workspace_status();
-            if next != self.info {
+            let next = if self.backend == Backend::MinRust {
+                self.minrust_status_current()
+            } else {
+                Some(workspace_status())
+            };
+            if let Some(next) = next
+                && next != self.info
+            {
                 self.info = next;
                 changed = true;
             }
@@ -150,6 +187,9 @@ impl WorkspaceMonitor {
 
     /// Reconnects or polls when there is no event socket.
     pub(crate) fn tick(&mut self) -> Option<WorkspaceInfo> {
+        if self.backend == Backend::MinRust {
+            return self.tick_minrust();
+        }
         if self.stream.is_some() {
             return None;
         }
@@ -171,6 +211,99 @@ impl WorkspaceMonitor {
             self.info = next;
             Some(self.info.clone())
         }
+    }
+
+    /// MinRust tick: (re)subscribe when disconnected, query-poll as the
+    /// connect fallback, and refresh a stale (>5s) successful query.
+    fn tick_minrust(&mut self) -> Option<WorkspaceInfo> {
+        if self.stream.is_none() {
+            if Instant::now() < self.next_retry {
+                return None;
+            }
+            if let Some(info) = self.connect_minrust() {
+                return Some(info);
+            }
+            if self.stream.is_some() {
+                return None;
+            }
+            return self.refresh_minrust();
+        }
+        let stale = self
+            .last_query
+            .is_none_or(|queried| queried.elapsed() > Duration::from_secs(5));
+        if !stale {
+            return None;
+        }
+        let info = self.refresh_minrust();
+        if info.is_none()
+            && self
+                .last_query
+                .is_none_or(|queried| queried.elapsed() > Duration::from_secs(5))
+        {
+            // Failed attempt: throttle the next refresh to the same 5s
+            // cadence instead of re-querying on every tick.
+            self.last_query = Some(Instant::now());
+        }
+        info
+    }
+
+    /// One MinRust state query round; returns the snapshot when changed.
+    fn refresh_minrust(&mut self) -> Option<WorkspaceInfo> {
+        let next = self.minrust_status_current()?;
+        if next == self.info {
+            None
+        } else {
+            self.info = next;
+            Some(self.info.clone())
+        }
+    }
+
+    fn minrust_status_current(&mut self) -> Option<WorkspaceInfo> {
+        let info = minrust_workspace_status(self.minrust_submap.clone())?;
+        self.last_query = Some(Instant::now());
+        Some(info)
+    }
+
+    /// Subscribes to the MinRust event stream, then resyncs state.
+    fn connect_minrust(&mut self) -> Option<WorkspaceInfo> {
+        let mut stream = match UnixStream::connect(minrust_socket_path()) {
+            Ok(stream) => stream,
+            Err(_) => {
+                self.note_connect_failure();
+                return None;
+            }
+        };
+        if stream.write_all(b"subscribe\n").is_err() || stream.set_nonblocking(true).is_err() {
+            self.note_connect_failure();
+            return None;
+        }
+        self.retry_backoff = Duration::from_millis(500);
+        self.stream = Some(stream);
+        self.buffer.clear();
+        self.start = 0;
+        let next = self.minrust_status_current()?;
+        let changed = next != self.info;
+        self.info = next;
+        changed.then(|| self.info.clone())
+    }
+
+    /// MinRust event lines are bare notifications (plus the leading
+    /// `subscribed` greeting): track the submap, then let the pump's
+    /// resync rerun the state queries.
+    fn apply_minrust_event(&mut self, line: &str) -> bool {
+        if line.is_empty() || line == "subscribed" {
+            return false;
+        }
+        if let Some(rest) = line.strip_prefix("submap-enter ") {
+            let name = clean_label(rest.trim());
+            self.minrust_submap = (!name.is_empty()).then_some(name);
+        } else if line == "submap-exit" {
+            self.minrust_submap = None;
+        }
+        let changed = self.info.submap != self.minrust_submap;
+        self.info.submap = self.minrust_submap.clone();
+        self.resync = true;
+        changed
     }
 
     fn note_connect_failure(&mut self) {
@@ -422,6 +555,216 @@ fn hypr_socket(name: &str) -> Option<PathBuf> {
             .join(signature)
             .join(name),
     )
+}
+
+/// Hyprland is present when its instance signature is set or its event
+/// socket file exists.
+pub(crate) fn hypr_present() -> bool {
+    std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some_and(|value| !value.is_empty())
+        || hypr_socket(".socket2.sock").is_some_and(|path| path.exists())
+}
+
+/// `$XDG_RUNTIME_DIR/minrustwm.sock`, fallback `/tmp/minrustwm-$USER.sock`
+/// (mirrors MinRustWM `ipc::socket_path()`).
+pub(crate) fn minrust_socket_path() -> PathBuf {
+    if let Ok(runtime) = std::env::var("XDG_RUNTIME_DIR")
+        && !runtime.is_empty()
+    {
+        return PathBuf::from(runtime).join("minrustwm.sock");
+    }
+    let user = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
+    PathBuf::from(format!("/tmp/minrustwm-{user}.sock"))
+}
+
+/// MinRustWM would be selected: its socket exists and Hyprland is absent
+/// (Hyprland wins ties, matching `detect_backend`).
+pub(crate) fn minrust_active() -> bool {
+    !hypr_present() && minrust_socket_path().exists()
+}
+
+fn detect_backend() -> Backend {
+    if hypr_present() {
+        Backend::Hypr
+    } else if minrust_socket_path().exists() {
+        Backend::MinRust
+    } else {
+        Backend::Hypr
+    }
+}
+
+/// One MinRust query on a short connection: sends `query <query>\n` and
+/// returns the reply without its trailing newline. `err:` replies and
+/// transport failures are `None`.
+fn minrust_query(socket_path: &std::path::Path, query: &str) -> Option<String> {
+    let mut stream = UnixStream::connect(socket_path).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_millis(250)))
+        .ok()?;
+    stream
+        .write_all(format!("query {query}\n").as_bytes())
+        .ok()?;
+    stream.shutdown(Shutdown::Write).ok()?;
+    let mut response = String::new();
+    stream.take(64 * 1024).read_to_string(&mut response).ok()?;
+    let response = response.trim_end_matches(['\n', '\r']);
+    (!response.starts_with("err:")).then(|| response.to_string())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MinRustWindow {
+    focused: bool,
+    id: String,
+    ws: String,
+    app: String,
+    title: String,
+    floating: bool,
+    fullscreen: bool,
+}
+
+/// Parses one `query windows` line:
+/// `{*}{id} ws={} app={} title={} float={} fullscreen={}`. The title is
+/// free text, so the float/fullscreen suffixes are cut from the right.
+fn parse_minrust_window_line(line: &str) -> Option<MinRustWindow> {
+    let (focused, rest) = match line.strip_prefix('*') {
+        Some(rest) => (true, rest),
+        None => (false, line),
+    };
+    let (id, rest) = rest.split_once(' ')?;
+    let rest = rest.strip_prefix("ws=")?;
+    let (ws, rest) = rest.split_once(" app=")?;
+    let (app, rest) = rest.split_once(" title=")?;
+
+    let mut title_end = rest.len();
+    let mut fullscreen = false;
+    if let Some(at) = rest.rfind(" fullscreen=") {
+        fullscreen = rest[at + " fullscreen=".len()..].trim() == "true";
+        title_end = at;
+    }
+    let bounded = &rest[..title_end];
+    let (title, floating) = match bounded.rfind(" float=") {
+        Some(at) => (
+            &bounded[..at],
+            bounded[at + " float=".len()..].trim() == "true",
+        ),
+        None => (bounded, false),
+    };
+
+    Some(MinRustWindow {
+        focused,
+        id: clean_label(id),
+        ws: clean_label(ws),
+        app: clean_label(app),
+        title: clean_label(title),
+        floating,
+        fullscreen,
+    })
+}
+
+fn parse_minrust_windows(text: &str) -> Vec<MinRustWindow> {
+    text.lines().filter_map(parse_minrust_window_line).collect()
+}
+
+/// Parses one `query workspaces` line: `{name}{*} windows={n}`. The name
+/// may contain spaces (and the ` windows=` marker is cut from the right).
+fn parse_minrust_workspace_line(line: &str) -> Option<(String, usize)> {
+    let (prefix, count) = line.rsplit_once(" windows=")?;
+    let count: usize = count.trim().parse().ok()?;
+    let name = clean_label(prefix.strip_suffix('*').unwrap_or(prefix));
+    (!name.is_empty()).then_some((name, count))
+}
+
+/// Builds a snapshot from MinRust query replies; `None` when every query
+/// failed. `fullscreen_by_monitor` gets one global `""` entry (MinRust
+/// has no per-monitor maps; `expand_global_monitors` fans it out).
+fn minrust_info_from_replies(
+    active: Option<&str>,
+    workspaces: Option<&str>,
+    windows: Option<&str>,
+    submap: Option<String>,
+) -> Option<WorkspaceInfo> {
+    if active.is_none() && workspaces.is_none() && windows.is_none() {
+        return None;
+    }
+    let windows: Vec<MinRustWindow> = windows.map(parse_minrust_windows).unwrap_or_default();
+    let focused = windows.iter().find(|window| window.focused);
+
+    let name = active
+        .and_then(|reply| reply.lines().next())
+        .map(clean_label)
+        .filter(|name| !name.is_empty())
+        .or_else(|| focused.map(|window| window.ws.clone()))
+        .unwrap_or_else(|| "?".to_string());
+
+    let occupied: Vec<String> = workspaces
+        .map(|text| {
+            text.lines()
+                .filter_map(parse_minrust_workspace_line)
+                .filter(|(_, count)| *count > 0)
+                .map(|(name, _)| name)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let class = focused.map(|window| window.app.clone()).unwrap_or_default();
+    let title = focused
+        .map(|window| window.title.clone())
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| class.clone());
+    let active_address =
+        focused.and_then(|window| (!window.id.is_empty()).then(|| window.id.clone()));
+
+    let fullscreen_ws: std::collections::HashSet<String> = windows
+        .iter()
+        .filter(|window| window.fullscreen)
+        .map(|window| window.ws.clone())
+        .collect();
+    let mut fullscreen_by_monitor = std::collections::HashMap::new();
+    fullscreen_by_monitor.insert(String::new(), fullscreen_ws);
+
+    Some(WorkspaceInfo {
+        name,
+        title,
+        class,
+        active_address,
+        occupied,
+        urgent: Vec::new(),
+        submap,
+        layout: String::new(),
+        active_by_monitor: std::collections::HashMap::new(),
+        occupied_by_monitor: std::collections::HashMap::new(),
+        fullscreen_by_monitor,
+        maximized_by_monitor: std::collections::HashMap::new(),
+    })
+}
+
+fn minrust_workspace_status(submap: Option<String>) -> Option<WorkspaceInfo> {
+    let path = minrust_socket_path();
+    let active = minrust_query(&path, "active-workspace");
+    let workspaces = minrust_query(&path, "workspaces");
+    let windows = minrust_query(&path, "windows");
+    minrust_info_from_replies(
+        active.as_deref(),
+        workspaces.as_deref(),
+        windows.as_deref(),
+        submap,
+    )
+}
+
+/// Fans a global (`""`-keyed) fullscreen entry out to every output:
+/// each output gets the global active workspace and the global
+/// fullscreen set, then the `""` key is removed. No-op without it.
+pub(crate) fn expand_global_monitors(info: &mut WorkspaceInfo, outputs: &[String]) {
+    let Some(global) = info.fullscreen_by_monitor.remove("") else {
+        return;
+    };
+    for output in outputs {
+        if !info.name.is_empty() {
+            info.active_by_monitor
+                .insert(output.clone(), info.name.clone());
+        }
+        info.fullscreen_by_monitor
+            .insert(output.clone(), global.clone());
+    }
 }
 
 /// Reads one JSON command from the Hyprland IPC socket.
@@ -940,6 +1283,9 @@ mod tests {
     #[test]
     fn workspace_events_update_label() {
         let mut monitor = WorkspaceMonitor {
+            backend: Backend::default(),
+            last_query: None,
+            minrust_submap: None,
             info: WorkspaceInfo::default(),
             stream: None,
             buffer: Vec::new(),
@@ -987,6 +1333,9 @@ mod tests {
     #[test]
     fn rename_event_requests_resync() {
         let mut monitor = WorkspaceMonitor {
+            backend: Backend::default(),
+            last_query: None,
+            minrust_submap: None,
             info: WorkspaceInfo::default(),
             stream: None,
             buffer: Vec::new(),
@@ -1007,6 +1356,9 @@ mod tests {
         let (mut writer, reader) = UnixStream::pair().unwrap();
         reader.set_nonblocking(true).unwrap();
         let mut monitor = WorkspaceMonitor {
+            backend: Backend::default(),
+            last_query: None,
+            minrust_submap: None,
             info: WorkspaceInfo::default(),
             stream: Some(reader),
             buffer: Vec::new(),
@@ -1028,5 +1380,147 @@ mod tests {
             .write_all(b"activewindowv2>>0x55ac\nwindowtitlev2>>0x55ac,New\n")
             .unwrap();
         assert_eq!(monitor.pump().unwrap().title, "New");
+    }
+
+    #[test]
+    fn minrust_window_lines_parse() {
+        // Focused, fullscreen, title with spaces.
+        let focused = parse_minrust_window_line(
+            "*42 ws=web app=firefox title=Some Page Title float=true fullscreen=true",
+        )
+        .unwrap();
+        assert!(focused.focused);
+        assert_eq!(focused.id, "42");
+        assert_eq!(focused.ws, "web");
+        assert_eq!(focused.app, "firefox");
+        assert_eq!(focused.title, "Some Page Title");
+        assert!(focused.floating);
+        assert!(focused.fullscreen);
+
+        // Unfocused, neither float nor fullscreen.
+        let plain = parse_minrust_window_line(
+            "7 ws=1 app=kitty title=Terminal float=false fullscreen=false",
+        )
+        .unwrap();
+        assert!(!plain.focused);
+        assert_eq!(plain.id, "7");
+        assert_eq!(plain.ws, "1");
+        assert_eq!(plain.app, "kitty");
+        assert_eq!(plain.title, "Terminal");
+        assert!(!plain.floating);
+        assert!(!plain.fullscreen);
+
+        // Workspace names may contain spaces.
+        let spaced = parse_minrust_window_line(
+            "9 ws=my ws app=code title=main.rs float=false fullscreen=true",
+        )
+        .unwrap();
+        assert_eq!(spaced.ws, "my ws");
+        assert!(spaced.fullscreen);
+        assert!(parse_minrust_window_line("garbage").is_none());
+    }
+
+    #[test]
+    fn minrust_workspace_lines_parse() {
+        assert_eq!(
+            parse_minrust_workspace_line("1* windows=2"),
+            Some(("1".to_string(), 2))
+        );
+        assert_eq!(
+            parse_minrust_workspace_line("2 windows=0"),
+            Some(("2".to_string(), 0))
+        );
+        assert_eq!(
+            parse_minrust_workspace_line("my ws* windows=1"),
+            Some(("my ws".to_string(), 1))
+        );
+        assert_eq!(parse_minrust_workspace_line("1* windows=x"), None);
+        assert_eq!(parse_minrust_workspace_line("1*"), None);
+    }
+
+    #[test]
+    fn minrust_info_from_replies_builds_snapshot() {
+        let info = minrust_info_from_replies(
+            Some("web"),
+            Some("web* windows=1\n1 windows=2\n2 windows=0"),
+            Some(
+                "*42 ws=web app=firefox title=Some Page float=false fullscreen=true\n\
+                 7 ws=1 app=kitty title=Terminal float=false fullscreen=false",
+            ),
+            None,
+        )
+        .unwrap();
+        assert_eq!(info.name, "web");
+        assert_eq!(info.class, "firefox");
+        assert_eq!(info.title, "Some Page");
+        assert_eq!(info.active_address.as_deref(), Some("42"));
+        assert_eq!(info.occupied, vec!["web".to_string(), "1".to_string()]);
+        assert!(info.active_by_monitor.is_empty());
+        assert!(info.occupied_by_monitor.is_empty());
+        assert!(info.maximized_by_monitor.is_empty());
+        assert_eq!(
+            info.fullscreen_by_monitor.get("").map(|set| set.len()),
+            Some(1)
+        );
+        assert!(
+            info.fullscreen_by_monitor
+                .get("")
+                .is_some_and(|set| set.contains("web"))
+        );
+        assert!(minrust_info_from_replies(None, None, None, None).is_none());
+    }
+
+    #[test]
+    fn expand_global_monitors_fans_out_global_entry() {
+        let mut info = WorkspaceInfo {
+            name: "web".to_string(),
+            fullscreen_by_monitor: [(String::new(), ["web".to_string()].into_iter().collect())]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        expand_global_monitors(&mut info, &["DP-1".to_string()]);
+        assert!(!info.fullscreen_by_monitor.contains_key(""));
+        assert_eq!(
+            info.active_by_monitor.get("DP-1").map(String::as_str),
+            Some("web")
+        );
+        assert!(
+            info.fullscreen_by_monitor
+                .get("DP-1")
+                .is_some_and(|set| set.contains("web"))
+        );
+
+        // No global key: untouched (idempotent on a second call too).
+        expand_global_monitors(&mut info, &["DP-1".to_string(), "HDMI-A-1".to_string()]);
+        assert_eq!(info.active_by_monitor.len(), 1);
+        assert!(!info.fullscreen_by_monitor.contains_key("HDMI-A-1"));
+    }
+
+    #[test]
+    fn minrust_events_track_submap_and_request_resync() {
+        let mut monitor = WorkspaceMonitor {
+            backend: Backend::MinRust,
+            last_query: None,
+            minrust_submap: None,
+            info: WorkspaceInfo::default(),
+            stream: None,
+            buffer: Vec::new(),
+            start: 0,
+            next_retry: Instant::now(),
+            retry_backoff: Duration::from_millis(500),
+            resync: false,
+        };
+        assert!(!monitor.apply_minrust_event("subscribed"));
+        assert!(!monitor.resync);
+        assert!(monitor.apply_minrust_event("submap-enter resize"));
+        assert_eq!(monitor.minrust_submap.as_deref(), Some("resize"));
+        assert_eq!(monitor.info.submap.as_deref(), Some("resize"));
+        assert!(monitor.resync);
+        monitor.resync = false;
+        assert!(monitor.apply_minrust_event("submap-exit"));
+        assert_eq!(monitor.minrust_submap, None);
+        assert_eq!(monitor.info.submap, None);
+        assert!(monitor.resync);
     }
 }
