@@ -157,6 +157,9 @@ pub(crate) struct PanelState {
     pub(crate) panel_progress: f32,
     pub(crate) animation_deadline: Option<Instant>,
     pub(crate) panel_close_deadline: Option<Instant>,
+    /// True when opened from the keyboard/IPC (no trigger module at
+    /// open time): pointer motion must not auto-close it.
+    pub(crate) popup_keyboard: bool,
     /// True after a click closes the panel; hover cannot reopen until leave.
     pub(crate) hover_suppressed: bool,
     /// Pending hover-open popup (name, module, deadline) awaiting its delay.
@@ -252,9 +255,8 @@ pub(crate) struct State {
     pub(crate) network_aps: Vec<crate::system::NetworkAp>,
     /// Pending Wi-Fi password entry for the Network popup, if any.
     pub(crate) network_password: Option<crate::panel::NetworkPassword>,
-    /// Wallpaper chooser rows (file names) and aligned paths.
-    pub(crate) wallpaper_menu_rows: Vec<String>,
-    pub(crate) wallpaper_menu_paths: Vec<PathBuf>,
+    /// Wallpaper chooser state (scan, rows, thumbnails).
+    pub(crate) wallpaper_menu: crate::wallpaper::WallpaperMenuState,
     /// Last volume/mute and brightness shown on an OSD (None = never).
     pub(crate) osd_volume: Option<(u32, bool)>,
     pub(crate) osd_brightness: Option<u32>,

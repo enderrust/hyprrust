@@ -20,21 +20,128 @@ pub(crate) struct Frame {
     pub(crate) bgra: Vec<u8>,
 }
 
-/// Loads `path` and fill-crops it to `target_w`×`target_h`. Decode and
-/// crop happen here so callers never retain the full-size original.
-pub(crate) fn load_frame(path: &Path, target_w: u32, target_h: u32) -> Option<Frame> {
-    if target_w == 0 || target_h == 0 {
-        return None;
-    }
+/// Reads a file up to `MAX_FILE_BYTES`, `None` beyond that.
+fn read_capped(path: &Path) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut file = std::fs::File::open(path).ok()?;
     file.by_ref()
         .take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
         .ok()?;
-    if bytes.len() > MAX_FILE_BYTES as usize {
+    (bytes.len() <= MAX_FILE_BYTES as usize).then_some(bytes)
+}
+
+/// Decodes `path` downscaled to fit 96×54 as plain RGBA pixels for
+/// the chooser's thumbnail column. (Plain owned data, not
+/// `TrayIcon`: its `Rc` cannot cross from the decode worker thread;
+/// the event loop wraps it after `drain`.)
+pub(crate) fn make_thumbnail(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    let bytes = read_capped(path)?;
+    let (w, h, rgba) = decode_image(&bytes)?;
+    let scale = (96.0 / w as f32).min(54.0 / h as f32).min(1.0);
+    let dw = ((w as f32 * scale).round() as u32).max(1);
+    let dh = ((h as f32 * scale).round() as u32).max(1);
+    let mut out = vec![0u8; (dw * dh * 4) as usize];
+    for y in 0..dh {
+        let sy = ((y as u64 * h as u64) / dh as u64) as u32;
+        for x in 0..dw {
+            let sx = ((x as u64 * w as u64) / dw as u64) as u32;
+            let src = (sy as usize * w as usize + sx as usize) * 4;
+            let dst = (y as usize * dw as usize + x as usize) * 4;
+            out[dst..dst + 4].copy_from_slice(&rgba[src..src + 4]);
+        }
+    }
+    Some((dw, dh, out))
+}
+
+/// Worker payload: decoded thumbnails as plain (w, h, rgba) triples.
+type ThumbPixels = Vec<Option<(u32, u32, Vec<u8>)>>;
+
+/// Wallpaper chooser state: scanned paths, display names, and
+/// thumbnails decoded on a worker thread (first 32 entries).
+pub(crate) struct WallpaperMenuState {
+    pub(crate) rows: Vec<String>,
+    pub(crate) paths: Vec<std::path::PathBuf>,
+    pub(crate) thumbs: Vec<Option<crate::metrics::TrayIcon>>,
+    pending: bool,
+    results: std::sync::mpsc::Receiver<ThumbPixels>,
+    sender: std::sync::mpsc::Sender<ThumbPixels>,
+}
+
+impl Default for WallpaperMenuState {
+    fn default() -> Self {
+        let (sender, results) = std::sync::mpsc::channel();
+        Self {
+            rows: Vec::new(),
+            paths: Vec::new(),
+            thumbs: Vec::new(),
+            pending: false,
+            results,
+            sender,
+        }
+    }
+}
+
+impl WallpaperMenuState {
+    /// Stores the scan result and starts thumbnail decode for the
+    /// first 32 entries on a worker thread.
+    pub(crate) fn refresh(&mut self, paths: Vec<std::path::PathBuf>) {
+        self.rows = paths
+            .iter()
+            .map(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| p.display().to_string())
+            })
+            .collect();
+        self.thumbs = vec![None; paths.len()];
+        self.paths = paths;
+        if self.pending {
+            return;
+        }
+        self.pending = true;
+        let sender = self.sender.clone();
+        let todo: Vec<std::path::PathBuf> = self.paths.iter().take(32).cloned().collect();
+        std::thread::spawn(move || {
+            let thumbs = todo.iter().map(|p| make_thumbnail(p)).collect();
+            let _ = sender.send(thumbs);
+        });
+    }
+
+    /// Applies finished thumbnails. Returns true when a result landed.
+    pub(crate) fn drain(&mut self) -> bool {
+        let mut latest = None;
+        while let Ok(thumbs) = self.results.try_recv() {
+            self.pending = false;
+            latest = Some(thumbs);
+        }
+        let Some(thumbs) = latest else {
+            return false;
+        };
+        self.thumbs = vec![None; self.paths.len()];
+        for (index, (slot, thumb)) in self.thumbs.iter_mut().zip(thumbs).enumerate() {
+            *slot = thumb.map(|(width, height, rgba)| crate::metrics::TrayIcon {
+                service: self.paths[index].display().to_string(),
+                title: self.paths[index]
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                width,
+                height,
+                rgba: std::rc::Rc::new(rgba),
+            });
+        }
+        true
+    }
+}
+
+/// Loads `path` and fill-crops it to `target_w`×`target_h`. Decode and
+/// crop happen here so callers never retain the full-size original.
+pub(crate) fn load_frame(path: &Path, target_w: u32, target_h: u32) -> Option<Frame> {
+    if target_w == 0 || target_h == 0 {
         return None;
     }
+    let bytes = read_capped(path)?;
     let (width, height, rgba) = decode_image(&bytes)?;
     Some(Frame {
         width: target_w,

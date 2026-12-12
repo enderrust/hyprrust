@@ -70,6 +70,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     // threads return toward the OS instead of being retained per-thread.
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, 2);
+        // Route large transient buffers (full-res image decodes for
+        // wallpapers/thumbnails) through mmap so freeing them returns
+        // memory to the OS instead of stranding it in the arena.
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 256 * 1024);
     }
     // CLI subcommands that do not need a Wayland connection.
     {
@@ -124,6 +128,15 @@ fn main() -> Result<(), Box<dyn Error>> {
                     std::process::exit(2);
                 };
                 return match crate::ipc::send(&format!("toggle:{name}")) {
+                    Ok(()) => Ok(()),
+                    Err(error) => {
+                        eprintln!("Hyprrust: cannot reach running bar: {error}");
+                        std::process::exit(1);
+                    }
+                };
+            }
+            Some("reload") => {
+                return match crate::ipc::send("reload") {
                     Ok(()) => Ok(()),
                     Err(error) => {
                         eprintln!("Hyprrust: cannot reach running bar: {error}");
@@ -261,6 +274,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             panel_progress: 0.0,
             animation_deadline: None,
             panel_close_deadline: None,
+            popup_keyboard: false,
             hover_suppressed: false,
             hover_pending: None,
             panel_input_region: None,
@@ -319,8 +333,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         network_rows: Vec::new(),
         network_aps: Vec::new(),
         network_password: None,
-        wallpaper_menu_rows: Vec::new(),
-        wallpaper_menu_paths: Vec::new(),
+        wallpaper_menu: Default::default(),
         osd_volume: None,
         osd_brightness: None,
         media_rows: Vec::new(),

@@ -517,7 +517,7 @@ pub struct PopupConfig {
 
 /// Control-center row keys in canonical order; a control popup may
 /// reorder/subset them via `rows`.
-pub(crate) const CONTROL_ROW_KEYS: [&str; 10] = [
+pub(crate) const CONTROL_ROW_KEYS: [&str; 15] = [
     "volume",
     "volume-down",
     "volume-up",
@@ -528,6 +528,11 @@ pub(crate) const CONTROL_ROW_KEYS: [&str; 10] = [
     "bluetooth",
     "idle",
     "notifications",
+    "lock",
+    "suspend",
+    "restart",
+    "shutdown",
+    "logoff",
 ];
 
 /// Popup content selection, borrowed from the active configuration.
