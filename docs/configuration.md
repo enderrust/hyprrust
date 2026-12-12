@@ -58,12 +58,18 @@ input.
 background layer (namespace `hyprrust-wallpaper`, no exclusive zone,
 no input). PNG and JPEG are supported; the image is center-cropped
 to fill the output at load time and one frame per output is kept.
-Changing the path swaps frames live on reload. Animated wallpapers
-are out of scope — run `linux-wallpaperengine` as its own process.
+Changing the path swaps frames live on reload. An animated
+Wallpaper Engine scene can be picked in the chooser (below): it is
+stored in `engine`, (re)launched via `linux-wallpaperengine` as a
+transient user unit that survives bar restarts and relaunches at
+bar startup, while `path` remains the static fallback drawn
+underneath it. Picking a static image clears `engine` and stops
+the engine, so the two never fight over the screen.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `path` | string | unset | Image file; relative to the config directory, `~/` expands. A missing file is a config error. |
+| `path` | string | unset | Static image file; relative to the config directory, `~/` expands. A missing file is a config error. |
+| `engine` | string | empty | Animated scene directory (Wallpaper Engine workshop item) last picked in the chooser; empty means no animated wallpaper. Managed by the chooser, but manual edits apply on reload too (set = launch, empty = stop). A nonexistent directory is a config error. |
 
 Per-output overrides use `wallpaper =` inside `[[output]]` (empty
 string disables wallpaper on that output).
@@ -404,14 +410,24 @@ network it opens a masked password prompt (type, Enter submits,
 Esc cancels). The built-in name `network` works without defining a
 popup and needs no trigger module.
 
-The `wallpaper` source is a wallpaper chooser: it lists PNG/JPEG
-files from `wallpaper_dirs` (default: the current wallpaper's
-directory, else `~/Pictures/Wallpapers`). Each row carries a
-thumbnail preview (first 32 entries, decoded on a worker thread
-after open — large images take a few seconds, shown as a muted
-placeholder until ready). Enter or click persists
-the choice to `[wallpaper] path` in this config file (validated
-before writing) and applies it live. The built-in name `wallpaper`
+The `wallpaper` source is a wallpaper chooser: it lists animated
+Wallpaper Engine workshop scenes first (`~/.local/share/Steam/steamapps/workshop/content/431960`,
+shown with a `[live]` prefix and their workshop title), then
+PNG/JPEG files from `wallpaper_dirs` (default: the current
+wallpaper's directory, else `~/Pictures/Wallpapers`), newest first.
+Just start typing to search — the panel title shows the query and
+matching is case-insensitive over the file/scene name, the entry's
+average-color category (`red`, `orange`, `yellow`, `green`,
+`cyan`, `blue`, `purple`, `pink`, `brown`, `grey`, `white`,
+`black`), and the kind (`live`/`animated`/`moving` vs `static`).
+Each row carries a thumbnail preview decoded on a worker thread
+after open (large images take a few seconds, shown as a muted
+placeholder until ready; decoded thumbnails are cached across
+opens). Enter or click applies the choice immediately (validated
+before writing): a static image is persisted to `[wallpaper] path`
+and stops any running `linux-wallpaperengine`; an animated scene
+is persisted to `[wallpaper] engine` and (re)launched, surviving
+bar restarts. The built-in name `wallpaper`
 works without defining a popup and needs no trigger module, e.g.
 `hyprctl dispatch`/`bind = SUPER, W, exec, hyprrust toggle-popup wallpaper`.
 

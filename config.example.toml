@@ -79,9 +79,12 @@ animation_ms = 320
 
 # Static wallpaper (PNG/JPEG, fill-cropped per output). Unset = none.
 # A per-output [[output]] block may override `wallpaper` ("" disables).
+# `engine` is the animated scene last picked in the chooser below
+# (managed by hyprrust; "" = none).
 #
 # [wallpaper]
 # path = "~/Pictures/Wallpapers/photo.jpg"
+# engine = ""
 
 # Any module can open a named popup. Popups use the same layout keys as
 # [panel] above. Sources: "bluetooth", "exec:<command>", "static" with

@@ -2,6 +2,29 @@
 
 ## [Unreleased]
 
+- Wallpaper chooser: type to search (query shown in the panel
+  title), matching file/scene names, average-color categories
+  (`red`, `blue`, `green`, ...), and kind (`live` / `static`).
+  Thumbnails now decode incrementally for every entry on a worker
+  thread and are cached across opens.
+- Fix: picking an animated wallpaper no longer starts the engine
+  twice (the chooser's own config write triggered a second
+  stop+start on reload). Manual `[wallpaper] engine` edits now
+  apply on reload; a bad engine path is a config error.
+- Fix fullscreen auto-hide: maximized windows no longer count as
+  fullscreen, fullscreen state resyncs when windows open/close/
+  move workspaces, and per-monitor detection no longer misses a
+  fullscreen window when another workspace's window is found
+  first.
+- Wallpaper chooser lists Wallpaper Engine workshop scenes
+  (Steam app 431960, `[live]` rows with workshop titles)
+  alongside static images. Picking one persists `[wallpaper]
+  engine` and (re)launches `linux-wallpaperengine` as a transient
+  user unit that survives bar restarts; picking a static image
+  persists `[wallpaper] path`, clears `engine`, and stops the
+  engine — switching no longer depends on whichever process
+  happened to be running.
+
 - Control center gains power rows: `lock`, `suspend`, `restart`,
   `shutdown`, `logoff` (new `power:*` actions; lock goes through
   `hyprlock`, the rest through logind/systemctl). They join

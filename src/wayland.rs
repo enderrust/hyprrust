@@ -673,6 +673,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
             state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
             Some(crate::config::PopupSource::Network)
         ) && state.network_password.is_some();
+        let is_wallpaper = matches!(
+            state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+            Some(crate::config::PopupSource::Wallpaper)
+        );
         // wl_keyboard delivers raw evdev keycodes.
         match key {
             1 => {
@@ -739,7 +743,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                     run_action(state, &action, None, qh);
                 }
             }
-            2..=10 if !is_launcher && !is_network_pw => {
+            2..=10 if !is_launcher && !is_network_pw && !is_wallpaper => {
                 // Digit keys 1-9: invoke that notification action.
                 // (Launcher typing falls through to the catch-all.)
                 let row = state.panel.selected_row;
@@ -770,6 +774,20 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                         };
                         if let Some(c) = c {
                             crate::launcher::type_char(state, Some(c));
+                        }
+                    }
+                } else if is_wallpaper {
+                    // Wallpaper search typing: same key handling as
+                    // the launcher query.
+                    if key == 14 {
+                        crate::panel::wallpaper_type_char(state, None);
+                    } else {
+                        let c = match xkb_char {
+                            Some((v, _)) => v,
+                            None => crate::launcher::key_char(key),
+                        };
+                        if let Some(c) = c {
+                            crate::panel::wallpaper_type_char(state, Some(c));
                         }
                     }
                 } else if is_network_pw {
@@ -1714,7 +1732,14 @@ pub(crate) fn apply_bar_geometry(state: &mut State) {
                 ..config.clone()
             }));
             layer.set_margin(top, right, bottom, left);
-            layer.set_exclusive_zone(bar_cfg.exclusive_zone as i32);
+            // A fullscreen-hidden bar owns no reserved zone; a
+            // geometry reload must not resurrect it early.
+            let zone = if state.bars[idx].hidden_applied {
+                0
+            } else {
+                bar_cfg.exclusive_zone as i32
+            };
+            layer.set_exclusive_zone(zone);
         }
         let resized = state.bars[idx]
             .buffer

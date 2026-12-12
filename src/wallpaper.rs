@@ -54,84 +54,312 @@ pub(crate) fn make_thumbnail(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     Some((dw, dh, out))
 }
 
-/// Worker payload: decoded thumbnails as plain (w, h, rgba) triples.
-type ThumbPixels = Vec<Option<(u32, u32, Vec<u8>)>>;
+/// Whether a chooser entry is a static image or an animated scene
+/// (a Wallpaper Engine workshop item run by linux-wallpaperengine).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WallKind {
+    Static,
+    Animated,
+}
 
-/// Wallpaper chooser state: scanned paths, display names, and
-/// thumbnails decoded on a worker thread (first 32 entries).
+/// One chooser entry. For animated entries `path` is the workshop
+/// directory and `preview` its preview image (often .gif, which the
+/// thumbnail decoder cannot read — those show a placeholder).
+#[derive(Clone, Debug)]
+pub(crate) struct WallpaperEntry {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) kind: WallKind,
+    pub(crate) label: String,
+    pub(crate) preview: Option<std::path::PathBuf>,
+}
+
+impl WallpaperEntry {
+    fn decode_source(&self) -> &Path {
+        self.preview.as_deref().unwrap_or(&self.path)
+    }
+
+    fn display_label(&self) -> String {
+        match self.kind {
+            WallKind::Animated => format!("[live] {}", self.label),
+            WallKind::Static => self.label.clone(),
+        }
+    }
+
+    fn matches(&self, color: Option<&'static str>, query_lc: &str) -> bool {
+        query_lc.is_empty()
+            || self.label.to_lowercase().contains(query_lc)
+            || color.is_some_and(|c| c.contains(query_lc))
+            || match self.kind {
+                WallKind::Animated => "animated live moving".contains(query_lc),
+                WallKind::Static => "static image".contains(query_lc),
+            }
+    }
+}
+
+/// Worker message: one decoded entry as plain pixels (the loop wraps
+/// them into `TrayIcon`s).
+struct ThumbMsg {
+    index: usize,
+    thumb: Option<(u32, u32, Vec<u8>)>,
+    color: Option<&'static str>,
+}
+
+/// Wallpaper chooser state: scanned entries, thumbnails and
+/// average-color categories decoded incrementally on a worker thread
+/// (cached across opens by path), the typed search query, and the
+/// filtered view the panel draws.
 pub(crate) struct WallpaperMenuState {
+    entries: Vec<WallpaperEntry>,
+    thumbs: Vec<Option<crate::metrics::TrayIcon>>,
+    colors: Vec<Option<&'static str>>,
+    decoded: Vec<bool>,
+    view: Vec<usize>,
     pub(crate) rows: Vec<String>,
-    pub(crate) paths: Vec<std::path::PathBuf>,
-    pub(crate) thumbs: Vec<Option<crate::metrics::TrayIcon>>,
+    pub(crate) query: String,
     pending: bool,
-    results: std::sync::mpsc::Receiver<ThumbPixels>,
-    sender: std::sync::mpsc::Sender<ThumbPixels>,
+    results: std::sync::mpsc::Receiver<ThumbMsg>,
 }
 
 impl Default for WallpaperMenuState {
     fn default() -> Self {
-        let (sender, results) = std::sync::mpsc::channel();
+        let (_sender, results) = std::sync::mpsc::channel();
         Self {
-            rows: Vec::new(),
-            paths: Vec::new(),
+            entries: Vec::new(),
             thumbs: Vec::new(),
+            colors: Vec::new(),
+            decoded: Vec::new(),
+            view: Vec::new(),
+            rows: Vec::new(),
+            query: String::new(),
             pending: false,
             results,
-            sender,
         }
     }
 }
 
 impl WallpaperMenuState {
-    /// Stores the scan result and starts thumbnail decode for the
-    /// first 32 entries on a worker thread.
-    pub(crate) fn refresh(&mut self, paths: Vec<std::path::PathBuf>) {
-        self.rows = paths
+    /// Stores a fresh scan, carries over already-decoded
+    /// thumbnails/colors for paths seen before, clears the search
+    /// query, and starts decoding the missing entries on a worker.
+    pub(crate) fn refresh(&mut self, entries: Vec<WallpaperEntry>) {
+        let mut thumbs: Vec<Option<crate::metrics::TrayIcon>> = Vec::with_capacity(entries.len());
+        let mut colors: Vec<Option<&'static str>> = Vec::with_capacity(entries.len());
+        let mut decoded: Vec<bool> = Vec::with_capacity(entries.len());
+        for entry in &entries {
+            let carried = self
+                .entries
+                .iter()
+                .position(|old| old.path == entry.path)
+                .filter(|&i| self.decoded.get(i).copied().unwrap_or(false));
+            match carried {
+                Some(i) => {
+                    thumbs.push(self.thumbs[i].clone());
+                    colors.push(self.colors[i]);
+                    decoded.push(true);
+                }
+                None => {
+                    thumbs.push(None);
+                    colors.push(None);
+                    decoded.push(false);
+                }
+            }
+        }
+        self.thumbs = thumbs;
+        self.colors = colors;
+        self.decoded = decoded;
+        self.entries = entries;
+        self.query.clear();
+        self.rebuild_view();
+
+        let todo: Vec<(usize, std::path::PathBuf)> = self
+            .entries
             .iter()
-            .map(|p| {
-                p.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| p.display().to_string())
-            })
+            .enumerate()
+            .filter(|(i, _)| !self.decoded[*i])
+            .map(|(i, e)| (i, e.decode_source().to_path_buf()))
             .collect();
-        self.thumbs = vec![None; paths.len()];
-        self.paths = paths;
-        if self.pending {
+        if todo.is_empty() {
+            self.pending = false;
             return;
         }
+        // Fresh channel per refresh: results from a previous worker go
+        // to a dropped receiver and the worker stops at its next send.
+        let (sender, results) = std::sync::mpsc::channel();
+        self.results = results;
         self.pending = true;
-        let sender = self.sender.clone();
-        let todo: Vec<std::path::PathBuf> = self.paths.iter().take(32).cloned().collect();
         std::thread::spawn(move || {
-            let thumbs = todo.iter().map(|p| make_thumbnail(p)).collect();
-            let _ = sender.send(thumbs);
+            for (index, path) in todo {
+                let (thumb, color) = decode_thumb_color(&path);
+                if sender
+                    .send(ThumbMsg {
+                        index,
+                        thumb,
+                        color,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
         });
     }
 
-    /// Applies finished thumbnails. Returns true when a result landed.
+    /// Applies finished thumbnails/colors. Returns true when any landed.
     pub(crate) fn drain(&mut self) -> bool {
-        let mut latest = None;
-        while let Ok(thumbs) = self.results.try_recv() {
-            self.pending = false;
-            latest = Some(thumbs);
+        let mut applied = false;
+        loop {
+            match self.results.try_recv() {
+                Ok(msg) => {
+                    let Some(entry) = self.entries.get(msg.index) else {
+                        continue;
+                    };
+                    self.decoded[msg.index] = true;
+                    self.colors[msg.index] = msg.color;
+                    self.thumbs[msg.index] =
+                        msg.thumb
+                            .map(|(width, height, rgba)| crate::metrics::TrayIcon {
+                                service: entry.path.display().to_string(),
+                                title: entry.label.clone(),
+                                width,
+                                height,
+                                rgba: std::rc::Rc::new(rgba),
+                            });
+                    applied = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.pending = false;
+                    break;
+                }
+            }
         }
-        let Some(thumbs) = latest else {
-            return false;
+        if applied && !self.query.is_empty() {
+            // Fresh colors can change which entries match the query.
+            self.rebuild_view();
+        }
+        applied
+    }
+
+    /// Types one search character (`None` = backspace), capped at 64
+    /// chars. Returns true when the query changed.
+    pub(crate) fn type_char(&mut self, ch: Option<char>) -> bool {
+        let changed = match ch {
+            Some(c) => {
+                if self.query.chars().count() >= 64 {
+                    return false;
+                }
+                self.query.push(c);
+                true
+            }
+            None => self.query.pop().is_some(),
         };
-        self.thumbs = vec![None; self.paths.len()];
-        for (index, (slot, thumb)) in self.thumbs.iter_mut().zip(thumbs).enumerate() {
-            *slot = thumb.map(|(width, height, rgba)| crate::metrics::TrayIcon {
-                service: self.paths[index].display().to_string(),
-                title: self.paths[index]
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                width,
-                height,
-                rgba: std::rc::Rc::new(rgba),
-            });
+        if changed {
+            self.rebuild_view();
         }
-        true
+        changed
+    }
+
+    fn rebuild_view(&mut self) {
+        let query_lc = self.query.to_lowercase();
+        self.view = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| e.matches(self.colors.get(*i).copied().flatten(), &query_lc))
+            .map(|(i, _)| i)
+            .collect();
+        self.rows = self
+            .view
+            .iter()
+            .map(|&i| self.entries[i].display_label())
+            .collect();
+    }
+
+    /// Entry shown at a panel row (through the search filter).
+    pub(crate) fn entry_at(&self, row: usize) -> Option<&WallpaperEntry> {
+        self.view.get(row).map(|&i| &self.entries[i])
+    }
+
+    /// Thumbnails aligned with the filtered rows, for the renderer.
+    pub(crate) fn view_thumbs(&self) -> Vec<Option<crate::metrics::TrayIcon>> {
+        self.view
+            .iter()
+            .map(|&i| self.thumbs.get(i).cloned().flatten())
+            .collect()
+    }
+}
+
+/// One decoded thumbnail: plain (width, height, RGBA) pixels.
+type ThumbData = (u32, u32, Vec<u8>);
+
+/// Decodes one thumbnail plus its average-color category.
+fn decode_thumb_color(path: &Path) -> (Option<ThumbData>, Option<&'static str>) {
+    match make_thumbnail(path) {
+        Some((w, h, rgba)) => {
+            let color = avg_color_category(&rgba);
+            (Some((w, h, rgba)), color)
+        }
+        None => (None, None),
+    }
+}
+
+/// Average-color category of RGBA pixels (alpha < 128 skipped):
+/// black/white/grey by value+saturation, else by hue (brown is a
+/// dark orange).
+pub(crate) fn avg_color_category(rgba: &[u8]) -> Option<&'static str> {
+    let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
+    for px in rgba.as_chunks::<4>().0 {
+        if px[3] < 128 {
+            continue;
+        }
+        r += u64::from(px[0]);
+        g += u64::from(px[1]);
+        b += u64::from(px[2]);
+        n += 1;
+    }
+    if n == 0 {
+        return None;
+    }
+    Some(color_category((r / n) as u8, (g / n) as u8, (b / n) as u8))
+}
+
+pub(crate) fn color_category(r: u8, g: u8, b: u8) -> &'static str {
+    let (r, g, b) = (
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
+    );
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    if max < 0.16 {
+        return "black";
+    }
+    let sat = if max > 0.0 { delta / max } else { 0.0 };
+    if sat < 0.14 {
+        return if max > 0.82 { "white" } else { "grey" };
+    }
+    let hue = if delta == 0.0 {
+        0.0
+    } else if max == r {
+        (60.0 * ((g - b) / delta) + 360.0) % 360.0
+    } else if max == g {
+        60.0 * ((b - r) / delta) + 120.0
+    } else {
+        60.0 * ((r - g) / delta) + 240.0
+    };
+    if (15.0..=45.0).contains(&hue) && max < 0.5 && sat > 0.3 {
+        return "brown";
+    }
+    match hue {
+        h if h < 15.0 || h >= 345.0 => "red",
+        h if h < 45.0 => "orange",
+        h if h < 75.0 => "yellow",
+        h if h < 165.0 => "green",
+        h if h < 200.0 => "cyan",
+        h if h < 260.0 => "blue",
+        h if h < 320.0 => "purple",
+        _ => "pink",
     }
 }
 
@@ -421,54 +649,294 @@ pub(crate) fn scan_wallpapers(dirs: &[std::path::PathBuf]) -> Vec<std::path::Pat
     found
 }
 
-/// Persists `image` as `[wallpaper] path` in the config file at
+/// Steam workshop root for Wallpaper Engine (app 431960) items,
+/// relative to `$HOME` so nothing is machine-specific.
+pub(crate) fn workshop_root() -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    std::path::PathBuf::from(home).join(".local/share/Steam/steamapps/workshop/content/431960")
+}
+
+/// Animated-workshop fields read from a `project.json`.
+#[derive(Debug, PartialEq)]
+pub(crate) struct ProjectInfo {
+    pub(crate) title: Option<String>,
+    pub(crate) animated: bool,
+    pub(crate) preview: Option<String>,
+}
+
+/// Extracts one top-level (brace depth 1) string field from
+/// `project.json`-style JSON. Real files nest decoys (`"type" :
+/// "color"` inside `general.properties`), so a flat search misreads
+/// them; this tracks depth and string state. Escapes are kept
+/// simple: the char after a backslash is taken literally. Any
+/// inconsistency yields `None`.
+fn json_string_field(text: &str, key: &str) -> Option<String> {
+    let chars: Vec<char> = text.chars().collect();
+    // Captures the string starting at `start` (which must be at the
+    // opening quote); returns (value, index past the closing quote).
+    let capture = |start: usize| -> Option<(String, usize)> {
+        let mut out = String::new();
+        let mut j = start + 1;
+        while j < chars.len() {
+            match chars[j] {
+                '\\' if j + 1 < chars.len() => {
+                    out.push(chars[j + 1]);
+                    j += 2;
+                }
+                '"' => return Some((out, j + 1)),
+                c => {
+                    out.push(c);
+                    j += 1;
+                }
+            }
+        }
+        None
+    };
+    let mut depth = 0i32;
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '{' => {
+                depth += 1;
+                i += 1;
+            }
+            '}' => {
+                depth -= 1;
+                i += 1;
+            }
+            '"' => {
+                let (token, next) = capture(i)?;
+                if depth == 1 && token == key {
+                    let mut k = next;
+                    while k < chars.len() && chars[k].is_whitespace() {
+                        k += 1;
+                    }
+                    if k < chars.len() && chars[k] == ':' {
+                        k += 1;
+                        while k < chars.len() && chars[k].is_whitespace() {
+                            k += 1;
+                        }
+                        if k < chars.len() && chars[k] == '"' {
+                            return capture(k).map(|(value, _)| value);
+                        }
+                    }
+                }
+                i = next;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+pub(crate) fn parse_project_json(text: &str) -> Option<ProjectInfo> {
+    let ty = json_string_field(text, "type")?;
+    Some(ProjectInfo {
+        title: json_string_field(text, "title"),
+        animated: matches!(ty.to_ascii_lowercase().as_str(), "scene" | "video" | "web"),
+        preview: json_string_field(text, "preview"),
+    })
+}
+
+/// Scans a workshop root for animated items (directories whose
+/// `project.json` declares a scene/video/web type), title-sorted.
+pub(crate) fn scan_animated_workshop(root: &Path) -> Vec<WallpaperEntry> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut found: Vec<WallpaperEntry> = Vec::new();
+    for entry in entries.flatten() {
+        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        if !is_dir {
+            continue;
+        }
+        let dir = entry.path();
+        let Ok(text) = std::fs::read_to_string(dir.join("project.json")) else {
+            continue;
+        };
+        let Some(info) = parse_project_json(&text) else {
+            continue;
+        };
+        if !info.animated {
+            continue;
+        }
+        let label = info
+            .title
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| {
+                dir.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| dir.display().to_string())
+            });
+        found.push(WallpaperEntry {
+            preview: info.preview.map(|p| dir.join(p)),
+            path: dir,
+            kind: WallKind::Animated,
+            label,
+        });
+    }
+    found.sort_by_key(|e| e.label.to_lowercase());
+    found
+}
+
+/// All chooser entries: animated workshop scenes first (recovered
+/// on every scan, independent of `wallpaper_dirs`), then static
+/// images from `dirs` newest-first; capped at 200 total.
+pub(crate) fn scan_entries(dirs: &[std::path::PathBuf]) -> Vec<WallpaperEntry> {
+    let mut out = scan_animated_workshop(&workshop_root());
+    for path in scan_wallpapers(dirs) {
+        let label = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        out.push(WallpaperEntry {
+            path,
+            kind: WallKind::Static,
+            label,
+            preview: None,
+        });
+    }
+    out.truncate(200);
+    out
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Shell command that runs the animated wallpaper at `target` (a
+/// workshop directory) under `linux-wallpaperengine`, managed as the
+/// transient user unit `hyprrust-wallpaperengine` so it survives bar
+/// restarts (a plain child would die with the service cgroup). With
+/// `replace`, any running engine is killed first; otherwise an
+/// already-running engine is left alone.
+pub(crate) fn engine_launch_command(target: &Path, replace: bool, outputs: &[String]) -> String {
+    let quoted = shell_quote(&target.display().to_string());
+    // Without a screen specification this engine build creates no
+    // layer surface at all (verified live): give every output an
+    // explicit `--screen-root … --bg …`. Zero outputs (outputs not
+    // bound yet) falls back to the bare positional form.
+    let engine_args = if outputs.is_empty() {
+        quoted.clone()
+    } else {
+        outputs
+            .iter()
+            .map(|name| {
+                format!(
+                    "--screen-root {} --bg {quoted} --scaling fill --clamp border",
+                    shell_quote(name)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    // The engine refuses to start without XDG_SESSION_TYPE (it
+    // cannot detect the window server otherwise) and needs
+    // WAYLAND_DISPLAY. Neither is in a transient unit's environment
+    // by default, so pass both explicitly on every launch path.
+    let wayland_display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
+    let setenv = if wayland_display.is_empty() {
+        "--setenv=XDG_SESSION_TYPE=wayland ".to_string()
+    } else {
+        format!(
+            "--setenv=XDG_SESSION_TYPE=wayland --setenv=WAYLAND_DISPLAY={} ",
+            shell_quote(&wayland_display)
+        )
+    };
+    let env_prefix = if wayland_display.is_empty() {
+        "XDG_SESSION_TYPE=wayland ".to_string()
+    } else {
+        format!(
+            "XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY={} ",
+            shell_quote(&wayland_display)
+        )
+    };
+    let launch = format!(
+        "systemd-run --user --collect --unit=hyprrust-wallpaperengine {setenv}\
+         linux-wallpaperengine {engine_args} \
+         || {env_prefix}setsid systemd-cat -t hyprrust-wallpaperengine \
+            linux-wallpaperengine {engine_args} >/dev/null 2>&1 &"
+    );
+    if replace {
+        // Stop the previous transient unit synchronously so the
+        // fixed unit name is free (a fixed sleep raced teardown and
+        // silently fell into the setsid path), then kill by pidof
+        // (exact exe match, never pkill -f: a cmdline pattern also
+        // matches this launcher shell itself) for manually started
+        // engines.
+        format!(
+            "systemctl --user stop hyprrust-wallpaperengine.service 2>/dev/null; \
+             systemctl --user reset-failed hyprrust-wallpaperengine.service 2>/dev/null; \
+             kill $(pidof linux-wallpaperengine) 2>/dev/null; true; {launch}"
+        )
+    } else {
+        format!("pidof linux-wallpaperengine >/dev/null || {launch}")
+    }
+}
+
+/// Shell command that stops the animated engine however it was started.
+pub(crate) const ENGINE_STOP_COMMAND: &str =
+    "kill $(pidof linux-wallpaperengine) 2>/dev/null; true";
+
+/// Persists several `[wallpaper]` keys in the config file at
 /// `config_path`, preserving every other line. The new text is
 /// validated by a full config load from a temp file before it
 /// replaces the live config (temp+rename, or direct write through a
-/// symlink), so a bad edit can never brick the running bar.
-pub(crate) fn set_wallpaper_in_config(config_path: &Path, image: &Path) -> Result<(), String> {
+/// symlink), so a bad edit can never brick the running bar. Missing
+/// keys are inserted at the end of the section (or a new section is
+/// appended).
+pub(crate) fn set_wallpaper_keys(
+    config_path: &Path,
+    updates: &[(&str, &str)],
+) -> Result<(), String> {
     let text = std::fs::read_to_string(config_path)
         .map_err(|e| format!("cannot read {}: {e}", config_path.display()))?;
-    let escaped = image
-        .display()
-        .to_string()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
-    let new_line = format!("path = \"{escaped}\"");
+    let line_for = |key: &str, value: &str| {
+        let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("{key} = \"{escaped}\"")
+    };
+    let mut pending: Vec<(&str, String)> =
+        updates.iter().map(|(k, v)| (*k, line_for(k, v))).collect();
     let mut out: Vec<String> = Vec::new();
     let mut in_section = false;
     let mut saw_section = false;
-    let mut replaced = false;
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with('[') {
-            if in_section && !replaced {
-                out.push(new_line.clone());
-                replaced = true;
+            if in_section {
+                for (_, new_line) in pending.drain(..) {
+                    out.push(new_line);
+                }
             }
             in_section = trimmed == "[wallpaper]";
             saw_section |= in_section;
         }
         if in_section
-            && !replaced
-            && trimmed.starts_with("path")
-            && trimmed[4..].trim_start().starts_with('=')
+            && let Some(pos) = pending.iter().position(|(key, _)| {
+                trimmed
+                    .strip_prefix(key)
+                    .is_some_and(|rest| rest.trim_start().starts_with('='))
+            })
         {
-            out.push(new_line.clone());
-            replaced = true;
+            let (_, new_line) = pending.remove(pos);
+            out.push(new_line);
             continue;
         }
         out.push(line.to_string());
     }
-    if in_section && !replaced {
-        out.push(new_line.clone());
-        replaced = true;
+    if in_section {
+        for (_, new_line) in pending.drain(..) {
+            out.push(new_line);
+        }
     }
-    let _ = saw_section;
     let mut new_text = out.join("\n");
     new_text.push('\n');
-    if !replaced {
-        new_text.push_str(&format!("[wallpaper]\n{new_line}\n"));
+    if !saw_section {
+        new_text.push_str("[wallpaper]\n");
+        for (key, value) in updates {
+            new_text.push_str(&line_for(key, value));
+            new_text.push('\n');
+        }
     }
 
     let temp_path = config_path.with_extension("hyprrust-tmp.toml");
@@ -626,7 +1094,7 @@ mod tests {
             "[bar]\nwidth = 48\n\n[wallpaper]\npath = \"/old/pic.png\"\n\n[font]\nsize = 13\n",
         )
         .unwrap();
-        set_wallpaper_in_config(&cfg, &img).unwrap();
+        set_wallpaper_keys(&cfg, &[("path", &img.display().to_string())]).unwrap();
         let loaded = crate::config::Config::load_from(&cfg).unwrap();
         assert_eq!(
             loaded.wallpaper.path.as_deref(),
@@ -636,7 +1104,7 @@ mod tests {
         // No [wallpaper] section yet: one is appended.
         let cfg2 = dir.join("config2.toml");
         std::fs::write(&cfg2, "[bar]\nwidth = 48\n").unwrap();
-        set_wallpaper_in_config(&cfg2, &img).unwrap();
+        set_wallpaper_keys(&cfg2, &[("path", &img.display().to_string())]).unwrap();
         let loaded2 = crate::config::Config::load_from(&cfg2).unwrap();
         assert_eq!(
             loaded2.wallpaper.path.as_deref(),
@@ -657,5 +1125,169 @@ mod tests {
         // Left half red (BGRA 0,0,255), right half blue.
         assert_eq!(px(&buf, 4, 0, 0), [0, 0, 255, 255]);
         assert_eq!(px(&buf, 4, 3, 1), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn color_categories_cover_the_buckets() {
+        assert_eq!(color_category(255, 10, 10), "red");
+        assert_eq!(color_category(120, 72, 20), "brown");
+        assert_eq!(color_category(255, 140, 0), "orange");
+        assert_eq!(color_category(240, 220, 20), "yellow");
+        assert_eq!(color_category(20, 200, 60), "green");
+        assert_eq!(color_category(20, 200, 200), "cyan");
+        assert_eq!(color_category(30, 60, 230), "blue");
+        assert_eq!(color_category(140, 40, 220), "purple");
+        assert_eq!(color_category(240, 80, 180), "pink");
+        assert_eq!(color_category(128, 128, 128), "grey");
+        assert_eq!(color_category(245, 245, 245), "white");
+        assert_eq!(color_category(15, 15, 18), "black");
+        // Average of a 2x1 red/blue thumb is purple-ish, not an error.
+        let rgba = vec![255, 0, 0, 255, 0, 0, 255, 255];
+        assert_eq!(avg_color_category(&rgba), Some("purple"));
+        assert_eq!(avg_color_category(&[9, 9, 9, 0]), None);
+    }
+
+    #[test]
+    fn project_json_parses_flat_fields() {
+        let text = r#"{"title":"Blue Sky [4K]","type":"scene","preview":"preview.gif"}"#;
+        let info = parse_project_json(text).unwrap();
+        assert!(info.animated);
+        assert_eq!(info.title.as_deref(), Some("Blue Sky [4K]"));
+        assert_eq!(info.preview.as_deref(), Some("preview.gif"));
+        let img = parse_project_json(r#"{"title":"Pic","type":"image"}"#).unwrap();
+        assert!(!img.animated);
+        assert_eq!(parse_project_json("not json"), None);
+        let esc = parse_project_json(r#"{"type":"Scene","title":"a \"quoted\" name"}"#).unwrap();
+        assert!(esc.animated);
+        assert_eq!(esc.title.as_deref(), Some("a \"quoted\" name"));
+        // Nested decoys (real project.json shape) must not win.
+        let nested = parse_project_json(
+            "{\"general\":{\"properties\":{\"type\":\"color\"}},\"preview\":\"preview.jpg\",\"title\":\"Real\",\"type\":\"scene\"}",
+        )
+        .unwrap();
+        assert!(nested.animated);
+        assert_eq!(nested.title.as_deref(), Some("Real"));
+        assert_eq!(nested.preview.as_deref(), Some("preview.jpg"));
+    }
+
+    #[test]
+    fn scan_workshop_finds_only_animated_items() {
+        let root = std::env::temp_dir().join(format!("hyprrust-ws-{}", std::process::id()));
+        for (id, ty) in [("111", "scene"), ("222", "image"), ("333", "video")] {
+            let dir = root.join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("project.json"),
+                format!(r#"{{"title":"Item {id}","type":"{ty}","preview":"preview.jpg"}}"#),
+            )
+            .unwrap();
+        }
+        std::fs::create_dir_all(root.join("444")).unwrap(); // no project.json
+        let found = scan_animated_workshop(&root);
+        let labels: Vec<&str> = found.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(labels, vec!["Item 111", "Item 333"]);
+        assert!(found.iter().all(|e| e.preview.as_deref()
+            == Some(root.join("111").join("preview.jpg").as_path())
+            || e.preview.as_deref() == Some(root.join("333").join("preview.jpg").as_path())));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn menu_filter_matches_name_color_and_kind() {
+        let mut menu = WallpaperMenuState::default();
+        menu.entries = vec![
+            WallpaperEntry {
+                path: std::path::PathBuf::from("/x/red-sunset.jpg"),
+                kind: WallKind::Static,
+                label: "red-sunset.jpg".into(),
+                preview: None,
+            },
+            WallpaperEntry {
+                path: std::path::PathBuf::from("/x/Workshop/42"),
+                kind: WallKind::Animated,
+                label: "Night Forest".into(),
+                preview: None,
+            },
+            WallpaperEntry {
+                path: std::path::PathBuf::from("/x/ocean.jpg"),
+                kind: WallKind::Static,
+                label: "ocean.jpg".into(),
+                preview: None,
+            },
+        ];
+        menu.thumbs = vec![None; 3];
+        menu.colors = vec![Some("red"), None, Some("blue")];
+        menu.decoded = vec![true; 3];
+        menu.rebuild_view();
+        assert_eq!(menu.rows.len(), 3);
+        assert!(menu.rows[1].starts_with("[live] "));
+
+        menu.type_char(Some('r'));
+        menu.type_char(Some('e'));
+        menu.type_char(Some('d'));
+        assert_eq!(menu.rows, vec!["red-sunset.jpg"]);
+        menu.type_char(None);
+        menu.type_char(None);
+        menu.type_char(None);
+        menu.query = "live".into();
+        menu.rebuild_view();
+        assert_eq!(menu.rows.len(), 1);
+        assert_eq!(menu.entry_at(0).map(|e| e.kind), Some(WallKind::Animated));
+        menu.query = "blue".into();
+        menu.rebuild_view();
+        assert_eq!(menu.rows, vec!["ocean.jpg"]);
+    }
+
+    #[test]
+    fn set_keys_writes_path_and_engine() {
+        let dir = std::env::temp_dir().join(format!("hyprrust-setkeys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("config.toml");
+        let img = dir.join("new.jpg");
+        std::fs::write(&img, include_bytes!("../tests/fixtures/tiny-red-2x2.jpg")).unwrap();
+        let img = img.to_str().unwrap().to_string();
+        std::fs::write(&cfg, "[wallpaper]\npath = \"/old/pic.png\"\n").unwrap();
+        // engine must name an existing directory (config validation).
+        let engine_dir = dir.display().to_string();
+        set_wallpaper_keys(&cfg, &[("engine", &engine_dir), ("path", &img)]).unwrap();
+        let text = std::fs::read_to_string(&cfg).unwrap();
+        assert!(
+            text.contains(&format!("engine = \"{engine_dir}\"")),
+            "{text}"
+        );
+        assert!(text.contains(&format!("path = \"{img}\"")), "{text}");
+        assert!(!text.contains("/old/pic.png"), "{text}");
+        // Clearing the engine writes an empty string, not a removed key.
+        set_wallpaper_keys(&cfg, &[("engine", "")]).unwrap();
+        let loaded = crate::config::Config::load_from(&cfg).unwrap();
+        assert_eq!(loaded.wallpaper.engine, "");
+        assert_eq!(loaded.wallpaper.path.as_deref(), Some(img.as_str()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_launch_includes_screen_root_per_output() {
+        let cmd = engine_launch_command(
+            Path::new("/ws/431960/42"),
+            true,
+            &["HDMI-A-2".to_string(), "DP-1".to_string()],
+        );
+        assert!(
+            cmd.contains("--screen-root 'HDMI-A-2' --bg '/ws/431960/42'"),
+            "{cmd}"
+        );
+        assert!(
+            cmd.contains("--screen-root 'DP-1' --bg '/ws/431960/42'"),
+            "{cmd}"
+        );
+        assert!(cmd.contains("--setenv=XDG_SESSION_TYPE=wayland"), "{cmd}");
+        assert!(
+            cmd.contains("systemctl --user stop hyprrust-wallpaperengine.service"),
+            "{cmd}"
+        );
+        assert!(!cmd.contains("pkill"), "{cmd}");
+        let bare = engine_launch_command(Path::new("/ws/42"), false, &[]);
+        assert!(bare.contains("linux-wallpaperengine '/ws/42'"), "{bare}");
     }
 }

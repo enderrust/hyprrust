@@ -66,6 +66,21 @@ fn apply_config(state: &mut State, next: config::Config, qh: &wayland_client::Qu
         let _ = sender.send(crate::audio::AudioCmd::SetMax(state.config.max_volume));
     }
 
+    // Apply animated-wallpaper changes from a config edit the same
+    // way the chooser does: clear = stop the engine, set = (re)launch.
+    if old.wallpaper.engine != state.config.wallpaper.engine {
+        let engine = state.config.wallpaper.engine.trim().to_string();
+        if engine.is_empty() {
+            crate::actions::spawn_shell(crate::wallpaper::ENGINE_STOP_COMMAND);
+        } else {
+            let target = state.config.resolved_wallpaper(&engine);
+            let outputs: Vec<String> = state.outputs.iter().map(|o| o.name.clone()).collect();
+            crate::actions::spawn_shell(&crate::wallpaper::engine_launch_command(
+                &target, true, &outputs,
+            ));
+        }
+    }
+
     state.clock = clock_signature(
         &state.config.runtime_modules,
         &state.config.font.clock_fallback,
@@ -304,9 +319,15 @@ fn apply_workspace(state: &mut State, workspace: WorkspaceInfo) {
         let hide = auto_hide
             && state
                 .workspace
-                .fullscreen_by_monitor
+                .active_by_monitor
                 .get(&monitor)
-                .is_some_and(|ws| state.workspace.active_by_monitor.get(&monitor) == Some(ws));
+                .is_some_and(|active| {
+                    state
+                        .workspace
+                        .fullscreen_by_monitor
+                        .get(&monitor)
+                        .is_some_and(|set| set.contains(active))
+                });
         if hide != state.bars[idx].hidden_applied {
             state.bars[idx].dirty = true;
         }
@@ -386,6 +407,16 @@ pub fn run(
             None
         }
     };
+    // Relaunch the persisted animated wallpaper (if any) once at
+    // startup; config reloads deliberately do not respawn it.
+    let engine = state.config.wallpaper.engine.trim().to_string();
+    if !engine.is_empty() {
+        let target = state.config.resolved_wallpaper(&engine);
+        let outputs: Vec<String> = state.outputs.iter().map(|o| o.name.clone()).collect();
+        crate::actions::spawn_shell(&crate::wallpaper::engine_launch_command(
+            &target, false, &outputs,
+        ));
+    }
     let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH)?;
     let until_next_second =
         Duration::from_secs(1) - Duration::from_nanos(since_epoch.subsec_nanos().into());

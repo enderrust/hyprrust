@@ -145,15 +145,53 @@ fn wallpaper_choice_dirs(state: &State, name: &str) -> Vec<std::path::PathBuf> {
     crate::wallpaper::default_wallpaper_dirs(&state.config)
 }
 
-/// Activates a wallpaper chooser row: persists the choice to the
-/// config file and forces a reload so the new image applies live.
-/// Returns true on success (panel then closes).
+/// Activates a wallpaper chooser row and makes the choice stick
+/// immediately: a static pick persists `[wallpaper] path`, clears
+/// the persisted animated engine, and stops linux-wallpaperengine
+/// (its layer would otherwise cover the new static image); an
+/// animated pick persists `[wallpaper] engine` and (re)launches the
+/// engine on that scene. The static path stays as the fallback
+/// image shown while no engine runs. Returns true on success
+/// (panel then closes).
 pub(crate) fn wallpaper_activate(state: &mut State, row: usize) -> bool {
-    let Some(path) = state.wallpaper_menu.paths.get(row).cloned() else {
+    let Some(entry) = state.wallpaper_menu.entry_at(row).cloned() else {
         return false;
     };
-    match crate::wallpaper::set_wallpaper_in_config(&state.config_path, &path) {
+    let path = entry.path.display().to_string();
+    let result = match entry.kind {
+        crate::wallpaper::WallKind::Static => crate::wallpaper::set_wallpaper_keys(
+            &state.config_path,
+            &[("path", &path), ("engine", "")],
+        )
+        .map(|()| crate::actions::spawn_shell(crate::wallpaper::ENGINE_STOP_COMMAND)),
+        crate::wallpaper::WallKind::Animated => crate::wallpaper::set_wallpaper_keys(
+            &state.config_path,
+            &[("engine", &path)],
+        )
+        .map(|()| {
+            let outputs: Vec<String> = state.outputs.iter().map(|o| o.name.clone()).collect();
+            crate::actions::spawn_shell(&crate::wallpaper::engine_launch_command(
+                &entry.path,
+                true,
+                &outputs,
+            ))
+        }),
+    };
+    match result {
         Ok(()) => {
+            // Sync the in-memory config with what was just written:
+            // the reload this triggers must not look like an engine
+            // change, or apply_config would stop + relaunch the
+            // engine we just started (pop up, die, start again).
+            match entry.kind {
+                crate::wallpaper::WallKind::Static => {
+                    state.config.wallpaper.path = Some(path);
+                    state.config.wallpaper.engine.clear();
+                }
+                crate::wallpaper::WallKind::Animated => {
+                    state.config.wallpaper.engine = path;
+                }
+            }
             state.config_mtime = None;
             true
         }
@@ -161,6 +199,16 @@ pub(crate) fn wallpaper_activate(state: &mut State, row: usize) -> bool {
             eprintln!("Hyprrust: wallpaper choice failed: {error}");
             false
         }
+    }
+}
+
+/// Types one wallpaper-search character (`None` = backspace). The
+/// filtered rows and the query-in-title resize with the panel.
+pub(crate) fn wallpaper_type_char(state: &mut State, ch: Option<char>) {
+    if state.wallpaper_menu.type_char(ch) {
+        state.panel.selected_row = 0;
+        state.panel.panel_dirty = true;
+        resize_panel(state);
     }
 }
 
@@ -768,6 +816,18 @@ pub(crate) fn resize_panel(state: &mut State) {
     scaled.min_width = spx(scaled.min_width);
     scaled.max_width = spx(scaled.max_width);
     scaled.shadow_size = spx(scaled.shadow_size);
+    // The wallpaper chooser shows its search query in the title.
+    if matches!(
+        state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+        Some(PopupSource::Wallpaper)
+    ) && !state.wallpaper_menu.query.is_empty()
+    {
+        if scaled.title.is_empty() {
+            scaled.title = state.wallpaper_menu.query.clone();
+        } else {
+            scaled.title = format!("{}: {}", scaled.title, state.wallpaper_menu.query);
+        }
+    }
 
     let line_height = style.line_height.ceil() as u32;
     let rows = active_rows(state).to_vec();
@@ -863,6 +923,7 @@ pub(crate) fn refresh_popup(state: &mut State, now: Instant, force: bool) {
     ) && state.wallpaper_menu.drain()
     {
         state.panel.panel_dirty = true;
+        resize_panel(state);
     }
 
     if let Some(lines) = latest
@@ -1020,8 +1081,8 @@ pub(crate) fn open_popup(
             }
             PopupSource::Wallpaper => {
                 let dirs = wallpaper_choice_dirs(state, name);
-                let paths = crate::wallpaper::scan_wallpapers(&dirs);
-                state.wallpaper_menu.refresh(paths);
+                let entries = crate::wallpaper::scan_entries(&dirs);
+                state.wallpaper_menu.refresh(entries);
             }
             _ => {}
         }

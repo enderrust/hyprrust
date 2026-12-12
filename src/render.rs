@@ -104,9 +104,15 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         let hide = eff_bar.auto_hide_fullscreen
             && state
                 .workspace
-                .fullscreen_by_monitor
+                .active_by_monitor
                 .get(&out_name)
-                .is_some_and(|ws| state.workspace.active_by_monitor.get(&out_name) == Some(ws));
+                .is_some_and(|active| {
+                    state
+                        .workspace
+                        .fullscreen_by_monitor
+                        .get(&out_name)
+                        .is_some_and(|set| set.contains(active))
+                });
         if hide {
             if !state.bars[idx].hidden_applied {
                 state.bars[idx].hidden_applied = true;
@@ -342,13 +348,36 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
                 }
                 None => (&state.config.panel, [].as_slice()),
             };
-        let panel = osd_panel.as_ref().or(tray_panel.as_ref()).unwrap_or(panel);
-
-        let thumbs = matches!(
+        // The wallpaper chooser shows its search query in the title.
+        let wallpaper_panel = (matches!(
             state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
             Some(PopupSource::Wallpaper)
-        )
-        .then_some(state.wallpaper_menu.thumbs.as_slice());
+        ) && !state.wallpaper_menu.query.is_empty())
+        .then(|| {
+            let mut p = panel.clone();
+            if p.title.is_empty() {
+                p.title = state.wallpaper_menu.query.clone();
+            } else {
+                p.title = format!("{}: {}", p.title, state.wallpaper_menu.query);
+            }
+            p
+        });
+        let panel = osd_panel
+            .as_ref()
+            .or(tray_panel.as_ref())
+            .or(wallpaper_panel.as_ref())
+            .unwrap_or(panel);
+
+        let is_wallpaper = matches!(
+            state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+            Some(PopupSource::Wallpaper)
+        );
+        let view_thumbs = if is_wallpaper {
+            state.wallpaper_menu.view_thumbs()
+        } else {
+            Vec::new()
+        };
+        let thumbs = is_wallpaper.then_some(view_thumbs.as_slice());
         draw_panel(
             buffer.mapping.bytes_mut(),
             buffer.width,
