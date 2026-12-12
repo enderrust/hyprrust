@@ -1115,19 +1115,20 @@ pub(crate) fn open_popup(
         let output_id = bar.id;
         crate::wayland::ensure_panel_output(state, output_id, qh);
     }
-    // The launcher takes exclusive keyboard focus while open so typing
-    // works immediately; every other popup restores OnDemand.
+    // The launcher and wallpaper chooser take exclusive keyboard
+    // focus while open so typing (search) works immediately;
+    // every other popup restores OnDemand.
     let exclusive = matches!(
         state.config.popup(name).map(|(_, s)| s),
-        Some(PopupSource::Launcher)
+        Some(PopupSource::Launcher | PopupSource::Wallpaper)
     );
     set_panel_keyboard_exclusive(state, exclusive);
     resize_panel(state);
     refresh_popup(state, Instant::now(), true);
 }
 
-/// Switches the panel layer between exclusive (launcher typing) and
-/// on-demand keyboard interactivity.
+/// Switches the panel layer between exclusive (launcher/wallpaper
+/// search typing) and on-demand keyboard interactivity.
 fn set_panel_keyboard_exclusive(state: &State, exclusive: bool) {
     let Some(layer) = state.panel.panel_layer.as_ref() else {
         return;
