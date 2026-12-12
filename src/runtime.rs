@@ -71,6 +71,10 @@ fn apply_config(state: &mut State, next: config::Config, qh: &wayland_client::Qu
     if old.wallpaper.engine != state.config.wallpaper.engine {
         let engine = state.config.wallpaper.engine.trim().to_string();
         if engine.is_empty() {
+            // Cancel first: a switch thread still polling for its
+            // launch to map must not resurrect the engine we are
+            // about to stop (its dead-pid fallback would).
+            crate::wallpaper::cancel_engine_switches();
             crate::actions::spawn_shell(crate::wallpaper::ENGINE_STOP_COMMAND);
         } else {
             // Fresh launch: any previous pause flag referred to the

@@ -9,7 +9,9 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
 use crate::{
     actions,
-    config::{BarAlign, Config, ModuleConfig, PanelConfig, PanelPosition, PopupSource},
+    config::{
+        BarAlign, Config, ModuleConfig, PanelConfig, PanelPosition, PopupSource, WallpaperConfig,
+    },
     state::State,
     wayland::sync_bluetooth,
 };
@@ -145,6 +147,30 @@ fn wallpaper_choice_dirs(state: &State, name: &str) -> Vec<std::path::PathBuf> {
     crate::wallpaper::default_wallpaper_dirs(&state.config)
 }
 
+/// Syncs the in-memory wallpaper config with a chooser write that
+/// already launched its player directly. Animated/video picks are
+/// synced so the reload this write triggers does not look like an
+/// engine change (apply_config would stop + relaunch the engine
+/// just started). A static pick is deliberately NOT synced: its
+/// only direct action is stopping the engine, and the new frame
+/// is created when the reload observes the changed `[wallpaper]`
+/// section — syncing it would make `reload_from` compare equal
+/// and skip the reconcile, leaving the old static image on screen.
+fn sync_wallpaper_pick(
+    wallpaper: &mut WallpaperConfig,
+    engine_paused: &mut bool,
+    kind: crate::wallpaper::WallKind,
+    path: String,
+) {
+    match kind {
+        crate::wallpaper::WallKind::Static => {}
+        crate::wallpaper::WallKind::Animated | crate::wallpaper::WallKind::Video => {
+            wallpaper.engine = path;
+            *engine_paused = false;
+        }
+    }
+}
+
 /// Activates a wallpaper chooser row and makes the choice stick
 /// immediately: a static pick persists `[wallpaper] path`, clears
 /// the persisted animated engine, and stops linux-wallpaperengine
@@ -163,7 +189,12 @@ pub(crate) fn wallpaper_activate(state: &mut State, row: usize) -> bool {
             &state.config_path,
             &[("path", &path), ("engine", "")],
         )
-        .map(|()| crate::actions::spawn_shell(crate::wallpaper::ENGINE_STOP_COMMAND)),
+        .map(|()| {
+            // Cancel any in-flight switch first, so its thread
+            // cannot resurrect the engine this stop kills.
+            crate::wallpaper::cancel_engine_switches();
+            crate::actions::spawn_shell(crate::wallpaper::ENGINE_STOP_COMMAND)
+        }),
         crate::wallpaper::WallKind::Animated | crate::wallpaper::WallKind::Video => {
             { crate::wallpaper::set_wallpaper_keys(&state.config_path, &[("engine", &path)]) }.map(
                 |()| {
@@ -176,20 +207,12 @@ pub(crate) fn wallpaper_activate(state: &mut State, row: usize) -> bool {
     };
     match result {
         Ok(()) => {
-            // Sync the in-memory config with what was just written:
-            // the reload this triggers must not look like an engine
-            // change, or apply_config would stop + relaunch the
-            // engine we just started (pop up, die, start again).
-            match entry.kind {
-                crate::wallpaper::WallKind::Static => {
-                    state.config.wallpaper.path = Some(path);
-                    state.config.wallpaper.engine.clear();
-                }
-                crate::wallpaper::WallKind::Animated | crate::wallpaper::WallKind::Video => {
-                    state.config.wallpaper.engine = path;
-                    state.engine_paused = false;
-                }
-            }
+            sync_wallpaper_pick(
+                &mut state.config.wallpaper,
+                &mut state.engine_paused,
+                entry.kind,
+                path,
+            );
             state.config_mtime = None;
             true
         }
@@ -1310,5 +1333,65 @@ mod tests {
 
         let devices: Vec<String> = (0..5).map(|_| "A".repeat(5)).collect();
         assert_eq!(panel_size(&config.panel, &devices, 24, measure), (100, 66));
+    }
+
+    #[test]
+    fn static_pick_stays_visible_to_the_next_reload() {
+        // Regression: syncing a static pick into the in-memory
+        // config made the triggered reload compare equal, so the
+        // new frame was never reconciled and the old image stayed
+        // on screen. Animated picks must stay synced (no double
+        // engine start on reload).
+        let dir = std::env::temp_dir().join(format!("hyprrust-static-pick-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("config.toml");
+        let old_img = dir.join("old.jpg");
+        let new_img = dir.join("new.jpg");
+        for img in [&old_img, &new_img] {
+            std::fs::write(img, include_bytes!("../tests/fixtures/tiny-red-2x2.jpg")).unwrap();
+        }
+        let old_path = old_img.display().to_string();
+        let new_path = new_img.display().to_string();
+        std::fs::write(
+            &cfg,
+            format!("[wallpaper]\npath = \"{old_path}\"\nengine = \"\"\n"),
+        )
+        .unwrap();
+        let current = Config::load_from(&cfg).unwrap();
+
+        // Static pick: file rewritten, pick synced the way
+        // wallpaper_activate does — the reload must still see a
+        // change so apply_config reconciles the new frame.
+        crate::wallpaper::set_wallpaper_keys(&cfg, &[("path", &new_path), ("engine", "")]).unwrap();
+        let mut synced = current.clone();
+        let mut paused = true;
+        sync_wallpaper_pick(
+            &mut synced.wallpaper,
+            &mut paused,
+            crate::wallpaper::WallKind::Static,
+            new_path.clone(),
+        );
+        let next = Config::reload_from(&cfg, &synced)
+            .unwrap()
+            .expect("static pick must be visible to the next reload");
+        assert_eq!(next.wallpaper.path.as_deref(), Some(new_path.as_str()));
+        assert_eq!(next.wallpaper.engine, "");
+
+        // Animated pick: synced, so the reload is a no-op and the
+        // engine just launched is not relaunched.
+        let engine_dir = dir.display().to_string();
+        crate::wallpaper::set_wallpaper_keys(&cfg, &[("engine", &engine_dir)]).unwrap();
+        let mut synced = next;
+        let mut paused = true;
+        sync_wallpaper_pick(
+            &mut synced.wallpaper,
+            &mut paused,
+            crate::wallpaper::WallKind::Animated,
+            engine_dir,
+        );
+        assert!(!paused);
+        assert_eq!(Config::reload_from(&cfg, &synced).unwrap(), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
