@@ -864,11 +864,16 @@ impl OutputOverride {
 
 /// Static wallpaper background layer. `path` is PNG or JPEG, resolved
 /// relative to the config file's directory (`~/` expands). Unset means
-/// no wallpaper surface.
+/// no wallpaper surface. `engine` is the animated wallpaper (a
+/// Wallpaper Engine workshop directory) last picked in the chooser;
+/// it is relaunched via linux-wallpaperengine at bar startup while
+/// `path` remains the static fallback shown if the engine is not
+/// running. Empty/unset means no animated wallpaper.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct WallpaperConfig {
     pub path: Option<String>,
+    pub engine: String,
 }
 
 /// Filesystem roots for system sensors. Defaults are the standard Linux
@@ -1324,6 +1329,16 @@ impl Config {
             }
             crate::wallpaper::probe_image(&path)
                 .map_err(|e| format!("wallpaper.path {}: {e}", path.display()))?;
+        }
+        let engine = self.wallpaper.engine.trim();
+        if !engine.is_empty() {
+            let path = self.resolved_wallpaper(engine);
+            if !path.is_dir() {
+                return Err(format!(
+                    "wallpaper.engine does not exist: {}",
+                    path.display()
+                ));
+            }
         }
         for ov in &self.output_overrides {
             if let Some(raw) = ov.wallpaper.as_deref().map(str::trim)
