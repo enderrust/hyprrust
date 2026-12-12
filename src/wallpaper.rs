@@ -917,6 +917,27 @@ fn pid_alive(pid: u32) -> bool {
     std::path::Path::new(&format!("/proc/{pid}")).exists()
 }
 
+/// Sends SIGCONT to every running engine process, synchronously.
+/// Used at bar startup to clear a pause left by a previous bar
+/// instance (whose in-memory pause flag died with it); synchronous
+/// so the first covered-evaluation afterwards ordering is exact.
+pub(crate) fn cont_engine() {
+    if let Ok(out) = std::process::Command::new("pidof")
+        .arg("linux-wallpaperengine")
+        .output()
+    {
+        for token in String::from_utf8_lossy(&out.stdout).split_whitespace() {
+            if token.parse::<u32>().is_ok() {
+                let _ = std::process::Command::new("kill")
+                    .args(["-CONT", token])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
+        }
+    }
+}
+
 /// True when `hyprctl layers` output lists an engine surface owned
 /// by `pid` (the new scene is actually on screen).
 fn layers_contain_pid(layers: &str, pid: u32) -> bool {
@@ -976,7 +997,8 @@ fn engine_switch(target: &Path, outputs: &[String]) {
         // Launch failed outright: fall back to the plain shell path
         // against the primary unit (stops everything, starts fresh).
         crate::actions::spawn_shell(&format!(
-            "kill $(pidof linux-wallpaperengine) 2>/dev/null; true; {}",
+            "kill -CONT $(pidof linux-wallpaperengine) 2>/dev/null; \
+             kill $(pidof linux-wallpaperengine) 2>/dev/null; true; {}",
             engine_launch_command(target, outputs)
         ));
         return;
@@ -1020,11 +1042,14 @@ fn engine_switch(target: &Path, outputs: &[String]) {
             if let Ok(pid) = token.parse::<u32>()
                 && pid != new_pid
             {
-                let _ = std::process::Command::new("kill")
-                    .arg(pid.to_string())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status();
+                // CONT before TERM so a paused engine can die.
+                for signal in ["-CONT", "-TERM"] {
+                    let _ = std::process::Command::new("kill")
+                        .args([signal, &pid.to_string()])
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status();
+                }
             }
         }
     }
@@ -1090,9 +1115,12 @@ pub(crate) fn engine_launch_command(target: &Path, outputs: &[String]) -> String
     format!("pidof linux-wallpaperengine >/dev/null || {launch}")
 }
 
-/// Shell command that stops the animated engine however it was started.
-pub(crate) const ENGINE_STOP_COMMAND: &str =
-    "kill $(pidof linux-wallpaperengine) 2>/dev/null; true";
+/// Shell command that stops the animated engine however it was
+/// started. CONT first: a SIGSTOP-paused engine cannot act on a
+/// pending SIGTERM until it is continued, so TERM alone would
+/// leave it frozen (and its stale frame on screen) forever.
+pub(crate) const ENGINE_STOP_COMMAND: &str = "kill -CONT $(pidof linux-wallpaperengine) 2>/dev/null; \
+     kill $(pidof linux-wallpaperengine) 2>/dev/null; true";
 
 /// Persists several `[wallpaper]` keys in the config file at
 /// `config_path`, preserving every other line. The new text is

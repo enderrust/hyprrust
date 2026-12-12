@@ -78,6 +78,7 @@ fn apply_config(state: &mut State, next: config::Config, qh: &wayland_client::Qu
             crate::wallpaper::spawn_engine(&target, &outputs, true);
         }
     }
+    sync_engine_pause(state);
 
     state.clock = clock_signature(
         &state.config.runtime_modules,
@@ -287,6 +288,9 @@ fn apply_workspace(state: &mut State, workspace: WorkspaceInfo) {
         && workspace.maximized_by_monitor == state.workspace.maximized_by_monitor
     {
         state.workspace.active_address = workspace.active_address;
+        // Unchanged snapshot (e.g. first pump after startup): the
+        // engine pause state may still need its first evaluation.
+        sync_engine_pause(state);
         return;
     }
 
@@ -316,43 +320,56 @@ fn apply_workspace(state: &mut State, workspace: WorkspaceInfo) {
             .as_ref()
             .map(|c| c.bar.auto_hide_fullscreen)
             .unwrap_or(state.config.bar.auto_hide_fullscreen);
+        // Hyprland's fullscreen toggle lands on maximized (2)
+        // first and true fullscreen (1) second; both count as
+        // covering the bar for auto-hide purposes.
         let hide = auto_hide
             && state
                 .workspace
                 .active_by_monitor
                 .get(&monitor)
                 .is_some_and(|active| {
-                    state
-                        .workspace
-                        .fullscreen_by_monitor
-                        .get(&monitor)
-                        .is_some_and(|set| set.contains(active))
+                    [
+                        &state.workspace.fullscreen_by_monitor,
+                        &state.workspace.maximized_by_monitor,
+                    ]
+                    .iter()
+                    .any(|map| map.get(&monitor).is_some_and(|set| set.contains(active)))
                 });
         if hide != state.bars[idx].hidden_applied {
             state.bars[idx].dirty = true;
         }
     }
-    // Pause the animated wallpaper engine while every output is
-    // covered by a fullscreen/maximized window: it would keep
-    // rendering unseen frames at full cost. SIGSTOP/SIGCONT freeze
-    // and resume it (last frame stays under the windows).
-    if !state.config.wallpaper.engine.trim().is_empty() {
-        let names: Vec<String> = state.outputs.iter().map(|o| o.name.clone()).collect();
-        let covered = crate::wallpaper::outputs_covered(
-            &names,
-            &state.workspace.active_by_monitor,
-            &state.workspace.fullscreen_by_monitor,
-            &state.workspace.maximized_by_monitor,
-        );
-        if covered != state.engine_paused {
-            state.engine_paused = covered;
-            let signal = if covered { "STOP" } else { "CONT" };
-            crate::actions::spawn_shell(&format!(
-                "kill -{signal} $(pidof linux-wallpaperengine) 2>/dev/null; true"
-            ));
-        }
-    }
+    sync_engine_pause(state);
     state.dirty = true;
+}
+
+/// Pause the animated wallpaper engine while every output is
+/// covered by a fullscreen/maximized window (it would keep
+/// rendering unseen frames at full cost); resume on uncover.
+/// SIGSTOP/SIGCONT freeze and resume it in place — the last frame
+/// stays under the windows. Called on workspace snapshots and on
+/// config applies (a reload that launches an engine while covered
+/// must pause it without waiting for the next Hyprland event).
+fn sync_engine_pause(state: &mut State) {
+    if state.config.wallpaper.engine.trim().is_empty() {
+        state.engine_paused = false;
+        return;
+    }
+    let names: Vec<String> = state.outputs.iter().map(|o| o.name.clone()).collect();
+    let covered = crate::wallpaper::outputs_covered(
+        &names,
+        &state.workspace.active_by_monitor,
+        &state.workspace.fullscreen_by_monitor,
+        &state.workspace.maximized_by_monitor,
+    );
+    if covered != state.engine_paused {
+        state.engine_paused = covered;
+        let signal = if covered { "STOP" } else { "CONT" };
+        crate::actions::spawn_shell(&format!(
+            "kill -{signal} $(pidof linux-wallpaperengine) 2>/dev/null; true"
+        ));
+    }
 }
 
 /// Keeps the in-bar error label short.
@@ -428,12 +445,16 @@ pub fn run(
         }
     };
     // Relaunch the persisted animated wallpaper (if any) once at
-    // startup; config reloads deliberately do not respawn it.
+    // startup. A previous bar instance may have SIGSTOP-paused the
+    // engine (covered outputs); our in-memory pause flag starts
+    // unset, so explicitly CONT it or it would stay frozen until
+    // the next cover/uncover cycle.
     let engine = state.config.wallpaper.engine.trim().to_string();
     if !engine.is_empty() {
         let target = state.config.resolved_wallpaper(&engine);
         let outputs: Vec<String> = state.outputs.iter().map(|o| o.name.clone()).collect();
         crate::wallpaper::spawn_engine(&target, &outputs, false);
+        crate::wallpaper::cont_engine();
     }
     let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH)?;
     let until_next_second =
@@ -472,6 +493,10 @@ pub fn run(
             let seg = Instant::now();
             reload_config(state, &qh);
             budget_log("config reload", seg, slow_ms);
+            // Workspace snapshots arrive only on Hyprland events;
+            // a covered output with no events (e.g. a fullscreen
+            // game at startup) still needs its pause evaluated.
+            sync_engine_pause(state);
 
             if state
                 .config

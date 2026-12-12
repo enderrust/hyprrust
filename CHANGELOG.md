@@ -5,6 +5,12 @@
 - Switching animated wallpapers no longer flashes the static
   fallback: the new engine launches on an alternate transient
   unit and the old one stops only after the new surface maps.
+- Fix: bar auto-hide again hides for maximized windows (Hyprland's
+  fullscreen toggle passes through maximized first), animated
+  wallpaper pause evaluation no longer waits for Hyprland events
+  (also evaluated on tick/config apply, and cleared synchronously
+  at startup), and stopping a paused engine now continues it
+  before terminating so it cannot freeze on screen.
 - Animated wallpaper engine now launches with cost-trimming flags
   (`--silent --disable-particles --disable-parallax
   --disable-mouse`) and is SIGSTOP-paused while every output is
