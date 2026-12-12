@@ -1,6 +1,6 @@
 # hyprrust
 
-A small status bar for Hyprland. Written in Rust, draws its own pixels,
+A small status bar for Hyprland and MinRustWM. Written in Rust, draws its own pixels,
 no GUI toolkit. Horizontal or vertical, any number of monitors.
 
 ![hyprrust vertical bar](assets/screenshot.png)
@@ -28,7 +28,7 @@ Or grab the tarball from the [releases page](https://github.com/enderrust/hyprru
 
 ## Requirements
 
-- A Wayland compositor with `zwlr_layer_shell_v1` (Hyprland works).
+- A Wayland compositor with `zwlr_layer_shell_v1` (Hyprland works; MinRustWM works via its IPC backend).
 - At runtime: `libpulse`, `libfreetype`, `libharfbuzz` and
   `libxkbcommon` — any normal desktop already has these.
 - To build: Rust 1.89+ and those same libraries' dev packages

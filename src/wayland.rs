@@ -1553,12 +1553,13 @@ fn create_wallpaper_with_frame(
     // the whole output underneath them.
     layer.set_size(frame.width, frame.height);
     layer.set_anchor(zwlr_layer_surface_v1::Anchor::Left | zwlr_layer_surface_v1::Anchor::Top);
-    // Pull the surface back over the bar's own exclusive zone (the
-    // compositor offsets left/top-anchored surfaces by it), so the
-    // image covers the whole output underneath the transparent bar.
-    let (mt, mr, mb, ml) = wallpaper_margins(state, output_id);
-    layer.set_margin(mt, mr, mb, ml);
-    layer.set_exclusive_zone(0);
+    // Exclusive zone -1 (DontCare): full output on every
+    // compositor. Zone 0 would confine the surface to the
+    // non-exclusive zone under Smithay-based compositors (bar
+    // strip left clear) and needs negative-margin compensation
+    // for the bar's zone under Hyprland; DontCare needs neither.
+    layer.set_margin(0, 0, 0, 0);
+    layer.set_exclusive_zone(-1);
     layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
     let region = compositor.create_region(qh, ());
     surface.set_input_region(Some(&region));
@@ -1596,37 +1597,12 @@ pub(crate) fn destroy_wallpaper(state: &mut State, idx: usize) {
 /// Negative margin pulling a wallpaper surface back over its bar's
 /// exclusive zone. Zero while the bar is fullscreen-hidden on that
 /// output (its zone is released then).
-fn wallpaper_margins(state: &State, output_id: u32) -> (i32, i32, i32, i32) {
-    let Some(out) = state.outputs.iter().find(|o| o.id == output_id) else {
-        return (0, 0, 0, 0);
-    };
-    let bar_cfg = state
-        .config
-        .for_output(&out.name)
-        .map(|c| c.bar.clone())
-        .unwrap_or_else(|| state.config.bar.clone());
-    let bar_shown = state
-        .config
-        .bar
-        .outputs
-        .as_ref()
-        .is_none_or(|names| names.is_empty() || names.iter().any(|n| n == &out.name));
-    let hidden = state
-        .bars
-        .iter()
-        .find(|b| b.id == output_id)
-        .is_some_and(|b| b.hidden_applied);
-    let ez = if bar_shown && !hidden {
-        bar_cfg.exclusive_zone as i32
-    } else {
-        0
-    };
-    match bar_cfg.position {
-        BarPosition::Left => (0, 0, 0, -ez),
-        BarPosition::Right => (0, -ez, 0, 0),
-        BarPosition::Top => (-ez, 0, 0, 0),
-        BarPosition::Bottom => (0, 0, -ez, 0),
-    }
+fn wallpaper_margins(_state: &State, _output_id: u32) -> (i32, i32, i32, i32) {
+    // Wallpaper surfaces use exclusive zone -1 (DontCare, full
+    // output on every compositor), so no margin compensation for
+    // the bar's exclusive zone is ever needed. Kept as a seam for
+    // refresh_wallpaper_margins callers.
+    (0, 0, 0, 0)
 }
 
 /// Recomputes every wallpaper surface's margin from the current bar

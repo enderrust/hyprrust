@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- MinRustWM backend: on compositors without Hyprland IPC, workspace
+  state comes from MinRustWM's socket (subscribe + queries) and
+  workspace actions route through `minrustwm msg`. Wallpaper
+  surfaces now use exclusive zone -1 (DontCare) so they cover the
+  full output on Smithay-based compositors too.
+
 - Wallpaper chooser gains `[video]` rows for video-type workshop
   items, played via mpvpaper (hardware decode) with the same
   overlap-switch mechanics as scenes; `[wallpaper] engine` now
