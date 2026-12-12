@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Wallpaper chooser gains clickable color swatch buttons
+  (filter by average-color category, ring = all) above the list,
+  and the panel scrolls with the mouse wheel / arrow keys when
+  a list exceeds `max_rows`.
+
 - PNG wallpaper decode now cover-crops during decode (fused
   unfilter+expand, no full-image intermediate copies), and
   chooser thumbnails decode visible entries first with retained

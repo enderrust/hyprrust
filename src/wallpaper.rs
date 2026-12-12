@@ -102,6 +102,30 @@ impl WallpaperEntry {
     }
 }
 
+/// Color categories in swatch order (matches `color_category`).
+pub(crate) const COLOR_CATEGORIES: [&str; 12] = [
+    "red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink", "brown", "grey", "white",
+    "black",
+];
+
+/// Swatch RGB for a category (UI display colors, not measurements).
+pub(crate) fn color_rgb(category: &str) -> (u8, u8, u8) {
+    match category {
+        "red" => (220, 60, 60),
+        "orange" => (240, 140, 0),
+        "yellow" => (240, 220, 60),
+        "green" => (60, 200, 80),
+        "cyan" => (60, 200, 220),
+        "blue" => (70, 110, 240),
+        "purple" => (160, 80, 230),
+        "pink" => (245, 130, 190),
+        "brown" => (150, 100, 60),
+        "grey" => (150, 150, 150),
+        "white" => (245, 245, 245),
+        _ => (40, 40, 40),
+    }
+}
+
 /// Entries decoded ahead of the rest of the library (visible rows
 /// first); retained thumbnail pixels are capped at
 /// MAX_RETAINED_THUMBS outside the current view.
@@ -128,6 +152,8 @@ pub(crate) struct WallpaperMenuState {
     view: Vec<usize>,
     pub(crate) rows: Vec<String>,
     pub(crate) query: String,
+    /// Active color swatch filter (chooser buttons), if any.
+    pub(crate) color_filter: Option<&'static str>,
     pending: bool,
     results: std::sync::mpsc::Receiver<ThumbMsg>,
 }
@@ -143,6 +169,7 @@ impl Default for WallpaperMenuState {
             view: Vec::new(),
             rows: Vec::new(),
             query: String::new(),
+            color_filter: None,
             pending: false,
             results,
         }
@@ -181,6 +208,7 @@ impl WallpaperMenuState {
         self.decoded = decoded;
         self.entries = entries;
         self.query.clear();
+        self.color_filter = None;
         self.rebuild_view();
 
         // Prioritize the first entries (the panel draws from the
@@ -299,13 +327,34 @@ impl WallpaperMenuState {
         changed
     }
 
+    /// Applies a color swatch filter (or clears it with `None`)
+    /// and rebuilds the visible rows.
+    pub(crate) fn set_color_filter(&mut self, filter: Option<&'static str>) {
+        self.color_filter = filter;
+        self.rebuild_view();
+    }
+
+    /// Categories actually present among decoded entries, in
+    /// canonical swatch order (for the filter button row).
+    pub(crate) fn present_colors(&self) -> Vec<&'static str> {
+        COLOR_CATEGORIES
+            .iter()
+            .copied()
+            .filter(|c| self.colors.contains(&Some(*c)))
+            .collect()
+    }
+
     fn rebuild_view(&mut self) {
         let query_lc = self.query.to_lowercase();
+        let filter = self.color_filter;
         self.view = self
             .entries
             .iter()
             .enumerate()
-            .filter(|(i, e)| e.matches(self.colors.get(*i).copied().flatten(), &query_lc))
+            .filter(|(i, e)| {
+                let color = self.colors.get(*i).copied().flatten();
+                e.matches(color, &query_lc) && filter.is_none_or(|f| color == Some(f))
+            })
             .map(|(i, _)| i)
             .collect();
         self.rows = self

@@ -263,6 +263,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             panel_trigger_x: None,
             panel_output: None,
             panel_dirty: false,
+            scroll_offset: 0,
+            scroll_accum: 0.0,
             popup_name: "bluetooth".to_string(),
             popup_module: None,
             popup_lines: Vec::new(),

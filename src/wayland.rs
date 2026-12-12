@@ -206,6 +206,17 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 }
                 // Panel row clicks (dismiss a notification, activate a menu item).
                 if state.input.pointer_on_panel && state.panel.panel_open {
+                    // Wallpaper color swatches sit above the rows.
+                    if button == BTN_LEFT
+                        && let Some(filter) = crate::panel::wallpaper_filter_at(
+                            state,
+                            state.input.pointer_x,
+                            state.input.pointer_y,
+                        )
+                    {
+                        crate::panel::wallpaper_set_filter(state, filter);
+                        return;
+                    }
                     if button == BTN_LEFT
                         && let Some(row) = crate::panel::panel_row_at(
                             state,
@@ -343,6 +354,38 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 }
             }
             wl_pointer::Event::Axis { axis, value, .. } => {
+                // Wheel over an open panel scrolls its row window
+                // (lists longer than max_rows: chooser, tray menus).
+                if state.input.pointer_on_panel && state.panel.panel_open {
+                    if axis == WEnum::Value(wl_pointer::Axis::VerticalScroll) {
+                        let count = crate::panel::panel_row_count(state);
+                        let max_rows = state
+                            .config
+                            .popup_panel(&state.panel.popup_name)
+                            .map(|p| p.max_rows)
+                            .unwrap_or(state.config.panel.max_rows)
+                            .max(1);
+                        let max_offset = count.saturating_sub(max_rows);
+                        state.panel.scroll_accum += value;
+                        let mut changed = false;
+                        while state.panel.scroll_accum >= 15.0 {
+                            state.panel.scroll_accum -= 15.0;
+                            let next = (state.panel.scroll_offset + 1).min(max_offset);
+                            changed |= next != state.panel.scroll_offset;
+                            state.panel.scroll_offset = next;
+                        }
+                        while state.panel.scroll_accum <= -15.0 {
+                            state.panel.scroll_accum += 15.0;
+                            let next = state.panel.scroll_offset.saturating_sub(1);
+                            changed |= next != state.panel.scroll_offset;
+                            state.panel.scroll_offset = next;
+                        }
+                        if changed {
+                            state.panel.panel_dirty = true;
+                        }
+                    }
+                    return;
+                }
                 if !state.input.pointer_on_bar
                     || axis != WEnum::Value(wl_pointer::Axis::VerticalScroll)
                 {
@@ -690,12 +733,14 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 let max = crate::panel::panel_row_count(state);
                 if max > 0 {
                     state.panel.selected_row = (state.panel.selected_row + 1).min(max - 1);
+                    crate::panel::ensure_panel_visible(state);
                     state.panel.panel_dirty = true;
                 }
             }
             103 => {
                 // Up
                 state.panel.selected_row = state.panel.selected_row.saturating_sub(1);
+                crate::panel::ensure_panel_visible(state);
                 state.panel.panel_dirty = true;
             }
             28 | 96 => {

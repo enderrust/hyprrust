@@ -144,6 +144,11 @@ pub(crate) struct PanelState {
     pub(crate) panel_output: Option<u32>,
     /// A change could not be drawn because the panel buffer was still busy.
     pub(crate) panel_dirty: bool,
+    /// First drawn row (wheel scrolling for lists longer than
+    /// `max_rows`); the selection is kept inside the drawn window.
+    pub(crate) scroll_offset: usize,
+    /// Fractional wheel accumulator (Wayland axis units; ~15 = one line).
+    pub(crate) scroll_accum: f64,
     /// Name and module index of the popup currently shown by the panel.
     pub(crate) popup_name: String,
     pub(crate) popup_module: Option<usize>,

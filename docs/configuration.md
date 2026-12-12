@@ -423,7 +423,8 @@ file and play through `mpvpaper` when picked — install `mpvpaper`
 (AUR `mpvpaper-git`) for those), then
 PNG/JPEG files from `wallpaper_dirs` (default: the current
 wallpaper's directory, else `~/Pictures/Wallpapers`), newest first.
-Just start typing to search — the panel title shows the query and
+Color swatch buttons above the list filter by average-color
+category (ring = all). Just start typing to search — the panel title shows the query and
 matching is case-insensitive over the file/scene name, the entry's
 average-color category (`red`, `orange`, `yellow`, `green`,
 `cyan`, `blue`, `purple`, `pink`, `brown`, `grey`, `white`,
@@ -437,7 +438,8 @@ and stops any running moving-wallpaper player; a `[live]` scene
 or `[video]` file is persisted to `[wallpaper] engine` and
 (re)launched (overlap switch on the alternate transient unit, so
 the static fallback never flashes through), surviving
-bar restarts. The built-in name `wallpaper`
+bar restarts. Mouse wheel over the panel scrolls long lists
+(arrow keys move the selection and scroll to follow). The built-in name `wallpaper`
 works without defining a popup and needs no trigger module, e.g.
 `hyprctl dispatch`/`bind = SUPER, W, exec, hyprrust toggle-popup wallpaper`.
 
