@@ -1092,6 +1092,37 @@ pub(crate) fn signal_engine(signal: &str) -> bool {
 
 /// True when `hyprctl layers` output lists an engine surface owned
 /// by `pid` (the new scene is actually on screen).
+/// MinRustWM `query layers` reply lines:
+/// `layer ns={} output={} layer={:?} geo={x},{y},{w},{h} pid={}`.
+fn layers_query_contain(text: &str, pid: u32, namespace: &str) -> bool {
+    let ns = format!("ns={namespace} ");
+    let pid_suffix = format!("pid={pid}");
+    text.lines()
+        .any(|line| line.contains(&ns) && line.ends_with(&pid_suffix))
+}
+
+/// Whether the new player's surface is mapped: polls MinRustWM's
+/// layers query when that backend is active, else `hyprctl layers`.
+/// `None` when neither can be polled (caller swaps blind).
+fn poll_layer_mapped(kind: PlayerKind, pid: u32) -> Option<bool> {
+    if crate::hypr::minrust_active() {
+        return crate::hypr::query_minrust("layers")
+            .map(|text| layers_query_contain(&text, pid, player_namespace(kind)));
+    }
+    let out = std::process::Command::new("hyprctl")
+        .arg("layers")
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(layers_contain_pid(
+        &String::from_utf8_lossy(&out.stdout),
+        pid,
+        player_namespace(kind),
+    ))
+}
+
 fn layers_contain_pid(layers: &str, pid: u32, namespace: &str) -> bool {
     let needle = format!("namespace: {namespace}, pid: {pid}");
     // The char after the pid must not be another digit (pid 424
@@ -1203,18 +1234,12 @@ fn engine_switch(target: &Path, outputs: &[String], generation: u64) {
         if engine_switch_stale(generation) || !pid_alive(new_pid) {
             break;
         }
-        match std::process::Command::new("hyprctl").arg("layers").output() {
-            Ok(out) if out.status.success() => {
-                if layers_contain_pid(
-                    &String::from_utf8_lossy(&out.stdout),
-                    new_pid,
-                    player_namespace(kind),
-                ) {
-                    break;
-                }
-            }
-            _ => {
-                // No hyprctl to poll: give the engine a moment, then swap.
+        match poll_layer_mapped(kind, new_pid) {
+            Some(true) => break,
+            Some(false) => {}
+            None => {
+                // Nothing to poll (no hyprctl / no MinRust socket):
+                // give the engine a moment, then swap anyway.
                 std::thread::sleep(std::time::Duration::from_secs(2));
                 break;
             }
@@ -1783,6 +1808,15 @@ mod tests {
         assert!(!layers_contain_pid(layers, 99, "linux-wallpaperengine"));
         assert!(layers_contain_pid(layers, 777, "mpvpaper"));
         assert!(!layers_contain_pid(layers, 777, "linux-wallpaperengine"));
+        let minrust_layers = "layer ns=hyprrust output=HDMI-A-1 layer=Overlay geo=0,0,48,1080 pid=99\nlayer ns=mpvpaper output=HDMI-A-1 layer=Bottom geo=0,0,1920,1080 pid=4242\nlayer ns=linux-wallpaperengine output=HDMI-A-1 layer=Bottom geo=0,0,1920,1080 pid=424\n";
+        assert!(layers_query_contain(minrust_layers, 4242, "mpvpaper"));
+        assert!(layers_query_contain(
+            minrust_layers,
+            424,
+            "linux-wallpaperengine"
+        ));
+        assert!(!layers_query_contain(minrust_layers, 424, "mpvpaper"));
+        assert!(!layers_query_contain(minrust_layers, 99, "mpvpaper"));
         assert_eq!(
             mpvpaper_argv(Path::new("/v/clip.mp4"), &["HDMI-A-2".to_string()]),
             vec!["-o", "no-audio loop-file=inf", "HDMI-A-2", "/v/clip.mp4"]

@@ -4,9 +4,12 @@
 
 - MinRustWM backend: on compositors without Hyprland IPC, workspace
   state comes from MinRustWM's socket (subscribe + queries) and
-  workspace actions route through `minrustwm msg`. Wallpaper
-  surfaces now use exclusive zone -1 (DontCare) so they cover the
-  full output on Smithay-based compositors too.
+  workspace actions route through `minrustwm msg`. Per-output
+  active-workspace queries and the layers query drive per-monitor
+  maps and the wallpaper overlap-switch poll; the keyboard-layout
+  query feeds layout modules. Wallpaper surfaces now use exclusive
+  zone -1 (DontCare) so they cover the full output on
+  Smithay-based compositors too.
 
 - Wallpaper chooser gains `[video]` rows for video-type workshop
   items, played via mpvpaper (hardware decode) with the same
