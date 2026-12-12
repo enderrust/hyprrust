@@ -1333,7 +1333,16 @@ impl Config {
         let engine = self.wallpaper.engine.trim();
         if !engine.is_empty() {
             let path = self.resolved_wallpaper(engine);
-            if !path.is_dir() {
+            // A workshop directory (linux-wallpaperengine scene) or
+            // a media file (mpvpaper video) are both valid targets.
+            let media_ok = path.is_file()
+                && path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                    matches!(
+                        e.to_ascii_lowercase().as_str(),
+                        "mp4" | "webm" | "mov" | "mkv" | "gif"
+                    )
+                });
+            if !path.is_dir() && !media_ok {
                 return Err(format!(
                     "wallpaper.engine does not exist: {}",
                     path.display()

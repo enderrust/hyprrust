@@ -164,14 +164,15 @@ pub(crate) fn wallpaper_activate(state: &mut State, row: usize) -> bool {
             &[("path", &path), ("engine", "")],
         )
         .map(|()| crate::actions::spawn_shell(crate::wallpaper::ENGINE_STOP_COMMAND)),
-        crate::wallpaper::WallKind::Animated => crate::wallpaper::set_wallpaper_keys(
-            &state.config_path,
-            &[("engine", &path)],
-        )
-        .map(|()| {
-            let outputs: Vec<String> = state.outputs.iter().map(|o| o.name.clone()).collect();
-            crate::wallpaper::spawn_engine(&entry.path, &outputs, true);
-        }),
+        crate::wallpaper::WallKind::Animated | crate::wallpaper::WallKind::Video => {
+            { crate::wallpaper::set_wallpaper_keys(&state.config_path, &[("engine", &path)]) }.map(
+                |()| {
+                    let outputs: Vec<String> =
+                        state.outputs.iter().map(|o| o.name.clone()).collect();
+                    crate::wallpaper::spawn_engine(&entry.path, &outputs, true);
+                },
+            )
+        }
     };
     match result {
         Ok(()) => {
@@ -184,7 +185,7 @@ pub(crate) fn wallpaper_activate(state: &mut State, row: usize) -> bool {
                     state.config.wallpaper.path = Some(path);
                     state.config.wallpaper.engine.clear();
                 }
-                crate::wallpaper::WallKind::Animated => {
+                crate::wallpaper::WallKind::Animated | crate::wallpaper::WallKind::Video => {
                     state.config.wallpaper.engine = path;
                 }
             }
