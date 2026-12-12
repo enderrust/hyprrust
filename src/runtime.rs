@@ -284,6 +284,7 @@ fn apply_workspace(state: &mut State, workspace: WorkspaceInfo) {
         && workspace.active_by_monitor == state.workspace.active_by_monitor
         && workspace.occupied_by_monitor == state.workspace.occupied_by_monitor
         && workspace.fullscreen_by_monitor == state.workspace.fullscreen_by_monitor
+        && workspace.maximized_by_monitor == state.workspace.maximized_by_monitor
     {
         state.workspace.active_address = workspace.active_address;
         return;
@@ -300,6 +301,7 @@ fn apply_workspace(state: &mut State, workspace: WorkspaceInfo) {
     state.workspace.active_by_monitor = workspace.active_by_monitor;
     state.workspace.occupied_by_monitor = workspace.occupied_by_monitor;
     state.workspace.fullscreen_by_monitor = workspace.fullscreen_by_monitor;
+    state.workspace.maximized_by_monitor = workspace.maximized_by_monitor;
     // Mark bars whose fullscreen auto-hide state flipped so the render
     // loop applies/releases the blanked state on its next pass.
     let bar_names: Vec<(usize, String)> = state
@@ -328,6 +330,26 @@ fn apply_workspace(state: &mut State, workspace: WorkspaceInfo) {
                 });
         if hide != state.bars[idx].hidden_applied {
             state.bars[idx].dirty = true;
+        }
+    }
+    // Pause the animated wallpaper engine while every output is
+    // covered by a fullscreen/maximized window: it would keep
+    // rendering unseen frames at full cost. SIGSTOP/SIGCONT freeze
+    // and resume it (last frame stays under the windows).
+    if !state.config.wallpaper.engine.trim().is_empty() {
+        let names: Vec<String> = state.outputs.iter().map(|o| o.name.clone()).collect();
+        let covered = crate::wallpaper::outputs_covered(
+            &names,
+            &state.workspace.active_by_monitor,
+            &state.workspace.fullscreen_by_monitor,
+            &state.workspace.maximized_by_monitor,
+        );
+        if covered != state.engine_paused {
+            state.engine_paused = covered;
+            let signal = if covered { "STOP" } else { "CONT" };
+            crate::actions::spawn_shell(&format!(
+                "kill -{signal} $(pidof linux-wallpaperengine) 2>/dev/null; true"
+            ));
         }
     }
     state.dirty = true;

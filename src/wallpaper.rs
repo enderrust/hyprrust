@@ -814,13 +814,44 @@ fn wayland_display() -> String {
     std::env::var("WAYLAND_DISPLAY").unwrap_or_default()
 }
 
+/// True when every output's active workspace holds a fullscreen or
+/// maximized window, i.e. the animated wallpaper is fully covered
+/// and can be SIGSTOP-paused at zero visible cost.
+pub(crate) fn outputs_covered(
+    outputs: &[String],
+    active: &std::collections::HashMap<String, String>,
+    fullscreen: &std::collections::HashMap<String, std::collections::HashSet<String>>,
+    maximized: &std::collections::HashMap<String, std::collections::HashSet<String>>,
+) -> bool {
+    !outputs.is_empty()
+        && outputs.iter().all(|name| {
+            let Some(active) = active.get(name) else {
+                return false;
+            };
+            fullscreen.get(name).is_some_and(|set| set.contains(active))
+                || maximized.get(name).is_some_and(|set| set.contains(active))
+        })
+}
+
+/// Cost-trimming engine flags applied on every launch: no audio
+/// (muted + no analysis), no particle systems, no parallax/mouse
+/// tracking. Scenes designed around those features degrade to
+/// their static base layer instead of simulating per frame.
+const ENGINE_TRIM_FLAGS: [&str; 4] = [
+    "--silent",
+    "--disable-particles",
+    "--disable-parallax",
+    "--disable-mouse",
+];
+
 /// Engine argv (after the binary name) for `target` on `outputs`.
 fn engine_argv(target: &Path, outputs: &[String]) -> Vec<String> {
     let target = target.display().to_string();
+    let mut argv: Vec<String> = ENGINE_TRIM_FLAGS.iter().map(|s| s.to_string()).collect();
     if outputs.is_empty() {
-        return vec![target];
+        argv.push(target);
+        return argv;
     }
-    let mut argv = Vec::new();
     for name in outputs {
         argv.extend(
             [
@@ -1049,6 +1080,7 @@ pub(crate) fn engine_launch_command(target: &Path, outputs: &[String]) -> String
             shell_quote(&wayland_display)
         )
     };
+    let engine_args = format!("{} {engine_args}", ENGINE_TRIM_FLAGS.join(" "));
     let launch = format!(
         "systemd-run --user --collect --unit=hyprrust-wallpaperengine {setenv}\
          linux-wallpaperengine {engine_args} \
@@ -1468,7 +1500,7 @@ mod tests {
         assert!(cmd.contains("pidof linux-wallpaperengine"), "{cmd}");
         assert!(!cmd.contains("pkill"), "{cmd}");
         let bare = engine_launch_command(Path::new("/ws/42"), &[]);
-        assert!(bare.contains("linux-wallpaperengine '/ws/42'"), "{bare}");
+        assert!(bare.contains("--disable-mouse '/ws/42'"), "{bare}");
     }
 
     #[test]
@@ -1485,6 +1517,10 @@ mod tests {
         assert_eq!(
             argv,
             vec![
+                "--silent",
+                "--disable-particles",
+                "--disable-parallax",
+                "--disable-mouse",
                 "--screen-root",
                 "HDMI-A-2",
                 "--bg",
@@ -1495,5 +1531,34 @@ mod tests {
                 "border"
             ]
         );
+    }
+
+    #[test]
+    fn outputs_covered_requires_every_output_covered() {
+        use std::collections::{HashMap, HashSet};
+        let outputs = vec!["HDMI-A-2".to_string(), "DP-1".to_string()];
+        let active: HashMap<String, String> = [
+            ("HDMI-A-2".to_string(), "1".to_string()),
+            ("DP-1".to_string(), "2".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        let full: HashMap<String, HashSet<String>> =
+            [("HDMI-A-2".to_string(), HashSet::from(["1".to_string()]))]
+                .into_iter()
+                .collect();
+        let maximized: HashMap<String, HashSet<String>> =
+            [("DP-1".to_string(), HashSet::from(["2".to_string()]))]
+                .into_iter()
+                .collect();
+        // HDMI fullscreen + DP maximized: fully covered.
+        assert!(outputs_covered(&outputs, &active, &full, &maximized));
+        // Fullscreen on an inactive workspace does not cover.
+        let other: HashMap<String, HashSet<String>> =
+            [("DP-1".to_string(), HashSet::from(["9".to_string()]))]
+                .into_iter()
+                .collect();
+        assert!(!outputs_covered(&outputs, &active, &full, &other));
+        assert!(!outputs_covered(&[], &active, &full, &maximized));
     }
 }

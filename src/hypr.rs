@@ -35,6 +35,10 @@ pub(crate) struct WorkspaceInfo {
     /// Monitors whose active workspace has a fullscreen window.
     pub(crate) fullscreen_by_monitor:
         std::collections::HashMap<String, std::collections::HashSet<String>>,
+    /// Workspaces per monitor holding a maximized (`fullscreen == 2`)
+    /// window; used to pause animated wallpapers when covered.
+    pub(crate) maximized_by_monitor:
+        std::collections::HashMap<String, std::collections::HashSet<String>>,
 }
 
 /// Follows the Hyprland event socket from the main loop.
@@ -596,6 +600,11 @@ pub(crate) fn workspace_status() -> WorkspaceInfo {
         .map(monitor_names_by_id)
         .unwrap_or_default();
 
+    let (fullscreen_by_monitor, maximized_by_monitor) = clients_json
+        .as_deref()
+        .map(|json| fullscreen_maximized_by_monitor(json, &monitor_names))
+        .unwrap_or_default();
+
     WorkspaceInfo {
         name,
         title,
@@ -608,10 +617,8 @@ pub(crate) fn workspace_status() -> WorkspaceInfo {
             .unwrap_or_default(),
         submap: None,
         layout,
-        fullscreen_by_monitor: clients_json
-            .as_deref()
-            .map(|json| fullscreen_by_monitor(json, &monitor_names))
-            .unwrap_or_default(),
+        fullscreen_by_monitor,
+        maximized_by_monitor,
         active_by_monitor,
         occupied_by_monitor: workspaces_json
             .as_deref()
@@ -631,22 +638,30 @@ fn monitor_names_by_id(json: &str) -> std::collections::HashMap<i64, String> {
     out
 }
 
-/// Monitor -> workspaces holding a true-fullscreen client
-/// (`fullscreen == 1`; 2 is maximized and must not hide the bar).
-/// Callers check membership of the monitor's ACTIVE workspace, so
-/// switching away from a fullscreen workspace unhides without
-/// needing a resync of this map, and a fullscreen client on an
-/// inactive workspace cannot mask one on the active workspace.
-fn fullscreen_by_monitor(
+/// (Monitor -> workspaces holding a true-fullscreen client,
+/// monitor -> workspaces holding a maximized client). Callers
+/// check membership of the monitor's ACTIVE workspace, so
+/// switching away unhides without needing a resync of these maps,
+/// and a fullscreen client on an inactive workspace cannot mask
+/// one on the active workspace. Maximized (2) never hides the bar,
+/// but a maximized window on every output means the animated
+/// wallpaper is fully covered and can be paused.
+fn fullscreen_maximized_by_monitor(
     clients_json: &str,
     monitor_names: &std::collections::HashMap<i64, String>,
-) -> std::collections::HashMap<String, std::collections::HashSet<String>> {
-    let mut out: std::collections::HashMap<String, std::collections::HashSet<String>> =
-        std::collections::HashMap::new();
+) -> (
+    std::collections::HashMap<String, std::collections::HashSet<String>>,
+    std::collections::HashMap<String, std::collections::HashSet<String>>,
+) {
+    type ByMonitor = std::collections::HashMap<String, std::collections::HashSet<String>>;
+    let mut full: ByMonitor = std::collections::HashMap::new();
+    let mut maximized: ByMonitor = std::collections::HashMap::new();
     for segment in json_objects(clients_json) {
-        if json_int(segment, "fullscreen").unwrap_or(0) != 1 {
-            continue;
-        }
+        let target = match json_int(segment, "fullscreen").unwrap_or(0) {
+            1 => &mut full,
+            2 => &mut maximized,
+            _ => continue,
+        };
         let Some(monitor) =
             json_int(segment, "monitor").and_then(|id| monitor_names.get(&id).cloned())
         else {
@@ -658,11 +673,12 @@ fn fullscreen_by_monitor(
         let Some(workspace) = json_string(&segment[pos..], "name") else {
             continue;
         };
-        out.entry(monitor)
+        target
+            .entry(monitor)
             .or_default()
             .insert(clean_label(&workspace));
     }
-    out
+    (full, maximized)
 }
 
 /// First integer value for `key` in a JSON object segment.
@@ -846,14 +862,19 @@ mod tests {
             [(1i64, "HDMI-A-2".to_string())].into_iter().collect();
         // True-fullscreen (1) workspaces are collected per monitor;
         // the maximized (2) client on ws "4" must not hide the bar.
-        let out = fullscreen_by_monitor(json, &names);
-        let mut got: Vec<&str> = out
+        let (full, maximized) = fullscreen_maximized_by_monitor(json, &names);
+        let mut got: Vec<&str> = full
             .get("HDMI-A-2")
             .map(|set| set.iter().map(String::as_str).collect())
             .unwrap_or_default();
         got.sort_unstable();
         assert_eq!(got, vec!["1", "3"]);
-        assert!(fullscreen_by_monitor("[]", &names).is_empty());
+        // The maximized client (fullscreen: 2, ws "4") lands in the
+        // maximized map only — it must never hide the bar.
+        assert!(maximized.get("HDMI-A-2").is_some_and(|s| s.contains("4")));
+        assert!(!full.get("HDMI-A-2").is_some_and(|s| s.contains("4")));
+        let (empty_full, empty_max) = fullscreen_maximized_by_monitor("[]", &names);
+        assert!(empty_full.is_empty() && empty_max.is_empty());
     }
 
     #[test]

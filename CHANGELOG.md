@@ -5,6 +5,10 @@
 - Switching animated wallpapers no longer flashes the static
   fallback: the new engine launches on an alternate transient
   unit and the old one stops only after the new surface maps.
+- Animated wallpaper engine now launches with cost-trimming flags
+  (`--silent --disable-particles --disable-parallax
+  --disable-mouse`) and is SIGSTOP-paused while every output is
+  covered by a fullscreen/maximized window, resuming on uncover.
 
 - Wallpaper chooser: type to search (query shown in the panel
   title), matching file/scene names, average-color categories
