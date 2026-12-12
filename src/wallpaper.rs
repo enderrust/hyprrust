@@ -102,6 +102,12 @@ impl WallpaperEntry {
     }
 }
 
+/// Entries decoded ahead of the rest of the library (visible rows
+/// first); retained thumbnail pixels are capped at
+/// MAX_RETAINED_THUMBS outside the current view.
+const THUMB_PRIORITY: usize = 48;
+const MAX_RETAINED_THUMBS: usize = 96;
+
 /// Worker message: one decoded entry as plain pixels (the loop wraps
 /// them into `TrayIcon`s).
 struct ThumbMsg {
@@ -177,13 +183,18 @@ impl WallpaperMenuState {
         self.query.clear();
         self.rebuild_view();
 
-        let todo: Vec<(usize, std::path::PathBuf)> = self
+        // Prioritize the first entries (the panel draws from the
+        // top of the list): the worker still decodes everything for
+        // color search, but visible thumbnails land first instead
+        // of after the whole library.
+        let mut todo: Vec<(usize, std::path::PathBuf)> = self
             .entries
             .iter()
             .enumerate()
             .filter(|(i, _)| !self.decoded[*i])
             .map(|(i, e)| (i, e.decode_source().to_path_buf()))
             .collect();
+        todo.sort_by_key(|(i, _)| (*i >= THUMB_PRIORITY, *i));
         if todo.is_empty() {
             self.pending = false;
             return;
@@ -243,7 +254,30 @@ impl WallpaperMenuState {
             // Fresh colors can change which entries match the query.
             self.rebuild_view();
         }
+        if applied {
+            self.evict_thumbs();
+        }
         applied
+    }
+
+    /// Bounds retained thumbnail pixels: decoded colors (for search)
+    /// are kept for every entry, but pixel thumbs beyond
+    /// MAX_RETAINED_THUMBS outside the current view are dropped
+    /// (they re-decode on a later open if they re-enter the view).
+    fn evict_thumbs(&mut self) {
+        let mut retained = self.thumbs.iter().filter(|t| t.is_some()).count();
+        if retained <= MAX_RETAINED_THUMBS {
+            return;
+        }
+        for idx in (0..self.thumbs.len()).rev() {
+            if retained <= MAX_RETAINED_THUMBS {
+                break;
+            }
+            if self.thumbs[idx].is_some() && !self.view.contains(&idx) {
+                self.thumbs[idx] = None;
+                retained -= 1;
+            }
+        }
     }
 
     /// Types one search character (`None` = backspace), capped at 64
@@ -376,6 +410,26 @@ pub(crate) fn load_frame(path: &Path, target_w: u32, target_h: u32) -> Option<Fr
         return None;
     }
     let bytes = read_capped(path)?;
+    // PNGs cover-crop during decode (no full-image intermediates);
+    // JPEG has no scaled-decode API in zune-jpeg, so it still goes
+    // through the full decode + fill_crop path below.
+    const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
+    if bytes.starts_with(&PNG_SIGNATURE) {
+        return crate::png::decode_bgra_cover(
+            &bytes,
+            16384,
+            MAX_FILE_BYTES as usize,
+            MAX_PNG_RAW,
+            MAX_PIXELS,
+            target_w,
+            target_h,
+        )
+        .map(|bgra| Frame {
+            width: target_w,
+            height: target_h,
+            bgra,
+        });
+    }
     let (width, height, rgba) = decode_image(&bytes)?;
     Some(Frame {
         width: target_w,
@@ -1724,6 +1778,38 @@ mod tests {
         menu.query = "blue".into();
         menu.rebuild_view();
         assert_eq!(menu.rows, vec!["ocean.jpg"]);
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn evict_thumbs_caps_retained_outside_view() {
+        let mut menu = WallpaperMenuState::default();
+        menu.entries = (0..120)
+            .map(|i| WallpaperEntry {
+                path: std::path::PathBuf::from(format!("/x/{i}.jpg")),
+                kind: WallKind::Static,
+                label: format!("{i}.jpg"),
+                preview: None,
+            })
+            .collect();
+        let dummy = crate::metrics::TrayIcon {
+            service: String::new(),
+            title: String::new(),
+            width: 1,
+            height: 1,
+            rgba: std::rc::Rc::new(vec![0; 4]),
+        };
+        menu.thumbs = (0..120).map(|_| Some(dummy.clone())).collect();
+        menu.colors = vec![None; 120];
+        menu.decoded = vec![true; 120];
+        menu.view = (0..20).collect();
+        menu.evict_thumbs();
+        let retained = menu.thumbs.iter().filter(|t| t.is_some()).count();
+        assert_eq!(retained, MAX_RETAINED_THUMBS);
+        assert!(menu.thumbs[19].is_some());
+        assert!(menu.thumbs[119].is_none());
+        // Colors/decoded flags survive eviction (search still works).
+        assert!(menu.decoded[119]);
     }
 
     #[test]

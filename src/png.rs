@@ -20,6 +20,47 @@ pub(crate) fn decode_rgba_limited(
     max_raw: usize,
     max_pixels: u64,
 ) -> Option<(u32, u32, Vec<u8>)> {
+    decode_png_inner(bytes, max_edge, max_idat, max_raw, max_pixels, None)
+}
+
+/// Cover-crop decode straight to target-sized BGRA (the wallpaper
+/// path): rows are unfiltered and expanded one at a time, sampling
+/// only the covered columns — no full-image intermediate copies
+/// beyond the inflated raw buffer. Pixel selection matches
+/// `wallpaper::fill_crop` exactly.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_bgra_cover(
+    bytes: &[u8],
+    max_edge: u32,
+    max_idat: usize,
+    max_raw: usize,
+    max_pixels: u64,
+    target_w: u32,
+    target_h: u32,
+) -> Option<Vec<u8>> {
+    if target_w == 0 || target_h == 0 {
+        return None;
+    }
+    let (_, _, bgra) = decode_png_inner(
+        bytes,
+        max_edge,
+        max_idat,
+        max_raw,
+        max_pixels,
+        Some((target_w, target_h)),
+    )?;
+    Some(bgra)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_png_inner(
+    bytes: &[u8],
+    max_edge: u32,
+    max_idat: usize,
+    max_raw: usize,
+    max_pixels: u64,
+    cover: Option<(u32, u32)>,
+) -> Option<(u32, u32, Vec<u8>)> {
     const SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
     if bytes.len() < 8 || bytes[..8] != SIGNATURE {
         return None;
@@ -91,78 +132,113 @@ pub(crate) fn decode_rgba_limited(
     if raw.len() != raw_len {
         return None;
     }
-    // Undo per-row filters.
-    let bpp = (bits_per_pixel.div_ceil(8)).max(1);
-    let mut rows: Vec<u8> = Vec::with_capacity(row_bytes * height as usize);
-    let mut prev: Vec<u8> = vec![0; row_bytes];
-    for y in 0..height as usize {
-        let row = &raw[y * (row_bytes + 1)..(y + 1) * (row_bytes + 1)];
-        let (filter, data) = (row[0], &row[1..]);
-        let mut cur = vec![0u8; row_bytes];
-        for i in 0..row_bytes {
-            let a = if i >= bpp { cur[i - bpp] as i32 } else { 0 };
-            let b = prev[i] as i32;
-            let c = if i >= bpp { prev[i - bpp] as i32 } else { 0 };
-            let pred = match filter {
-                0 => 0,
-                1 => a,
-                2 => b,
-                3 => (a + b) / 2,
-                4 => paeth(a, b, c),
-                _ => return None,
-            };
-            cur[i] = data[i].wrapping_add(pred as u8);
+    // Unfilter row-by-row and expand each kept row straight into
+    // the output (full size RGBA, or the cover-crop target in
+    // BGRA): only the inflated raw buffer plus two row buffers
+    // ever exist, never a second full-image copy.
+    let bgra = cover.is_some();
+    let (out_w, out_h) = cover.unwrap_or((width, height));
+    let (scale, origin_x, origin_y) = match cover {
+        Some((tw, th)) => {
+            let (sw, sh) = (f64::from(width), f64::from(height));
+            let scale = (f64::from(tw) / sw).max(f64::from(th) / sh);
+            let visible_w = f64::from(tw) / scale;
+            let visible_h = f64::from(th) / scale;
+            (
+                scale,
+                ((sw - visible_w) / 2.0).max(0.0),
+                ((sh - visible_h) / 2.0).max(0.0),
+            )
         }
-        rows.extend_from_slice(&cur);
-        prev = cur;
-    }
-    // Expand samples to RGBA8.
-    let sample = |x: u32, y: u32, channel: usize| -> u8 {
-        let bit =
-            ((y as usize * width as usize + x as usize) * channels + channel) * bit_depth as usize;
-        let byte = rows[bit / 8];
-        match bit_depth {
-            8 => byte,
-            16 => {
-                // `byte` is the sample's high byte only when aligned; the
-                // second byte follows at bit+8.
-                if bit.is_multiple_of(8) { byte } else { 0 }
-            }
-            1 | 2 | 4 => {
-                let shift = 8 - bit_depth as usize - (bit % 8);
-                let mask = (1u16 << bit_depth) - 1;
-                let v = ((byte >> shift) as u16 & mask) as u32;
-                ((v * 255) / mask as u32) as u8
-            }
-            _ => 0,
-        }
+        None => (1.0, 0.0, 0.0),
     };
-    // 16-bit samples: bit/8 addressing above is per-sample-byte for 8-bit;
-    // for 16-bit each sample spans 2 bytes and the high byte is at bit/8
-    // when bit%8==0 (always true since channels*16/8 aligns). handled.
-    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
-    for y in 0..height {
-        for x in 0..width {
+    let bpp = (bits_per_pixel.div_ceil(8)).max(1);
+    let mut out = vec![0u8; (out_w * out_h * 4) as usize];
+    let mut prev: Vec<u8> = vec![0; row_bytes];
+    let mut cur: Vec<u8> = vec![0; row_bytes];
+    let mut next_src = 0usize;
+    for dy in 0..out_h as usize {
+        let sy = if cover.is_some() {
+            ((origin_y + (dy as f64 + 0.5) / scale) as usize).min((height - 1) as usize)
+        } else {
+            dy
+        };
+        while next_src <= sy {
+            let row = &raw[next_src * (row_bytes + 1)..(next_src + 1) * (row_bytes + 1)];
+            let (filter, data) = (row[0], &row[1..]);
+            for i in 0..row_bytes {
+                let a = if i >= bpp { cur[i - bpp] as i32 } else { 0 };
+                let b = prev[i] as i32;
+                let c = if i >= bpp { prev[i - bpp] as i32 } else { 0 };
+                let pred = match filter {
+                    0 => 0,
+                    1 => a,
+                    2 => b,
+                    3 => (a + b) / 2,
+                    4 => paeth(a, b, c),
+                    _ => return None,
+                };
+                cur[i] = data[i].wrapping_add(pred as u8);
+            }
+            std::mem::swap(&mut prev, &mut cur);
+            next_src += 1;
+        }
+        // Expand samples from the current unfiltered row (`prev`).
+        // 16-bit samples: bit/8 addressing is per-sample-byte for 8-bit;
+        // for 16-bit each sample spans 2 bytes and the high byte is at
+        // bit/8 when bit%8==0 (always true since channels*16/8 aligns).
+        let sample = |row: &[u8], x: usize, channel: usize| -> u8 {
+            let bit = (x * channels + channel) * bit_depth as usize;
+            let byte = row[bit / 8];
+            match bit_depth {
+                8 => byte,
+                16 => {
+                    if bit.is_multiple_of(8) {
+                        byte
+                    } else {
+                        0
+                    }
+                }
+                1 | 2 | 4 => {
+                    let shift = 8 - bit_depth as usize - (bit % 8);
+                    let mask = (1u16 << bit_depth) - 1;
+                    let v = ((byte >> shift) as u16 & mask) as u32;
+                    ((v * 255) / mask as u32) as u8
+                }
+                _ => 0,
+            }
+        };
+        for dx in 0..out_w as usize {
+            let sx = if cover.is_some() {
+                ((origin_x + (dx as f64 + 0.5) / scale) as usize).min((width - 1) as usize)
+            } else {
+                dx
+            };
             let px: [u8; 4] = match color_type {
                 6 => [
-                    sample(x, y, 0),
-                    sample(x, y, 1),
-                    sample(x, y, 2),
-                    sample(x, y, 3),
+                    sample(&prev, sx, 0),
+                    sample(&prev, sx, 1),
+                    sample(&prev, sx, 2),
+                    sample(&prev, sx, 3),
                 ],
-                2 => [sample(x, y, 0), sample(x, y, 1), sample(x, y, 2), 255],
+                2 => [
+                    sample(&prev, sx, 0),
+                    sample(&prev, sx, 1),
+                    sample(&prev, sx, 2),
+                    255,
+                ],
                 4 => {
-                    let g = sample(x, y, 0);
-                    [g, g, g, sample(x, y, 1)]
+                    let g = sample(&prev, sx, 0);
+                    [g, g, g, sample(&prev, sx, 1)]
                 }
                 0 => {
-                    let g = sample(x, y, 0);
+                    let g = sample(&prev, sx, 0);
                     [g, g, g, 255]
                 }
                 3 => {
                     let idx = {
-                        let bit = x as usize * bit_depth as usize;
-                        let byte = rows[y as usize * row_bytes + bit / 8];
+                        let bit = sx * bit_depth as usize;
+                        let byte = prev[bit / 8];
                         if bit_depth == 8 {
                             byte as usize
                         } else {
@@ -181,10 +257,15 @@ pub(crate) fn decode_rgba_limited(
                 }
                 _ => return None,
             };
-            rgba.extend_from_slice(&px);
+            let off = (dy * out_w as usize + dx) * 4;
+            if bgra {
+                out[off..off + 4].copy_from_slice(&[px[2], px[1], px[0], px[3]]);
+            } else {
+                out[off..off + 4].copy_from_slice(&px);
+            }
         }
     }
-    Some((width, height, rgba))
+    Some((out_w, out_h, out))
 }
 
 fn paeth(a: i32, b: i32, c: i32) -> i32 {
@@ -398,6 +479,39 @@ mod tests {
         let (w, h, rgba) = decode_rgba(&png, 512).expect("roundtrip decodes");
         assert_eq!((w, h), (2, 2));
         assert_eq!(rgba, data);
+    }
+
+    #[test]
+    fn cover_decode_matches_fill_crop() {
+        // 4x2 RGB8 columns R,G,B,W (both rows): cover to 2x2 keeps
+        // the center two columns, output BGRA.
+        let row: [u8; 13] = [0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&row);
+        raw.extend_from_slice(&row);
+        let png = png_with(4, 2, 8, 2, &[], &raw);
+        let bgra = decode_bgra_cover(&png, 512, 1 << 20, 4 << 20, u64::MAX, 2, 2).unwrap();
+        assert_eq!(
+            bgra,
+            vec![
+                0, 255, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255, 255, 0, 0, 255
+            ]
+        );
+        // Upscale equivalence with decode + fill_crop on a gradient.
+        let mut raw2 = Vec::new();
+        let mut px: Vec<u8> = Vec::new();
+        for i in 0..27u8 {
+            px.push(i.wrapping_mul(37));
+        }
+        for y in 0..3 {
+            raw2.push(0);
+            raw2.extend_from_slice(&px[y * 9..(y + 1) * 9]);
+        }
+        let png2 = png_with(3, 3, 8, 2, &[], &raw2);
+        let (w, h, rgba) = decode_rgba(&png2, 512).unwrap();
+        let expected = crate::wallpaper::fill_crop(&rgba, w, h, 4, 4);
+        let covered = decode_bgra_cover(&png2, 512, 1 << 20, 4 << 20, u64::MAX, 4, 4).unwrap();
+        assert_eq!(covered, expected);
     }
 
     #[test]
