@@ -1107,6 +1107,41 @@ fn layers_contain_pid(layers: &str, pid: u32, namespace: &str) -> bool {
     false
 }
 
+/// Generation of the latest engine switch request. A switch thread
+/// captures its generation at spawn; a newer switch, or clearing the
+/// engine for a static pick, bumps it. A thread whose generation is
+/// stale must tear down only its own launch and never stop other
+/// units or respawn its target (that would resurrect an animated
+/// wallpaper over a static pick made while it was still polling).
+static ENGINE_SWITCH_GENERATION: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+fn next_engine_switch_generation() -> u64 {
+    ENGINE_SWITCH_GENERATION
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        .wrapping_add(1)
+}
+
+/// Invalidates any in-flight engine switch (see the generation note).
+pub(crate) fn cancel_engine_switches() {
+    let _ = next_engine_switch_generation();
+}
+
+fn engine_switch_stale(generation: u64) -> bool {
+    generation != ENGINE_SWITCH_GENERATION.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// CONT before TERM so a SIGSTOP-paused process can die.
+fn kill_process_cont_term(pid: u32) {
+    for signal in ["-CONT", "-TERM"] {
+        let _ = std::process::Command::new("kill")
+            .args([signal, &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
 /// Starts the animated wallpaper at `target`. With `replace`
 /// (chooser/config picks) the new engine launches on the alternate
 /// transient unit and the old one is stopped only after the new
@@ -1120,10 +1155,11 @@ pub(crate) fn spawn_engine(target: &Path, outputs: &[String], replace: bool) {
     }
     let target = target.to_path_buf();
     let outputs = outputs.to_vec();
-    std::thread::spawn(move || engine_switch(&target, &outputs));
+    let generation = next_engine_switch_generation();
+    std::thread::spawn(move || engine_switch(&target, &outputs, generation));
 }
 
-fn engine_switch(target: &Path, outputs: &[String]) {
+fn engine_switch(target: &Path, outputs: &[String], generation: u64) {
     let kind = player_for_path(target);
     let [primary, next] = player_units(kind);
     let unit = pick_target_unit(unit_active(primary), unit_active(next), primary, next);
@@ -1148,11 +1184,15 @@ fn engine_switch(target: &Path, outputs: &[String]) {
     let Some(new_pid) = new_pid.filter(|&pid| pid > 0) else {
         // Launch failed outright: fall back to the plain shell path
         // against the primary unit (stops everything, starts fresh).
-        crate::actions::spawn_shell(&format!(
-            "kill -CONT $(pidof linux-wallpaperengine mpvpaper) 2>/dev/null; \
-             kill $(pidof linux-wallpaperengine mpvpaper) 2>/dev/null; true; {}",
-            engine_launch_command(target, outputs)
-        ));
+        // A stale switch (superseded while launching) must not: its
+        // fallback would kill and relaunch over the newer choice.
+        if !engine_switch_stale(generation) {
+            crate::actions::spawn_shell(&format!(
+                "kill -CONT $(pidof linux-wallpaperengine mpvpaper) 2>/dev/null; \
+                 kill $(pidof linux-wallpaperengine mpvpaper) 2>/dev/null; true; {}",
+                engine_launch_command(target, outputs)
+            ));
+        }
         return;
     };
 
@@ -1160,7 +1200,7 @@ fn engine_switch(target: &Path, outputs: &[String]) {
     // generous timeout passes), keeping the old engine painting.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     loop {
-        if !pid_alive(new_pid) {
+        if engine_switch_stale(generation) || !pid_alive(new_pid) {
             break;
         }
         match std::process::Command::new("hyprctl").arg("layers").output() {
@@ -1185,6 +1225,16 @@ fn engine_switch(target: &Path, outputs: &[String]) {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
 
+    if engine_switch_stale(generation) {
+        // Superseded while polling (a static pick cleared the
+        // engine, or a newer switch replaced this target): tear
+        // down only our own launch. Stopping the other units or
+        // respawning below would kill/resurrect over the new choice.
+        run_quiet("systemctl", &["--user", "stop", unit]);
+        kill_process_cont_term(new_pid);
+        return;
+    }
+
     // A covered-paused old engine cannot die on SIGTERM until
     // continued (systemctl stop would block on it); CONT everyone
     // first (the new engine is running, so CONT is a no-op for it).
@@ -1203,17 +1253,15 @@ fn engine_switch(target: &Path, outputs: &[String]) {
                 && pid != new_pid
             {
                 // CONT before TERM so a paused engine can die.
-                for signal in ["-CONT", "-TERM"] {
-                    let _ = std::process::Command::new("kill")
-                        .args([signal, &pid.to_string()])
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .status();
-                }
+                kill_process_cont_term(pid);
             }
         }
     }
-    if !pid_alive(new_pid) {
+    // Dead-pid fallback resurrects a crashed launch — but never a
+    // launch the stop phase just killed on purpose at the user's
+    // newer static pick (stale check again: the stop phase above
+    // can take seconds, long enough for the choice to change).
+    if !pid_alive(new_pid) && !engine_switch_stale(generation) {
         crate::actions::spawn_shell(&engine_launch_command(target, outputs));
     }
 }
@@ -1794,5 +1842,18 @@ mod tests {
                 .collect();
         assert!(!outputs_covered(&outputs, &active, &full, &other));
         assert!(!outputs_covered(&[], &active, &full, &maximized));
+    }
+
+    #[test]
+    fn engine_switch_generation_invalidates_older_switches() {
+        let first = next_engine_switch_generation();
+        assert!(!engine_switch_stale(first));
+        // A newer switch (or a static pick cancelling switches)
+        // supersedes the previous generation.
+        let second = next_engine_switch_generation();
+        assert!(engine_switch_stale(first));
+        assert!(!engine_switch_stale(second));
+        cancel_engine_switches();
+        assert!(engine_switch_stale(second));
     }
 }
