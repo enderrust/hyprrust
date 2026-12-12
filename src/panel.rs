@@ -170,11 +170,7 @@ pub(crate) fn wallpaper_activate(state: &mut State, row: usize) -> bool {
         )
         .map(|()| {
             let outputs: Vec<String> = state.outputs.iter().map(|o| o.name.clone()).collect();
-            crate::actions::spawn_shell(&crate::wallpaper::engine_launch_command(
-                &entry.path,
-                true,
-                &outputs,
-            ))
+            crate::wallpaper::spawn_engine(&entry.path, &outputs, true);
         }),
     };
     match result {
