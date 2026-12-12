@@ -619,6 +619,8 @@ struct MinRustWindow {
     title: String,
     floating: bool,
     fullscreen: bool,
+    output: usize,
+    pinned: bool,
 }
 
 /// Parses one `query windows` line:
@@ -634,13 +636,27 @@ fn parse_minrust_window_line(line: &str) -> Option<MinRustWindow> {
     let (ws, rest) = rest.split_once(" app=")?;
     let (app, rest) = rest.split_once(" title=")?;
 
-    let mut title_end = rest.len();
+    // Trailing fields (newer replies append output=/pinned= after
+    // fullscreen=): cut them from the right first, then the
+    // fullscreen/float suffixes, leaving the free-text title.
+    let mut tail = rest;
+    let mut pinned = false;
+    if let Some(at) = tail.rfind(" pinned=") {
+        pinned = tail[at + " pinned=".len()..].trim() == "true";
+        tail = &tail[..at];
+    }
+    let mut output = 0usize;
+    if let Some(at) = tail.rfind(" output=") {
+        output = tail[at + " output=".len()..].trim().parse().unwrap_or(0);
+        tail = &tail[..at];
+    }
+    let mut title_end = tail.len();
     let mut fullscreen = false;
-    if let Some(at) = rest.rfind(" fullscreen=") {
-        fullscreen = rest[at + " fullscreen=".len()..].trim() == "true";
+    if let Some(at) = tail.rfind(" fullscreen=") {
+        fullscreen = tail[at + " fullscreen=".len()..].trim() == "true";
         title_end = at;
     }
-    let bounded = &rest[..title_end];
+    let bounded = &tail[..title_end];
     let (title, floating) = match bounded.rfind(" float=") {
         Some(at) => (
             &bounded[..at],
@@ -657,6 +673,8 @@ fn parse_minrust_window_line(line: &str) -> Option<MinRustWindow> {
         title: clean_label(title),
         floating,
         fullscreen,
+        output,
+        pinned,
     })
 }
 
@@ -664,22 +682,36 @@ fn parse_minrust_windows(text: &str) -> Vec<MinRustWindow> {
     text.lines().filter_map(parse_minrust_window_line).collect()
 }
 
-/// Parses one `query workspaces` line: `{name}{*} windows={n}`. The name
-/// may contain spaces (and the ` windows=` marker is cut from the right).
-fn parse_minrust_workspace_line(line: &str) -> Option<(String, usize)> {
-    let (prefix, count) = line.rsplit_once(" windows=")?;
-    let count: usize = count.trim().parse().ok()?;
+/// Parses one `query workspaces` line:
+/// `{name}{*} windows={n} output={idx} layout={kind}` (the output/
+/// layout suffixes are absent on older replies). The name may
+/// contain spaces (and the ` windows=` marker is cut from the right).
+/// Returns (name, window count, output index).
+fn parse_minrust_workspace_line(line: &str) -> Option<(String, usize, usize)> {
+    let (prefix, tail) = line.rsplit_once(" windows=")?;
+    let mut fields = tail.split_whitespace();
+    let count: usize = fields.next()?.parse().ok()?;
+    let mut output = 0usize;
+    for token in fields {
+        if let Some(v) = token.strip_prefix("output=") {
+            output = v.parse().unwrap_or(0);
+        }
+    }
     let name = clean_label(prefix.strip_suffix('*').unwrap_or(prefix));
-    (!name.is_empty()).then_some((name, count))
+    (!name.is_empty()).then_some((name, count, output))
 }
 
-/// Builds a snapshot from MinRust query replies; `None` when every query
-/// failed. `fullscreen_by_monitor` gets one global `""` entry (MinRust
-/// has no per-monitor maps; `expand_global_monitors` fans it out).
+/// Builds a snapshot from MinRust query replies; `None` when every
+/// query failed. Per-output maps are keyed by decimal output index
+/// (from the replies' `output=` fields and the per-output active
+/// queries); `expand_global_monitors` translates them to output
+/// names (and fans out a legacy `""` global bucket if present).
 fn minrust_info_from_replies(
     active: Option<&str>,
     workspaces: Option<&str>,
     windows: Option<&str>,
+    keyboard_layout: Option<&str>,
+    active_by_index: &std::collections::HashMap<usize, String>,
     submap: Option<String>,
 ) -> Option<WorkspaceInfo> {
     if active.is_none() && workspaces.is_none() && windows.is_none() {
@@ -695,15 +727,20 @@ fn minrust_info_from_replies(
         .or_else(|| focused.map(|window| window.ws.clone()))
         .unwrap_or_else(|| "?".to_string());
 
-    let occupied: Vec<String> = workspaces
-        .map(|text| {
-            text.lines()
-                .filter_map(parse_minrust_workspace_line)
-                .filter(|(_, count)| *count > 0)
-                .map(|(name, _)| name)
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut occupied: Vec<String> = Vec::new();
+    let mut occupied_by_monitor: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    if let Some(text) = workspaces {
+        for (ws_name, count, output) in text.lines().filter_map(parse_minrust_workspace_line) {
+            if count > 0 {
+                occupied.push(ws_name.clone());
+                occupied_by_monitor
+                    .entry(output.to_string())
+                    .or_default()
+                    .push(ws_name);
+            }
+        }
+    }
 
     let class = focused.map(|window| window.app.clone()).unwrap_or_default();
     let title = focused
@@ -713,13 +750,26 @@ fn minrust_info_from_replies(
     let active_address =
         focused.and_then(|window| (!window.id.is_empty()).then(|| window.id.clone()));
 
-    let fullscreen_ws: std::collections::HashSet<String> = windows
+    let mut fullscreen_by_monitor: std::collections::HashMap<
+        String,
+        std::collections::HashSet<String>,
+    > = std::collections::HashMap::new();
+    for window in windows.iter().filter(|w| w.fullscreen) {
+        fullscreen_by_monitor
+            .entry(window.output.to_string())
+            .or_default()
+            .insert(window.ws.clone());
+    }
+    let active_by_monitor: std::collections::HashMap<String, String> = active_by_index
         .iter()
-        .filter(|window| window.fullscreen)
-        .map(|window| window.ws.clone())
+        .map(|(idx, ws)| (idx.to_string(), ws.clone()))
         .collect();
-    let mut fullscreen_by_monitor = std::collections::HashMap::new();
-    fullscreen_by_monitor.insert(String::new(), fullscreen_ws);
+
+    let layout = keyboard_layout
+        .and_then(|reply| reply.lines().next())
+        .map(clean_label)
+        .filter(|layout| !layout.is_empty() && layout != "none")
+        .unwrap_or_default();
 
     Some(WorkspaceInfo {
         name,
@@ -729,9 +779,9 @@ fn minrust_info_from_replies(
         occupied,
         urgent: Vec::new(),
         submap,
-        layout: String::new(),
-        active_by_monitor: std::collections::HashMap::new(),
-        occupied_by_monitor: std::collections::HashMap::new(),
+        layout,
+        active_by_monitor,
+        occupied_by_monitor,
         fullscreen_by_monitor,
         maximized_by_monitor: std::collections::HashMap::new(),
     })
@@ -742,29 +792,85 @@ fn minrust_workspace_status(submap: Option<String>) -> Option<WorkspaceInfo> {
     let active = minrust_query(&path, "active-workspace");
     let workspaces = minrust_query(&path, "workspaces");
     let windows = minrust_query(&path, "windows");
+    let keyboard_layout = minrust_query(&path, "keyboard-layout");
+    // Derive the output count from the replies, then ask for each
+    // output's active workspace by index.
+    let mut count = 1usize;
+    if let Some(text) = &windows {
+        for window in parse_minrust_windows(text) {
+            count = count.max(window.output + 1);
+        }
+    }
+    if let Some(text) = &workspaces {
+        for line in text.lines() {
+            if let Some((_, _, output)) = parse_minrust_workspace_line(line) {
+                count = count.max(output + 1);
+            }
+        }
+    }
+    let mut active_by_index: std::collections::HashMap<usize, String> =
+        std::collections::HashMap::new();
+    for idx in 0..count {
+        if let Some(reply) = minrust_query(&path, &format!("active-workspace {idx}"))
+            && let Some(name) = reply.lines().next().map(clean_label)
+            && !name.is_empty()
+            && name != "none"
+        {
+            active_by_index.insert(idx, name);
+        }
+    }
     minrust_info_from_replies(
         active.as_deref(),
         workspaces.as_deref(),
         windows.as_deref(),
+        keyboard_layout.as_deref(),
+        &active_by_index,
         submap,
     )
 }
 
-/// Fans a global (`""`-keyed) fullscreen entry out to every output:
-/// each output gets the global active workspace and the global
-/// fullscreen set, then the `""` key is removed. No-op without it.
+/// Translates decimal output-index keys in the per-monitor maps
+/// to output names (by position in `outputs`, matching the
+/// compositor's output order), and fans a legacy global (`""`-keyed)
+/// fullscreen entry out to every output. No-op without either.
 pub(crate) fn expand_global_monitors(info: &mut WorkspaceInfo, outputs: &[String]) {
-    let Some(global) = info.fullscreen_by_monitor.remove("") else {
+    if outputs.is_empty() {
         return;
-    };
-    for output in outputs {
-        if !info.name.is_empty() {
-            info.active_by_monitor
-                .insert(output.clone(), info.name.clone());
-        }
-        info.fullscreen_by_monitor
-            .insert(output.clone(), global.clone());
     }
+    fn translate<T>(map: &mut std::collections::HashMap<String, T>, outputs: &[String]) {
+        let keys: Vec<String> = map
+            .keys()
+            .filter(|k| k.parse::<usize>().is_ok())
+            .cloned()
+            .collect();
+        for key in keys {
+            if let Some(value) = map.remove(&key)
+                && let Some(name) = key.parse::<usize>().ok().and_then(|i| outputs.get(i))
+            {
+                map.insert(name.clone(), value);
+            }
+        }
+    }
+    translate(&mut info.active_by_monitor, outputs);
+    translate(&mut info.fullscreen_by_monitor, outputs);
+    translate(&mut info.occupied_by_monitor, outputs);
+    if let Some(global) = info.fullscreen_by_monitor.remove("") {
+        for output in outputs {
+            if !info.name.is_empty() && !info.active_by_monitor.contains_key(output) {
+                info.active_by_monitor
+                    .insert(output.clone(), info.name.clone());
+            }
+            info.fullscreen_by_monitor
+                .entry(output.clone())
+                .or_insert_with(|| global.clone());
+        }
+    }
+}
+
+/// One MinRust query on the default socket path (for the wallpaper
+/// overlap-switch layer poll).
+pub(crate) fn query_minrust(query: &str) -> Option<String> {
+    minrust_query(&minrust_socket_path(), query)
 }
 
 /// Reads one JSON command from the Hyprland IPC socket.
@@ -1384,9 +1490,9 @@ mod tests {
 
     #[test]
     fn minrust_window_lines_parse() {
-        // Focused, fullscreen, title with spaces.
+        // Focused, fullscreen, title with spaces, new output/pinned suffixes.
         let focused = parse_minrust_window_line(
-            "*42 ws=web app=firefox title=Some Page Title float=true fullscreen=true",
+            "*42 ws=web app=firefox title=Some Page Title float=true fullscreen=true output=1 pinned=true",
         )
         .unwrap();
         assert!(focused.focused);
@@ -1396,6 +1502,8 @@ mod tests {
         assert_eq!(focused.title, "Some Page Title");
         assert!(focused.floating);
         assert!(focused.fullscreen);
+        assert_eq!(focused.output, 1);
+        assert!(focused.pinned);
 
         // Unfocused, neither float nor fullscreen.
         let plain = parse_minrust_window_line(
@@ -1409,6 +1517,8 @@ mod tests {
         assert_eq!(plain.title, "Terminal");
         assert!(!plain.floating);
         assert!(!plain.fullscreen);
+        assert_eq!(plain.output, 0);
+        assert!(!plain.pinned);
 
         // Workspace names may contain spaces.
         let spaced = parse_minrust_window_line(
@@ -1424,15 +1534,19 @@ mod tests {
     fn minrust_workspace_lines_parse() {
         assert_eq!(
             parse_minrust_workspace_line("1* windows=2"),
-            Some(("1".to_string(), 2))
+            Some(("1".to_string(), 2, 0))
         );
         assert_eq!(
             parse_minrust_workspace_line("2 windows=0"),
-            Some(("2".to_string(), 0))
+            Some(("2".to_string(), 0, 0))
         );
         assert_eq!(
             parse_minrust_workspace_line("my ws* windows=1"),
-            Some(("my ws".to_string(), 1))
+            Some(("my ws".to_string(), 1, 0))
+        );
+        assert_eq!(
+            parse_minrust_workspace_line("web* windows=3 output=1 layout=dwindle"),
+            Some(("web".to_string(), 3, 1))
         );
         assert_eq!(parse_minrust_workspace_line("1* windows=x"), None);
         assert_eq!(parse_minrust_workspace_line("1*"), None);
@@ -1440,13 +1554,21 @@ mod tests {
 
     #[test]
     fn minrust_info_from_replies_builds_snapshot() {
+        let active_by_index: std::collections::HashMap<usize, String> =
+            [(0usize, "1".to_string()), (1usize, "web".to_string())]
+                .into_iter()
+                .collect();
         let info = minrust_info_from_replies(
             Some("web"),
-            Some("web* windows=1\n1 windows=2\n2 windows=0"),
             Some(
-                "*42 ws=web app=firefox title=Some Page float=false fullscreen=true\n\
-                 7 ws=1 app=kitty title=Terminal float=false fullscreen=false",
+                "web* windows=1 output=1 layout=dwindle\n1 windows=2 output=0 layout=master\n2 windows=0 output=0 layout=dwindle",
             ),
+            Some(
+                "*42 ws=web app=firefox title=Some Page float=false fullscreen=true output=1 pinned=false\n\
+                 7 ws=1 app=kitty title=Terminal float=false fullscreen=false output=0 pinned=false",
+            ),
+            Some("de"),
+            &active_by_index,
             None,
         )
         .unwrap();
@@ -1454,20 +1576,32 @@ mod tests {
         assert_eq!(info.class, "firefox");
         assert_eq!(info.title, "Some Page");
         assert_eq!(info.active_address.as_deref(), Some("42"));
+        assert_eq!(info.layout, "de");
         assert_eq!(info.occupied, vec!["web".to_string(), "1".to_string()]);
-        assert!(info.active_by_monitor.is_empty());
-        assert!(info.occupied_by_monitor.is_empty());
         assert!(info.maximized_by_monitor.is_empty());
         assert_eq!(
-            info.fullscreen_by_monitor.get("").map(|set| set.len()),
-            Some(1)
+            info.active_by_monitor.get("1").map(String::as_str),
+            Some("web")
         );
+        assert_eq!(info.occupied_by_monitor.get("1").map(|v| v.len()), Some(1));
+        assert_eq!(info.occupied_by_monitor.get("0").map(|v| v.len()), Some(1));
         assert!(
             info.fullscreen_by_monitor
-                .get("")
+                .get("1")
                 .is_some_and(|set| set.contains("web"))
         );
-        assert!(minrust_info_from_replies(None, None, None, None).is_none());
+        assert!(!info.fullscreen_by_monitor.contains_key(""));
+        assert!(
+            minrust_info_from_replies(
+                None,
+                None,
+                None,
+                None,
+                &std::collections::HashMap::new(),
+                None
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -1495,6 +1629,39 @@ mod tests {
         expand_global_monitors(&mut info, &["DP-1".to_string(), "HDMI-A-1".to_string()]);
         assert_eq!(info.active_by_monitor.len(), 1);
         assert!(!info.fullscreen_by_monitor.contains_key("HDMI-A-1"));
+
+        // Decimal index keys translate to output names by position;
+        // out-of-range indices are dropped.
+        let mut indexed = WorkspaceInfo {
+            active_by_monitor: [
+                ("0".to_string(), "1".to_string()),
+                ("1".to_string(), "web".to_string()),
+                ("9".to_string(), "gone".to_string()),
+            ]
+            .into_iter()
+            .collect(),
+            occupied_by_monitor: [("1".to_string(), vec!["web".to_string()])]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        expand_global_monitors(&mut indexed, &["DP-1".to_string(), "HDMI-A-1".to_string()]);
+        assert_eq!(
+            indexed.active_by_monitor.get("DP-1").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            indexed
+                .active_by_monitor
+                .get("HDMI-A-1")
+                .map(String::as_str),
+            Some("web")
+        );
+        assert!(!indexed.active_by_monitor.contains_key("9"));
+        assert_eq!(
+            indexed.occupied_by_monitor.get("HDMI-A-1").map(|v| v.len()),
+            Some(1)
+        );
     }
 
     #[test]
