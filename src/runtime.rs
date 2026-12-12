@@ -335,8 +335,14 @@ fn budget_log(label: &str, started: Instant, threshold_ms: Option<u64>) {
 
 /// Applies one IPC command line: `toggle:<popup>` opens the popup, or
 /// closes it when it is already open (keybind-friendly);
-/// `screenshot[:edit|:full|:full-edit]` runs the screenshot action.
+/// `screenshot[:edit|:full|:full-edit]` runs the screenshot action;
+/// `reload` re-reads the config on the next tick.
 fn apply_ipc_command(state: &mut State, command: &str, qh: &wayland_client::QueueHandle<State>) {
+    if command == "reload" {
+        eprintln!("Hyprrust: config reload requested via IPC");
+        crate::wayland::run_action(state, "reload_config", None, qh);
+        return;
+    }
     // Whitelist exact screenshot commands: anything else falls
     // through to run_action's raw-shell fallback, which must never
     // be reachable from the IPC socket.

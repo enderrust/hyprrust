@@ -335,7 +335,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
                 Some((panel, PopupSource::Control)) => (panel, &state.control_rows),
                 Some((panel, PopupSource::Launcher)) => (panel, &state.launcher.rows),
                 Some((panel, PopupSource::Clipboard)) => (panel, &state.clipboard.rows),
-                Some((panel, PopupSource::Wallpaper)) => (panel, &state.wallpaper_menu_rows),
+                Some((panel, PopupSource::Wallpaper)) => (panel, &state.wallpaper_menu.rows),
                 Some((panel, PopupSource::Network)) => (panel, &state.network_rows),
                 None if state.panel.popup_name == "__tray_menu" => {
                     (&state.config.panel, &state.tray_menu_rows)
@@ -344,6 +344,11 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             };
         let panel = osd_panel.as_ref().or(tray_panel.as_ref()).unwrap_or(panel);
 
+        let thumbs = matches!(
+            state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+            Some(PopupSource::Wallpaper)
+        )
+        .then_some(state.wallpaper_menu.thumbs.as_slice());
         draw_panel(
             buffer.mapping.bytes_mut(),
             buffer.width,
@@ -355,6 +360,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             rows,
             panel_scale,
             state.panel.selected_row,
+            thumbs,
         );
 
         surface.set_buffer_scale(panel_scale.round() as i32);

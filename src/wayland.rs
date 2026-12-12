@@ -552,7 +552,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                         state.panel.panel_close_deadline = None;
                     } else {
                         state.panel.hover_suppressed = false;
-                        if state.panel.panel_open && state.panel.panel_close_deadline.is_none() {
+                        if state.panel.panel_open
+                            && !state.panel.popup_keyboard
+                            && state.panel.panel_close_deadline.is_none()
+                        {
                             // Let the pointer cross the gap from the bar to the panel.
                             state.panel.panel_close_deadline =
                                 Some(Instant::now() + close_delay(state));
@@ -577,6 +580,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     state.input.pointer_on_panel = false;
                 }
                 if state.panel.panel_open
+                    && !state.panel.popup_keyboard
                     && !state.input.pointer_on_bar
                     && !state.input.pointer_on_panel
                 {

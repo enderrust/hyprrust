@@ -1187,6 +1187,7 @@ pub(crate) fn draw_panel(
     rows: &[String],
     scale: f32,
     selected: usize,
+    thumbs: Option<&[Option<crate::metrics::TrayIcon>]>,
 ) {
     let scale = scale.max(1.0);
     let mut scaled_panel;
@@ -1302,7 +1303,17 @@ pub(crate) fn draw_panel(
         return;
     }
 
-    let max_text_width = content_width.saturating_sub(2 * panel.padding_x);
+    // Optional thumbnail column (wallpaper chooser): each row gets a
+    // 2×line_height-wide preview before its label.
+    let thumb_w = if thumbs.is_some() { line_height * 2 } else { 0 };
+    let thumb_advance = if thumbs.is_some() {
+        thumb_w + spx(8, scale)
+    } else {
+        0
+    };
+    let max_text_width = content_width
+        .saturating_sub(2 * panel.padding_x)
+        .saturating_sub(thumb_advance);
     if rows.is_empty() {
         let label = text.fit(&panel.empty, max_text_width, style, None);
         text.draw(
@@ -1333,10 +1344,41 @@ pub(crate) fn draw_panel(
                 height,
                 margin.saturating_add(panel.padding_x),
                 row_y,
-                max_text_width,
+                content_width.saturating_sub(2 * panel.padding_x),
                 line_height,
                 Color::new(hl.r, hl.g, hl.b, 56),
             );
+        }
+
+        let text_x = margin
+            .saturating_add(panel.padding_x)
+            .saturating_add(thumb_advance);
+        if let Some(thumbs) = thumbs {
+            let thumb_x = margin.saturating_add(panel.padding_x);
+            match thumbs.get(index).and_then(|t| t.as_ref()) {
+                Some(icon) => draw_image(
+                    pixels,
+                    width,
+                    height,
+                    thumb_x,
+                    row_y,
+                    thumb_w,
+                    line_height,
+                    icon.width,
+                    icon.height,
+                    &icon.rgba,
+                ),
+                None => fill_rect(
+                    pixels,
+                    width,
+                    height,
+                    thumb_x,
+                    row_y,
+                    thumb_w,
+                    line_height,
+                    Color::new(255, 255, 255, 24),
+                ),
+            }
         }
 
         let raw = crate::panel::fill_row(&panel.format, row, index);
@@ -1345,7 +1387,7 @@ pub(crate) fn draw_panel(
             pixels,
             width,
             height,
-            margin.saturating_add(panel.padding_x),
+            text_x,
             row_y,
             &label,
             style,

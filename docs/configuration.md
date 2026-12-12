@@ -266,6 +266,14 @@ An action is one of:
   `$XDG_PICTURES_DIR/Screenshots` (default `~/Pictures/Screenshots`),
   and copy it to the clipboard. Also reachable from keybinds via
   `hyprrust screenshot [--edit] [--full]`.
+- `power:lock` runs `hyprlock` (no-op when already locked),
+  `power:suspend` / `power:restart` / `power:shutdown` call
+  `systemctl suspend` / `reboot` / `poweroff`, and `power:logoff`
+  runs `loginctl terminate-user $USER`. These are fixed commands
+  with no user input; the control center's `lock` / `suspend` /
+  `restart` / `shutdown` / `logoff` rows invoke them. Locking
+  before suspend is hypridle's job when it runs (`before_sleep_cmd`),
+  not the bar's.
 
 Built-in module types include `brightness`, `network`, `audio`, `mic`,
 `media`, `tray`, `submap`, `keyboard`, `idle`, `privacy`, `gpu`, and
@@ -334,10 +342,10 @@ layout and colors (`title`, `format`, `padding_x`, `max_rows`, `radius`,
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `name` | string | Name referenced by a module's `popup` or `toggle_popup:<name>` |
-| `source` | string | `bluetooth`, `exec:<command>`, `static`, `notifications`, `media` (now-playing card), `volume`/`brightness` (OSDs), `calendar`, `control` (toggles), `launcher` (application search), `clipboard` (cliphist history), or `network` (Wi-Fi access points) |
+| `source` | string | `bluetooth`, `exec:<command>`, `static`, `notifications`, `media` (now-playing card), `volume`/`brightness` (OSDs), `calendar`, `control` (toggles), `launcher` (application search), `clipboard` (cliphist history), `network` (Wi-Fi access points), or `wallpaper` (image chooser) |
 | `interval` | integer | `exec:` refresh period in seconds; default `30` |
 | `lines` | array | Rows for `source = "static"`; label templates (aligned with `rows`, `{value}` = live value) for `control`; 12 month names + optional weekday header for `calendar` |
-| `rows` | array | `control` only: row keys in display order (any subset/order): `volume`, `volume-down`, `volume-up`, `brightness`, `brightness-down`, `brightness-up`, `wifi`, `bluetooth`, `idle`, `notifications` |
+| `rows` | array | `control` only: row keys in display order (any subset/order): `volume`, `volume-down`, `volume-up`, `brightness`, `brightness-down`, `brightness-up`, `wifi`, `bluetooth`, `idle`, `notifications`, `lock`, `suspend`, `restart`, `shutdown`, `logoff` (the last five run the matching `power:*` actions) |
 | `terminal` | string | `launcher` only: program for `Terminal=true` entries (e.g. `"kitty -e"`); unset uses `$TERMINAL`, then the first terminal on PATH |
 | `search_prompt` | string | `launcher` only: search-header prefix; default `"> "` |
 | `search_placeholder` | string | `launcher` only: header text when the query is empty; default `"type to search"` |
@@ -398,7 +406,10 @@ popup and needs no trigger module.
 
 The `wallpaper` source is a wallpaper chooser: it lists PNG/JPEG
 files from `wallpaper_dirs` (default: the current wallpaper's
-directory, else `~/Pictures/Wallpapers`). Enter or click persists
+directory, else `~/Pictures/Wallpapers`). Each row carries a
+thumbnail preview (first 32 entries, decoded on a worker thread
+after open — large images take a few seconds, shown as a muted
+placeholder until ready). Enter or click persists
 the choice to `[wallpaper] path` in this config file (validated
 before writing) and applies it live. The built-in name `wallpaper`
 works without defining a popup and needs no trigger module, e.g.
@@ -650,3 +661,6 @@ Starter templates live in `examples/widgets/` (`blank`, `scaffold`,
   (grim/slurp/satty) in the running bar. Region captures prompt with
   `slurp`; the file lands in `$XDG_PICTURES_DIR/Screenshots` and on
   the clipboard.
+- `hyprrust reload` — tell the running bar to re-read its config
+  (same IPC socket, for a manual reload bind; config otherwise
+  reloads live on file change as described above).

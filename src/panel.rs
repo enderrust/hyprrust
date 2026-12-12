@@ -149,7 +149,7 @@ fn wallpaper_choice_dirs(state: &State, name: &str) -> Vec<std::path::PathBuf> {
 /// config file and forces a reload so the new image applies live.
 /// Returns true on success (panel then closes).
 pub(crate) fn wallpaper_activate(state: &mut State, row: usize) -> bool {
-    let Some(path) = state.wallpaper_menu_paths.get(row).cloned() else {
+    let Some(path) = state.wallpaper_menu.paths.get(row).cloned() else {
         return false;
     };
     match crate::wallpaper::set_wallpaper_in_config(&state.config_path, &path) {
@@ -389,7 +389,7 @@ fn active_rows(state: &State) -> &[String] {
         Some(PopupSource::Launcher) => &state.launcher.rows,
         Some(PopupSource::Clipboard) => &state.clipboard.rows,
         Some(PopupSource::Network) => &state.network_rows,
-        Some(PopupSource::Wallpaper) => &state.wallpaper_menu_rows,
+        Some(PopupSource::Wallpaper) => &state.wallpaper_menu.rows,
         _ => &state.bluetooth_devices,
     }
 }
@@ -431,6 +431,11 @@ fn control_action(key: &str) -> Option<&'static str> {
         "bluetooth" => "bluetooth:toggle",
         "idle" => "idle:toggle",
         "notifications" => "notifications:dnd",
+        "lock" => "power:lock",
+        "suspend" => "power:suspend",
+        "restart" => "power:restart",
+        "shutdown" => "power:shutdown",
+        "logoff" => "power:logoff",
         _ => return None,
     })
 }
@@ -503,6 +508,11 @@ fn control_value(state: &State, key: &str) -> (String, String) {
                 if silent { "Muted" } else { "On" }.to_string(),
             )
         }
+        "lock" => ("Lock".to_string(), String::new()),
+        "suspend" => ("Suspend".to_string(), String::new()),
+        "restart" => ("Restart".to_string(), String::new()),
+        "shutdown" => ("Shut down".to_string(), String::new()),
+        "logoff" => ("Log off".to_string(), String::new()),
         _ => (key.to_string(), String::new()),
     }
 }
@@ -761,12 +771,21 @@ pub(crate) fn resize_panel(state: &mut State) {
 
     let line_height = style.line_height.ceil() as u32;
     let rows = active_rows(state).to_vec();
-    let (pixel_w, pixel_h) = {
+    let (mut pixel_w, pixel_h) = {
         let text = &mut state.text;
         panel_size(&scaled, &rows, line_height, |label| {
             text.measure(label, style, None)
         })
     };
+    // Wallpaper rows carry a thumbnail column (2×line_height + gap).
+    if matches!(
+        state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+        Some(PopupSource::Wallpaper)
+    ) {
+        pixel_w = pixel_w
+            .saturating_add(2 * line_height + spx(8))
+            .min(scaled.max_width + 2 * scaled.shadow_size);
+    }
     let (width, height) = (
         (pixel_w as f32 / scale).ceil() as u32,
         (pixel_h as f32 / scale).ceil() as u32,
@@ -837,6 +856,15 @@ pub(crate) fn refresh_popup(state: &mut State, now: Instant, force: bool) {
         resize_panel(state);
     }
 
+    // Wallpaper chooser thumbnails decode on a worker after open.
+    if matches!(
+        state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+        Some(PopupSource::Wallpaper)
+    ) && state.wallpaper_menu.drain()
+    {
+        state.panel.panel_dirty = true;
+    }
+
     if let Some(lines) = latest
         && lines != state.panel.popup_lines
     {
@@ -885,6 +913,9 @@ pub(crate) fn open_popup(
     let Some(_) = state.config.popup(name) else {
         return;
     };
+    // IPC/keybind opens pass no module; bar clicks and hover pass
+    // one. Keyboard-opened panels ignore pointer-leave auto-close.
+    let keyboard_open = module.is_none();
 
     let module = module
         .filter(|index| {
@@ -939,6 +970,7 @@ pub(crate) fn open_popup(
     state.panel.popup_name = name.to_string();
     state.panel.popup_module = module;
     state.panel.panel_open = true;
+    state.panel.popup_keyboard = keyboard_open;
     state.panel.animation_deadline = Some(Instant::now());
     state.panel.panel_close_deadline = None;
     state.panel.hover_pending = None;
@@ -988,16 +1020,8 @@ pub(crate) fn open_popup(
             }
             PopupSource::Wallpaper => {
                 let dirs = wallpaper_choice_dirs(state, name);
-                state.wallpaper_menu_paths = crate::wallpaper::scan_wallpapers(&dirs);
-                state.wallpaper_menu_rows = state
-                    .wallpaper_menu_paths
-                    .iter()
-                    .map(|p| {
-                        p.file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| p.display().to_string())
-                    })
-                    .collect();
+                let paths = crate::wallpaper::scan_wallpapers(&dirs);
+                state.wallpaper_menu.refresh(paths);
             }
             _ => {}
         }
@@ -1043,6 +1067,7 @@ pub(crate) fn close_panel(state: &mut State) {
     }
     set_panel_keyboard_exclusive(state, false);
     state.network_password = None;
+    state.panel.popup_keyboard = false;
     state.panel.panel_open = false;
     state.panel.selected_row = 0;
     state.panel.animation_deadline = Some(Instant::now());

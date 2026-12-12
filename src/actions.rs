@@ -70,6 +70,14 @@ pub(crate) fn parse(action: &str) -> Option<Action> {
         "mic:mute" => Some(Action::Audio(crate::audio::AudioCmd::ToggleSourceMute)),
         "brightness:up" => Some(Action::Brightness(5)),
         "brightness:down" => Some(Action::Brightness(-5)),
+        // Power actions are fixed commands (no user input): lock via
+        // hyprlock, the rest via logind/systemctl. Suspend locks
+        // first through hypridle's before_sleep_cmd when it runs.
+        "power:lock" => Some(Action::Shell("pidof hyprlock || hyprlock".to_string())),
+        "power:suspend" => Some(Action::Shell("systemctl suspend".to_string())),
+        "power:restart" => Some(Action::Shell("systemctl reboot".to_string())),
+        "power:shutdown" => Some(Action::Shell("systemctl poweroff".to_string())),
+        "power:logoff" => Some(Action::Shell("loginctl terminate-user $USER".to_string())),
         "idle:toggle" => Some(Action::IdleToggle),
         "wifi:toggle" => Some(Action::WifiToggle),
         "bluetooth:toggle" => Some(Action::BluetoothToggle),

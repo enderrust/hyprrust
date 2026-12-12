@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+- Control center gains power rows: `lock`, `suspend`, `restart`,
+  `shutdown`, `logoff` (new `power:*` actions; lock goes through
+  `hyprlock`, the rest through logind/systemctl). They join
+  `CONTROL_ROW_KEYS`, so configs can subset/reorder them via `rows`.
+- New `hyprrust reload` CLI: asks the running bar over IPC to re-read
+  its config (for a manual reload keybind; live reload otherwise).
+- Wallpaper chooser rows now carry thumbnail previews (first 32
+  entries decoded on a worker thread; placeholders until ready).
+- Fix: popups opened from the keyboard/IPC no longer auto-close when
+  pointer motion crosses the bar (pointer-leave deadline only applies
+  to click/hover-opened popups).
+- Fix: full-resolution image decode buffers (wallpaper frames and
+  chooser thumbnails) are mmap-backed via `M_MMAP_THRESHOLD`, so a
+  chooser open no longer strands ~100 MB in the glibc arena
+  (measured 154 MB → 34 MB RSS over one open/close cycle).
+
 ## [0.5.0] - 2026-12-11
 
 - New `clipboard` popup source: `cliphist` history populated on open
