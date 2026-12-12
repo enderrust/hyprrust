@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- PNG wallpaper decode now cover-crops during decode (fused
+  unfilter+expand, no full-image intermediate copies), and
+  chooser thumbnails decode visible entries first with retained
+  pixels capped outside the current view.
+
 - Fix: a second hyprrust instance no longer unlinks the running
   bar's IPC socket on bind (which silently killed every
   `toggle-popup` keybind until restart); bind now probes for a
