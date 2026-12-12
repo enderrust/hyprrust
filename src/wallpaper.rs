@@ -1314,15 +1314,10 @@ pub(crate) fn engine_launch_command(target: &Path, outputs: &[String]) -> String
     // cannot detect the window server otherwise) and needs
     // WAYLAND_DISPLAY. Neither is in a transient unit's environment
     // by default, so pass both explicitly on every launch path.
+    // The systemd-run command is built from the same argv parts as
+    // the overlap switch (systemd_run_env_args + player_argv) so
+    // the two paths cannot drift apart again.
     let wayland_display = wayland_display();
-    let setenv = if wayland_display.is_empty() {
-        "--setenv=XDG_SESSION_TYPE=wayland ".to_string()
-    } else {
-        format!(
-            "--setenv=XDG_SESSION_TYPE=wayland --setenv=WAYLAND_DISPLAY={} ",
-            shell_quote(&wayland_display)
-        )
-    };
     let env_prefix = if wayland_display.is_empty() {
         "XDG_SESSION_TYPE=wayland ".to_string()
     } else {
@@ -1331,9 +1326,21 @@ pub(crate) fn engine_launch_command(target: &Path, outputs: &[String]) -> String
             shell_quote(&wayland_display)
         )
     };
+    let mut run_args: Vec<String> = vec![
+        "--user".to_string(),
+        "--collect".to_string(),
+        format!("--unit={unit}"),
+    ];
+    run_args.extend(systemd_run_env_args());
+    run_args.push(bin.to_string());
+    run_args.extend(player_argv(kind, target, outputs));
+    let run_cmd = run_args
+        .iter()
+        .map(|arg| shell_quote(arg))
+        .collect::<Vec<_>>()
+        .join(" ");
     let launch = format!(
-        "systemd-run --user --collect --unit={unit} {setenv}\
-         {bin} {engine_args} \
+        "systemd-run {run_cmd} \
          || {env_prefix}setsid systemd-cat -t {unit} \
             {bin} {engine_args} >/dev/null 2>&1 &"
     );
