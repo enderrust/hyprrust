@@ -187,6 +187,7 @@ pub(crate) fn wallpaper_activate(state: &mut State, row: usize) -> bool {
                 }
                 crate::wallpaper::WallKind::Animated | crate::wallpaper::WallKind::Video => {
                     state.config.wallpaper.engine = path;
+                    state.engine_paused = false;
                 }
             }
             state.config_mtime = None;
