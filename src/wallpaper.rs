@@ -233,6 +233,14 @@ impl WallpaperMenuState {
         self.results = results;
         self.pending = true;
         std::thread::spawn(move || {
+            // Background-priority: decoding up to 200 full-size
+            // images must never compete with the foreground session
+            // (it otherwise reads as a solid-core CPU spike in
+            // system monitors for several seconds on first open).
+            unsafe {
+                let param = libc::sched_param { sched_priority: 0 };
+                libc::sched_setscheduler(0, libc::SCHED_IDLE, &param);
+            }
             for (index, path) in todo {
                 let (thumb, color) = decode_thumb_color(&path);
                 if sender

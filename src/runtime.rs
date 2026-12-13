@@ -21,6 +21,25 @@ use crate::{
     wayland::{apply_bar_geometry, pump_session_bus, pump_system_bus},
 };
 
+/// True for transient IO errors (EAGAIN/EINTR) anywhere in an
+/// error's source chain. The Wayland socket is non-blocking: under
+/// compositor load a flush/read/dispatch can legitimately return
+/// WouldBlock, and treating that as fatal turned a busy moment
+/// into a systemd restart loop (exit → reconfigure → EAGAIN).
+fn is_transient_io(error: &(dyn Error + 'static)) -> bool {
+    let mut current: Option<&(dyn Error + 'static)> = Some(error);
+    while let Some(err) = current {
+        if let Some(io) = err.downcast_ref::<io::Error>() {
+            return matches!(
+                io.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            );
+        }
+        current = err.source();
+    }
+    false
+}
+
 /// Re-reads the config on each tick when its modification time changed.
 ///
 /// A broken file never replaces the running bar: the parse error stays visible
@@ -478,7 +497,11 @@ pub fn run(
             break;
         }
 
-        queue.dispatch_pending(state)?;
+        match queue.dispatch_pending(state) {
+            Ok(_) => {}
+            Err(e) if is_transient_io(&e) => {}
+            Err(e) => return Err(e.into()),
+        }
 
         if !state.running {
             break;
@@ -677,7 +700,13 @@ pub fn run(
             break;
         }
 
-        conn.flush()?;
+        // A full socket buffer under compositor load is transient:
+        // pending requests stay queued and flush retries next loop.
+        match conn.flush() {
+            Ok(()) => {}
+            Err(e) if is_transient_io(&e) => {}
+            Err(e) => return Err(e.into()),
+        }
 
         let Some(guard) = conn.prepare_read() else {
             continue;
@@ -766,7 +795,11 @@ pub fn run(
             }
 
             if fds[0].revents & libc::POLLIN != 0 {
-                guard.read()?;
+                match guard.read() {
+                    Ok(_) => {}
+                    Err(e) if is_transient_io(&e) => {}
+                    Err(e) => return Err(e.into()),
+                }
             } else {
                 drop(guard);
             }

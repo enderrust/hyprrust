@@ -192,7 +192,29 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let (config_path, config, config_error, config_mtime) = config::load_startup();
 
-    let conn = Connection::connect_to_env()?;
+    // Retry in-process instead of exiting: when the compositor
+    // socket is absent (service started before the session, or
+    // after a VT switch away from Hyprland), an exit here becomes
+    // a systemd restart loop re-parsing config every 2s forever.
+    let mut waits = 0u32;
+    let conn = loop {
+        if crate::state::shutdown_requested() {
+            std::process::exit(0);
+        }
+        match Connection::connect_to_env() {
+            Ok(conn) => break conn,
+            Err(error) => {
+                waits += 1;
+                // Log the first failure and then every ~30s, not
+                // once per retry (a long compositor absence would
+                // otherwise spam the journal at 2s intervals).
+                if waits == 1 || waits.is_multiple_of(15) {
+                    eprintln!("Hyprrust: waiting for Wayland compositor: {error}");
+                }
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+        }
+    };
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
     let _registry = conn.display().get_registry(&qh, ());
@@ -442,7 +464,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     run(&mut state, &conn, &mut queue)?;
     teardown(&mut state);
-    conn.flush()?;
+    let _ = conn.flush();
     println!("Hyprrust exited cleanly.");
     Ok(())
 }

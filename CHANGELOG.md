@@ -5,6 +5,12 @@
 - `hyprrust toggle-popup` now retries for up to 3s waiting for
   the IPC socket, so keybinds pressed in the first seconds after
   boot (before the service binds) queue instead of failing.
+- Startup no longer exits when the compositor socket is absent:
+  the Wayland connect retries in-process (throttled logging,
+  prompt SIGTERM exit), and transient WouldBlock errors from
+  dispatch/flush/read under load no longer kill the bar — both
+  previously turned session switching into a systemd restart
+  loop burning CPU. Thumbnail decode worker runs at SCHED_IDLE.
 
 - Wallpaper chooser gains clickable color swatch buttons
   (filter by average-color category, ring = all) above the list,
