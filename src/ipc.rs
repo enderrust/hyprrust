@@ -108,12 +108,27 @@ impl Drop for IpcServer {
 }
 
 /// Client side (`hyprrust toggle-popup <name>`): connects and sends
-/// one command line.
+/// one command line. Brief retry while the socket is missing or
+/// refused: keybinds are live the instant the compositor starts,
+/// a few seconds before this service binds its IPC socket at boot,
+/// and a press in that window must not vanish silently.
 pub(crate) fn send(command: &str) -> std::io::Result<()> {
     let path = socket_path()
         .ok_or_else(|| std::io::Error::other("no IPC socket path (set XDG_RUNTIME_DIR)"))?;
-    let mut stream = UnixStream::connect(&path)?;
-    stream.write_all(format!("{command}\n").as_bytes())
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        match UnixStream::connect(&path) {
+            Ok(mut stream) => {
+                return stream.write_all(format!("{command}\n").as_bytes());
+            }
+            Err(e) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(e);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
