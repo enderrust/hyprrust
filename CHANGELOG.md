@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- `hyprrust toggle-popup` now retries for up to 3s waiting for
+  the IPC socket, so keybinds pressed in the first seconds after
+  boot (before the service binds) queue instead of failing.
+
 - Wallpaper chooser gains clickable color swatch buttons
   (filter by average-color category, ring = all) above the list,
   and the panel scrolls with the mouse wheel / arrow keys when
