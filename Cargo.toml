@@ -3,7 +3,7 @@ name = "hyprrust"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
-description = "A small, resource-conscious Wayland status bar for Hyprland"
+description = "A dumb stdin-driven Wayland status bar (lemonbar for Wayland)"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/enderrust/hyprrust"
 readme = "README.md"
@@ -11,13 +11,10 @@ keywords = ["wayland", "hyprland", "status-bar", "bar"]
 categories = ["gui"]
 
 [dependencies]
-# fontdb scans standard font directories without fontconfig; swash shapes and rasterizes.
-fontdb = { version = "0.23", default-features = false, features = ["std", "fs", "memmap"] }
+# swash shapes/rasterizes the one bundled font; no fontdb scan, no serde/toml:
+# configuration is CLI flags + the stdin line protocol (see README).
 swash = { version = "0.2", default-features = false, features = ["std", "scale", "render"] }
 libc = "0.2"
-serde = { version = "1", features = ["derive"] }
-# The config is only ever parsed, never serialized.
-toml = { version = "0.9", default-features = false, features = ["std", "serde", "parse"] }
 wayland-client = "0.31"
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
