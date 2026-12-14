@@ -97,45 +97,13 @@ block to remove the module.
 | `temp` | `{value}` | Hottest CPU temperature in °C |
 | `storage` | `{value}` | Used space on `/` |
 | `battery` | `{value}` | System battery percentage |
-| `bluetooth` | `{state}` | `ON`, `OFF`, or `--` |
-| `notifications` | `{count}` | Notifications seen this session |
 | `text` | none | Literal `text` value |
 | `separator` | none | A `width` × `height` rectangle |
 
 A missing metric renders `--`, or disappears when `hide_if_missing = true`.
-The Bluetooth module is also the panel trigger. If no Bluetooth module is
-rendered, the panel cannot open.
 
 Clock modules are formatted independently, so several clocks with different
 patterns are allowed.
-
-## Panel
-
-`[panel]` controls the Bluetooth device panel.
-
-| Key | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `position` | `below` / `above` | `below` | Panel side |
-| `offset_x` | integer | `0` | Horizontal offset from the Bluetooth module |
-| `offset_y` | integer | `0` | Vertical offset from the edge |
-| `padding_x` | integer | `12` | Horizontal text inset and outer padding |
-| `padding_y` | integer | `8` | Vertical outer padding |
-| `min_width` | integer | `228` | Smallest panel width |
-| `max_width` | integer | `480` | Largest panel width |
-| `max_rows` | integer | `4` | Maximum device rows |
-| `title` | string | `BLUETOOTH DEVICES` | Heading; empty hides it |
-| `empty` | string | `NO DEVICES` | Text when nothing is connected |
-| `format` | string | `{name}` | Device row template |
-| `title_gap` | integer | `2` | Space between title and rows |
-| `row_gap` | integer | `2` | Space between rows |
-| `background` | color | `#232830` | Panel fill |
-| `title_color` | color | `#c8d2dc` | Heading color |
-| `item_color` | color | `#b4bec8` | Device color |
-| `muted_color` | color | `#8c96a0` | Empty text color |
-
-The panel width follows its longest visible line, capped by `max_width`. The
-panel follows the first rendered Bluetooth module when the bar is resized,
-re-aligned, or reordered.
 
 ## Colors
 

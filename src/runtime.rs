@@ -12,11 +12,28 @@ use wayland_client::Connection;
 use crate::{
     config,
     metrics::{MetricNeeds, WorkspaceInfo, clock_signature, sample_metrics, tick_interval},
-    panel::{panel_anchor, resize_panel, set_panel_open, update_panel_margin},
     render::maybe_render,
     state::{State, shutdown_requested},
-    wayland::{apply_bar_geometry, pump_session_bus, pump_system_bus},
+    wayland::apply_bar_geometry,
 };
+
+/// True for transient IO errors (EAGAIN/EINTR) anywhere in an
+/// error's source chain. The Wayland socket is non-blocking: under
+/// compositor load a flush/read/dispatch can legitimately return
+/// WouldBlock, and treating that as fatal would exit the bar.
+fn is_transient_io(error: &(dyn Error + 'static)) -> bool {
+    let mut current: Option<&(dyn Error + 'static)> = Some(error);
+    while let Some(err) = current {
+        if let Some(io) = err.downcast_ref::<io::Error>() {
+            return matches!(
+                io.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            );
+        }
+        current = err.source();
+    }
+    false
+}
 
 /// Re-reads the config on each tick when its modification time changed.
 ///
@@ -52,7 +69,6 @@ fn apply_config(state: &mut State, next: config::Config) {
     let font_changed = old.font != state.config.font;
     let bar_changed = old.bar != state.config.bar;
     let layer_changed = old.bar.layer != state.config.bar.layer;
-    let panel_changed = old.panel != state.config.panel;
 
     if font_changed {
         state.text.set_font(&state.config.font);
@@ -69,30 +85,6 @@ fn apply_config(state: &mut State, next: config::Config) {
 
     if bar_changed {
         apply_bar_geometry(state);
-        update_panel_margin(state);
-    }
-
-    if panel_changed {
-        if let Some(layer_surface) = state.panel_layer.as_ref() {
-            layer_surface.set_anchor(panel_anchor(&state.config));
-        }
-        update_panel_margin(state);
-        if state.panel_open {
-            resize_panel(state);
-        }
-    }
-
-    if !state
-        .config
-        .modules
-        .iter()
-        .any(|module| module.kind == config::ModuleKind::Bluetooth)
-    {
-        // Drop a stale hit box before the next frame so pointer input cannot
-        // reopen a panel whose anchor module no longer exists.
-        state.bar_layout.bluetooth_boxes.clear();
-        state.panel_trigger_x = None;
-        set_panel_open(state, false);
     }
 
     state.dirty = true;
@@ -141,7 +133,11 @@ pub fn run(
             break;
         }
 
-        queue.dispatch_pending(state)?;
+        match queue.dispatch_pending(state) {
+            Ok(_) => {}
+            Err(e) if is_transient_io(&e) => {}
+            Err(e) => return Err(e.into()),
+        }
 
         if !state.running {
             break;
@@ -187,76 +183,31 @@ pub fn run(
             }
         }
 
-        if let Some(deadline) = state.animation_deadline
-            && now >= deadline
-        {
-            state.animation_deadline = None;
-        }
-
-        if let Some(deadline) = state.panel_close_deadline
-            && now >= deadline
-        {
-            state.panel_close_deadline = None;
-            set_panel_open(state, false);
-        }
-
-        if state.animation_deadline.is_none()
-            && state.panel_progress != if state.panel_open { 1.0 } else { 0.0 }
-        {
-            let target = if state.panel_open { 1.0 } else { 0.0 };
-            let step = 0.08;
-            state.panel_progress = if state.panel_progress < target {
-                (state.panel_progress + step).min(target)
-            } else {
-                (state.panel_progress - step).max(target)
-            };
-            state.dirty = true;
-
-            if state.panel_progress != target {
-                state.animation_deadline = Some(now + Duration::from_millis(40));
-            }
-        }
-
         maybe_render(state)?;
 
         if !state.running {
             break;
         }
 
-        conn.flush()?;
+        match conn.flush() {
+            Ok(()) => {}
+            Err(e) if is_transient_io(&e) => {}
+            Err(e) => return Err(e.into()),
+        }
 
         let Some(guard) = conn.prepare_read() else {
             continue;
         };
 
-        let timeout = state
-            .animation_deadline
-            .into_iter()
-            .chain(state.panel_close_deadline)
-            .fold(next_tick, Instant::min)
-            .saturating_duration_since(Instant::now());
+        let timeout = next_tick.saturating_duration_since(Instant::now());
         let timeout_ms = timeout.as_millis().min(i32::MAX as u128) as i32;
 
         let wayland_fd = conn.as_fd().as_raw_fd();
-        let (session_fd, system_fd) = state.dbus_monitor.as_ref().map_or((None, None), |monitor| {
-            (monitor.session_fd(), monitor.system_fd())
-        });
-
-        // Wayland, session bus, system bus, Hyprland events. poll() ignores
+        // Wayland and Hyprland events. poll() ignores
         // entries whose fd is negative, so a missing socket drops out.
         let mut fds = [
             libc::pollfd {
                 fd: wayland_fd,
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: session_fd.unwrap_or(-1),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: system_fd.unwrap_or(-1),
                 events: libc::POLLIN,
                 revents: 0,
             },
@@ -287,22 +238,16 @@ pub fn run(
             }
 
             if fds[0].revents & libc::POLLIN != 0 {
-                guard.read()?;
+                match guard.read() {
+                    Ok(_) => {}
+                    Err(e) if is_transient_io(&e) => {}
+                    Err(e) => return Err(e.into()),
+                }
             } else {
                 drop(guard);
             }
 
-            // Any event on a bus socket, including HUP and ERR, goes to the
-            // pump: its read reports EOF or the error and closes that bus.
-            if fds[1].revents != 0 {
-                pump_session_bus(state);
-            }
-
-            if fds[2].revents != 0 {
-                pump_system_bus(state);
-            }
-
-            if fds[3].revents != 0
+            if fds[1].revents != 0
                 && let Some(workspace) = state.workspace_monitor.pump()
             {
                 apply_workspace(state, workspace);

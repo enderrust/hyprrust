@@ -1,46 +1,39 @@
 //! Hyprrust: a small, configurable Wayland status bar for Hyprland.
 //!
 //! `main` installs signal handlers, loads configuration, connects to Wayland,
-//! creates the layer surfaces, and hands the state to the runtime loop. Feature
-//! code lives in `config`, `dbus`, `metrics`, `draw`, `render`, `panel`,
+//! creates the layer surface, and hands the state to the runtime loop. Feature
+//! code lives in `config`, `metrics`, `draw`, `render`,
 //! `wayland`, `shm`, and `text`.
 //!
 //! Data sources: Hyprland IPC, `libc::localtime_r`, `/proc/stat`,
-//! `/proc/meminfo`, `/sys/class/thermal`, `statvfs`, `/sys/class/power_supply`,
-//! BlueZ, and notification `Notify` calls. Every source is optional.
+//! `/proc/meminfo`, `/sys/class/thermal`, `statvfs`, and
+//! `/sys/class/power_supply`. Every source is optional.
 //!
 //! There are no worker threads, timer file descriptors, or GPU libraries, and
 //! no continuous rendering. `draw_bar` fills pixels directly; `text` shapes
 //! and rasterizes through swash and fontdb with the bundled font.
 
 mod config;
-mod dbus;
-#[cfg(test)]
-mod dbus_fixtures;
 mod draw;
 mod layout;
 mod metrics;
-mod panel;
 mod render;
 mod runtime;
 mod shm;
 mod state;
 mod text;
 mod wayland;
-mod wire;
 
 use std::{error::Error, io};
 
 use wayland_client::Connection;
-use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
 use crate::{
-    dbus::DbusMonitor,
     layout::APP_ID,
     metrics::{MetricNeeds, WorkspaceMonitor, clock_signature, sample_metrics, tick_interval},
-    panel::{panel_anchor, panel_margins, panel_size},
     runtime::run,
-    state::{BarRole, PanelRole, State, install_signal_handlers},
+    state::{BarRole, State, install_signal_handlers, shutdown_requested},
     text::TextRenderer,
     wayland::{bar_anchor, bar_margins, layer_from_setting},
 };
@@ -50,7 +43,27 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let (config_path, config, config_error, config_mtime) = config::load_startup();
 
-    let conn = Connection::connect_to_env()?;
+    // Retry in-process instead of exiting: when the compositor
+    // socket is absent (service started before the session, or
+    // after a VT switch away), an exit here becomes a systemd
+    // restart loop re-parsing config every few seconds forever.
+    // Log the first failure and then every ~30s, not per retry.
+    let mut waits = 0u32;
+    let conn = loop {
+        if shutdown_requested() {
+            std::process::exit(0);
+        }
+        match Connection::connect_to_env() {
+            Ok(conn) => break conn,
+            Err(error) => {
+                waits += 1;
+                if waits == 1 || waits.is_multiple_of(15) {
+                    eprintln!("Hyprrust: waiting for Wayland compositor: {error}");
+                }
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+        }
+    };
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
     let _registry = conn.display().get_registry(&qh, ());
@@ -67,19 +80,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     let workspace_monitor = WorkspaceMonitor::start();
     let workspace = workspace_monitor.snapshot();
-    let mut dbus_monitor = DbusMonitor::start();
-    let initial_bluetooth = dbus_monitor
-        .as_ref()
-        .map(DbusMonitor::bluetooth_snapshot)
-        .unwrap_or_default();
-    let initial_notifications = dbus_monitor
-        .as_mut()
-        .map_or(0, DbusMonitor::take_notifications);
-    let mut text = TextRenderer::new(&config.font);
-    let style = config.font.style(None);
-    let initial_panel = panel_size(&config, &initial_bluetooth.devices, |label| {
-        text.measure(label, style, None)
-    });
+    let text = TextRenderer::new(&config.font);
     let clock = clock_signature(&config.modules);
     let event_tick = tick_interval(&config.modules);
     let mut state = State {
@@ -91,22 +92,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         compositor: None,
         shm: None,
         layer_shell: None,
-        seat: None,
-        output: None,
-        output_width: 0,
         surface: None,
         layer_surface: None,
-        pointer: None,
         buffer: None,
         buffer_released: false,
-        panel_surface: None,
-        panel_layer: None,
-        panel_buffer: None,
-        panel_released: false,
-        panel_configured: false,
-        panel_width: 0,
-        panel_height: 0,
-        panel_trigger_x: None,
         dirty: true,
         argb8888_supported: false,
         workspace_name: workspace.name,
@@ -119,21 +108,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         tick_interval: event_tick,
         metric_paths,
         cpu_prev,
-        bar_layout: Default::default(),
-        bluetooth_on: initial_bluetooth.powered,
-        bluetooth_devices: initial_bluetooth.devices,
-        panel_open: false,
-        panel_progress: 0.0,
-        animation_deadline: None,
-        panel_close_deadline: None,
-        hover_suppressed: false,
-        pointer_x: -1.0,
-        pointer_y: -1.0,
-        pointer_on_bar: false,
-        pointer_on_panel: false,
-        notifications: initial_notifications,
-        dbus_monitor,
-        panel_input_region: None,
         text,
     };
 
@@ -157,9 +131,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err(io::Error::other("Compositor did not advertise ARGB8888 shared memory").into());
     }
 
-    let empty_region = compositor.create_region(&qh, ());
-    state.panel_input_region = Some(empty_region);
-
     let surface = compositor.create_surface(&qh, ());
     let layer_surface = layer_shell.get_layer_surface(
         &surface,
@@ -178,57 +149,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     state.surface = Some(surface);
     state.layer_surface = Some(layer_surface);
 
-    let panel_surface = compositor.create_surface(&qh, ());
-    let panel_layer = layer_shell.get_layer_surface(
-        &panel_surface,
-        None,
-        zwlr_layer_shell_v1::Layer::Overlay,
-        format!("{APP_ID}-panel").to_string(),
-        &qh,
-        PanelRole,
-    );
-    let (panel_width, panel_height) = initial_panel;
-    state.panel_width = panel_width;
-    state.panel_height = panel_height;
-    panel_layer.set_size(panel_width, panel_height);
-    panel_layer.set_anchor(panel_anchor(&state.config));
-    let (top, right, bottom, left) = panel_margins(
-        &state.config,
-        state.output_width,
-        panel_width,
-        state.panel_trigger_x,
-    );
-    panel_layer.set_margin(top, right, bottom, left);
-    panel_layer.set_exclusive_zone(0);
-    panel_layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
-    state.panel_surface = Some(panel_surface);
-    state.panel_layer = Some(panel_layer);
-
     state.surface.as_ref().unwrap().commit();
-    state.panel_surface.as_ref().unwrap().commit();
     println!("Hyprrust: waiting for initial layer-shell configure.");
 
     run(&mut state, &conn, &mut queue)?;
     teardown(&mut state);
-    conn.flush()?;
+    let _ = conn.flush();
     println!("Hyprrust exited cleanly.");
     Ok(())
 }
 
 /// Destroys surfaces in role-safe order, then drops the remaining globals.
 fn teardown(state: &mut State) {
-    if let Some(region) = state.panel_input_region.take() {
-        region.destroy();
-    }
-    if let Some(buffer) = state.panel_buffer.take() {
-        buffer.proxy.destroy();
-    }
-    if let Some(layer_surface) = state.panel_layer.take() {
-        layer_surface.destroy();
-    }
-    if let Some(surface) = state.panel_surface.take() {
-        surface.destroy();
-    }
     if let Some(buffer) = state.buffer.take() {
         buffer.proxy.destroy();
     }
