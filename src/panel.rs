@@ -173,7 +173,7 @@ fn sync_wallpaper_pick(
 
 /// Activates a wallpaper chooser row and makes the choice stick
 /// immediately: a static pick persists `[wallpaper] path`, clears
-/// the persisted animated engine, and stops linux-wallpaperengine
+/// the persisted animated engine, and stops rustwalld
 /// (its layer would otherwise cover the new static image); an
 /// animated pick persists `[wallpaper] engine` and (re)launches the
 /// engine on that scene. The static path stays as the fallback

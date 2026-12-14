@@ -55,14 +55,14 @@ pub(crate) fn make_thumbnail(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 /// Whether a chooser entry is a static image or an animated scene
-/// (a Wallpaper Engine workshop item run by linux-wallpaperengine).
+/// (a Wallpaper Engine workshop item run by rustwalld).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WallKind {
     Static,
     Animated,
     /// A video workshop item: `path` is the media file itself,
     /// played by mpvpaper (hardware decode, occlusion-aware
-    /// pausing) instead of linux-wallpaperengine.
+    /// pausing) instead of rustwalld.
     Video,
 }
 
@@ -976,7 +976,7 @@ pub(crate) const MPV_UNIT: &str = "hyprrust-mpvpaper";
 const MPV_UNIT_NEXT: &str = "hyprrust-mpvpaper-next";
 
 /// Which external player renders a moving wallpaper target:
-/// workshop directories go to linux-wallpaperengine, media files
+/// workshop directories go to rustwalld, media files
 /// to mpvpaper.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PlayerKind {
@@ -986,7 +986,7 @@ enum PlayerKind {
 
 fn player_for_path(target: &Path) -> PlayerKind {
     // Media extension → mpvpaper; anything else (workshop
-    // directory) → linux-wallpaperengine. Extension-based so it
+    // directory) → rustwalld. Extension-based so it
     // also works for paths that do not exist (yet).
     let is_media = target
         .extension()
@@ -1006,14 +1006,14 @@ fn player_for_path(target: &Path) -> PlayerKind {
 
 fn player_bin(kind: PlayerKind) -> &'static str {
     match kind {
-        PlayerKind::Scene => "linux-wallpaperengine",
+        PlayerKind::Scene => "rustwalld",
         PlayerKind::Video => "mpvpaper",
     }
 }
 
 fn player_namespace(kind: PlayerKind) -> &'static str {
     match kind {
-        PlayerKind::Scene => "linux-wallpaperengine",
+        PlayerKind::Scene => "rustwalld",
         PlayerKind::Video => "mpvpaper",
     }
 }
@@ -1077,11 +1077,16 @@ pub(crate) fn outputs_covered(
 /// (muted + no analysis), no particle systems, no parallax/mouse
 /// tracking. Scenes designed around those features degrade to
 /// their static base layer instead of simulating per frame.
-const ENGINE_TRIM_FLAGS: [&str; 5] = [
+const ENGINE_TRIM_FLAGS: [&str; 6] = [
     "--silent",
     "--disable-particles",
     "--disable-parallax",
     "--disable-mouse",
+    // Compositor-GPU viewport scaling: rustwalld uploads source-sized
+    // frames and Hyprland's texture scaler upscales them, keeping CPU
+    // near-idle on animated picks (slightly softer than the CPU
+    // nearest-neighbour path; accepted for the always-on pick flow).
+    "--gpu-scale",
     // hyprrust is the only pauser (its covered check is per active
     // workspace); the engine's own global fullscreen detector would
     // freeze the wallpaper for fullscreen windows on other
@@ -1181,7 +1186,7 @@ pub(crate) fn cont_engine() {
 /// (a fire-and-forget shell kill racing a launch would desync).
 pub(crate) fn signal_engine(signal: &str) -> bool {
     let Ok(out) = std::process::Command::new("pidof")
-        .args(["linux-wallpaperengine", "mpvpaper"])
+        .args(["rustwalld", "linux-wallpaperengine", "mpvpaper"])
         .output()
     else {
         return false;
@@ -1330,8 +1335,8 @@ fn engine_switch(target: &Path, outputs: &[String], generation: u64) {
         // fallback would kill and relaunch over the newer choice.
         if !engine_switch_stale(generation) {
             crate::actions::spawn_shell(&format!(
-                "kill -CONT $(pidof linux-wallpaperengine mpvpaper) 2>/dev/null; \
-                 kill $(pidof linux-wallpaperengine mpvpaper) 2>/dev/null; true; {}",
+                "kill -CONT $(pidof rustwalld linux-wallpaperengine mpvpaper) 2>/dev/null; \
+                 kill $(pidof rustwalld linux-wallpaperengine mpvpaper) 2>/dev/null; true; {}",
                 engine_launch_command(target, outputs)
             ));
         }
@@ -1381,7 +1386,7 @@ fn engine_switch(target: &Path, outputs: &[String], generation: u64) {
         }
     }
     if let Ok(out) = std::process::Command::new("pidof")
-        .args(["linux-wallpaperengine", "mpvpaper"])
+        .args(["rustwalld", "linux-wallpaperengine", "mpvpaper"])
         .output()
     {
         for token in String::from_utf8_lossy(&out.stdout).split_whitespace() {
@@ -1403,7 +1408,7 @@ fn engine_switch(target: &Path, outputs: &[String], generation: u64) {
 }
 
 /// Shell command that runs the animated wallpaper at `target` (a
-/// workshop directory) under `linux-wallpaperengine`, managed as the
+/// workshop directory) under `rustwalld`, managed as the
 /// transient user unit `hyprrust-wallpaperengine` so it survives bar
 /// restarts (a plain child would die with the service cgroup). An
 /// already-running engine is left alone. Used at bar startup and as
@@ -1462,8 +1467,8 @@ pub(crate) fn engine_launch_command(target: &Path, outputs: &[String]) -> String
 /// started. CONT first: a SIGSTOP-paused engine cannot act on a
 /// pending SIGTERM until it is continued, so TERM alone would
 /// leave it frozen (and its stale frame on screen) forever.
-pub(crate) const ENGINE_STOP_COMMAND: &str = "kill -CONT $(pidof linux-wallpaperengine mpvpaper) 2>/dev/null; \
-     kill $(pidof linux-wallpaperengine mpvpaper) 2>/dev/null; true";
+pub(crate) const ENGINE_STOP_COMMAND: &str = "kill -CONT $(pidof rustwalld linux-wallpaperengine mpvpaper) 2>/dev/null; \
+     kill $(pidof rustwalld linux-wallpaperengine mpvpaper) 2>/dev/null; true";
 
 /// Persists several `[wallpaper]` keys in the config file at
 /// `config_path`, preserving every other line. The new text is
@@ -1918,7 +1923,14 @@ mod tests {
             "{cmd}"
         );
         assert!(cmd.contains("--setenv=XDG_SESSION_TYPE=wayland"), "{cmd}");
-        assert!(cmd.contains("pidof linux-wallpaperengine"), "{cmd}");
+        assert!(cmd.contains("pidof rustwalld"), "{cmd}");
+        assert!(cmd.contains("'--gpu-scale'"), "{cmd}");
+        assert!(cmd.contains("'rustwalld'"), "{cmd}");
+        // Stop/pause paths must also reach a legacy engine instance.
+        assert!(
+            ENGINE_STOP_COMMAND.contains("pidof rustwalld linux-wallpaperengine"),
+            "{ENGINE_STOP_COMMAND}"
+        );
         assert!(!cmd.contains("pkill"), "{cmd}");
         let bare = engine_launch_command(Path::new("/ws/42"), &[]);
         assert!(bare.contains("--disable-mouse"), "{bare}");
@@ -1952,18 +1964,18 @@ mod tests {
             pick_target_unit(true, true, MPV_UNIT, MPV_UNIT_NEXT),
             MPV_UNIT
         );
-        let layers = "\t\tLayer 0x1: xywh: 0 0 1920 1080, a: 1, namespace: linux-wallpaperengine, pid: 4242\n\t\tLayer 0x2: xywh: 0 0 48 1080, a: 1, namespace: hyprrust, pid: 99\n\t\tLayer 0x3: xywh: 0 0 1920 1080, a: 1, namespace: mpvpaper, pid: 777\n";
-        assert!(layers_contain_pid(layers, 4242, "linux-wallpaperengine"));
-        assert!(!layers_contain_pid(layers, 424, "linux-wallpaperengine"));
-        assert!(!layers_contain_pid(layers, 99, "linux-wallpaperengine"));
+        let layers = "\t\tLayer 0x1: xywh: 0 0 1920 1080, a: 1, namespace: rustwalld, pid: 4242\n\t\tLayer 0x2: xywh: 0 0 48 1080, a: 1, namespace: hyprrust, pid: 99\n\t\tLayer 0x3: xywh: 0 0 1920 1080, a: 1, namespace: mpvpaper, pid: 777\n";
+        assert!(layers_contain_pid(layers, 4242, "rustwalld"));
+        assert!(!layers_contain_pid(layers, 424, "rustwalld"));
+        assert!(!layers_contain_pid(layers, 99, "rustwalld"));
         assert!(layers_contain_pid(layers, 777, "mpvpaper"));
-        assert!(!layers_contain_pid(layers, 777, "linux-wallpaperengine"));
-        let minrust_layers = "layer ns=hyprrust output=HDMI-A-1 layer=Overlay geo=0,0,48,1080 pid=99\nlayer ns=mpvpaper output=HDMI-A-1 layer=Bottom geo=0,0,1920,1080 pid=4242\nlayer ns=linux-wallpaperengine output=HDMI-A-1 layer=Bottom geo=0,0,1920,1080 pid=424\n";
+        assert!(!layers_contain_pid(layers, 777, "rustwalld"));
+        let minrust_layers = "layer ns=hyprrust output=HDMI-A-1 layer=Overlay geo=0,0,48,1080 pid=99\nlayer ns=mpvpaper output=HDMI-A-1 layer=Bottom geo=0,0,1920,1080 pid=4242\nlayer ns=rustwalld output=HDMI-A-1 layer=Bottom geo=0,0,1920,1080 pid=424\n";
         assert!(layers_query_contain(minrust_layers, 4242, "mpvpaper"));
         assert!(layers_query_contain(
             minrust_layers,
             424,
-            "linux-wallpaperengine"
+            "rustwalld"
         ));
         assert!(!layers_query_contain(minrust_layers, 424, "mpvpaper"));
         assert!(!layers_query_contain(minrust_layers, 99, "mpvpaper"));
@@ -1986,6 +1998,7 @@ mod tests {
                 "--disable-particles",
                 "--disable-parallax",
                 "--disable-mouse",
+                "--gpu-scale",
                 "--no-fullscreen-pause",
                 "--screen-root",
                 "HDMI-A-2",
