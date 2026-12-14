@@ -1,4 +1,4 @@
-//! Direct ARGB8888 drawing for the configurable bar and panel.
+//! Direct ARGB8888 drawing for the configurable bar.
 
 use crate::{
     config::{Color, Config, ModuleConfig, ModuleKind, TextStyle, Zone},
@@ -12,36 +12,6 @@ pub(crate) struct BarData<'a> {
     pub(crate) window_title: &'a str,
     pub(crate) window_class: &'a str,
     pub(crate) metrics: SystemMetrics,
-    pub(crate) bluetooth_on: Option<bool>,
-    pub(crate) notifications: u32,
-}
-
-/// Positions recorded while drawing, used for pointer hit testing.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct BarLayout {
-    /// Left and right edge of every rendered Bluetooth module.
-    pub(crate) bluetooth_boxes: Vec<(u32, u32)>,
-}
-
-impl BarLayout {
-    /// Returns true when bar-local `(x, y)` is over a Bluetooth module.
-    pub(crate) fn over_bluetooth(&self, x: f64, y: f64, bar_height: u32) -> bool {
-        y >= 0.0
-            && y < bar_height as f64
-            && self
-                .bluetooth_boxes
-                .iter()
-                .any(|(left, right)| x >= *left as f64 && x <= *right as f64)
-    }
-
-    pub(crate) fn bluetooth_trigger(&self) -> Option<u32> {
-        self.bluetooth_boxes.first().map(|(left, _)| *left)
-    }
-
-    /// True when at least one Bluetooth module was actually rendered.
-    pub(crate) fn has_bluetooth(&self) -> bool {
-        self.bluetooth_trigger().is_some()
-    }
 }
 
 /// One measured module before placement.
@@ -57,7 +27,7 @@ struct Run {
     family: Option<String>,
 }
 
-/// Paints the bar and returns the positions of interactive modules.
+/// Paints the bar.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_bar(
     pixels: &mut [u8],
@@ -67,7 +37,7 @@ pub(crate) fn draw_bar(
     config: &Config,
     data: &BarData<'_>,
     config_error: Option<&str>,
-) -> BarLayout {
+) {
     // A square, fully opaque background covers every pixel, so the clear is
     // only needed for rounded corners or transparency.
     let covers_all = config.bar.radius == 0
@@ -100,7 +70,7 @@ pub(crate) fn draw_bar(
             Color::new(255, 90, 90, 255),
             None,
         );
-        return BarLayout::default();
+        return;
     }
 
     let mut left = Vec::new();
@@ -123,8 +93,6 @@ pub(crate) fn draw_bar(
     place_zone(&mut center, Zone::Center, width, config.bar.padding);
     place_zone(&mut right, Zone::Right, width, config.bar.padding);
 
-    let mut layout = BarLayout::default();
-
     for run in left.iter().chain(center.iter()).chain(right.iter()) {
         if run.kind.is_separator() {
             let y = height.saturating_sub(run.height) / 2;
@@ -146,15 +114,7 @@ pub(crate) fn draw_bar(
             run.color,
             run.family.as_deref(),
         );
-
-        if run.kind == ModuleKind::Bluetooth {
-            layout
-                .bluetooth_boxes
-                .push((run.x, run.x.saturating_add(run.width)));
-        }
     }
-
-    layout
 }
 
 /// Measures one module and applies its template and truncation rules.
@@ -247,17 +207,6 @@ fn module_content(module: &ModuleConfig, data: &BarData<'_>) -> Option<String> {
         ModuleKind::Temp => metric(format, data.metrics.temp, module.hide_if_missing),
         ModuleKind::Storage => metric(format, data.metrics.storage, module.hide_if_missing),
         ModuleKind::Battery => metric(format, data.metrics.battery, module.hide_if_missing),
-        ModuleKind::Bluetooth => {
-            let state = match data.bluetooth_on {
-                Some(true) => "ON",
-                Some(false) => "OFF",
-                None => "--",
-            };
-            Some(fill(format, &[("state", state)]))
-        }
-        ModuleKind::Notifications => {
-            Some(fill(format, &[("count", &data.notifications.to_string())]))
-        }
         ModuleKind::Text => Some(transform_with(
             module,
             module.text.as_deref().unwrap_or(format),
@@ -381,106 +330,7 @@ fn draw_background(pixels: &mut [u8], width: u32, height: u32, config: &Config) 
     }
 }
 
-/// Paints the Bluetooth panel overlay into an ARGB8888 pixel slice.
-///
-/// The panel is a separate surface so the bar itself stays short. The
-/// `progress` value (0.0..1.0) controls the animated reveal height.
-pub(crate) fn draw_panel(
-    pixels: &mut [u8],
-    width: u32,
-    height: u32,
-    text: &mut TextRenderer,
-    progress: f32,
-    config: &Config,
-    devices: &[String],
-) {
-    // Clear first so a zero-progress frame is fully transparent. A fully open
-    // opaque panel already covers every pixel.
-    if !(progress >= 1.0 && config.panel.background.a == 255) {
-        pixels.fill(0);
-    }
-
-    let panel = &config.panel;
-    let style = config.font.style(None);
-    let line_height = style.line_height.ceil() as u32;
-    let visible_height = (height as f32 * progress) as u32;
-
-    fill_rect(
-        pixels,
-        width,
-        height,
-        0,
-        0,
-        width,
-        visible_height,
-        panel.background,
-    );
-
-    if progress <= 0.3 {
-        return;
-    }
-
-    let mut y = panel.padding_y;
-
-    if !panel.title.is_empty() {
-        text.draw(
-            pixels,
-            width,
-            height,
-            panel.padding_x,
-            y,
-            &panel.title,
-            style,
-            panel.title_color,
-            None,
-        );
-        y = y.saturating_add(line_height + panel.title_gap);
-    }
-
-    if progress <= 0.6 {
-        return;
-    }
-
-    let max_text_width = width.saturating_sub(2 * panel.padding_x);
-    if devices.is_empty() {
-        let label = text.fit(&panel.empty, max_text_width, style, None);
-        text.draw(
-            pixels,
-            width,
-            height,
-            panel.padding_x,
-            y,
-            &label,
-            style,
-            panel.muted_color,
-            None,
-        );
-        return;
-    }
-
-    for (index, device) in devices.iter().take(panel.max_rows).enumerate() {
-        let row_y = y + index as u32 * (line_height + panel.row_gap);
-        if row_y + line_height > visible_height {
-            break;
-        }
-
-        let raw = fill(&panel.format, &[("name", device)]);
-        let label = text.fit(&raw, max_text_width, style, None);
-        text.draw(
-            pixels,
-            width,
-            height,
-            panel.padding_x,
-            row_y,
-            &label,
-            style,
-            panel.item_color,
-            None,
-        );
-    }
-}
-
-/// Fills a rounded rectangle with a color, clipping to the buffer.
+#[allow(clippy::too_many_arguments)]
 fn fill_round_rect(
     pixels: &mut [u8],
     buffer_width: u32,
@@ -545,6 +395,7 @@ fn fill_round_rect(
 }
 
 /// Fills a rectangle with a color, clipping to the buffer.
+#[allow(clippy::too_many_arguments)]
 fn fill_rect(
     pixels: &mut [u8],
     buffer_width: u32,
@@ -565,7 +416,7 @@ fn fill_rect(
 
         if color.a == 255 {
             let pixel = [color.b, color.g, color.r, 255];
-            for destination in pixels[start..end].chunks_exact_mut(4) {
+            for destination in pixels[start..end].as_chunks_mut::<4>().0 {
                 destination.copy_from_slice(&pixel);
             }
         } else {
@@ -662,25 +513,6 @@ mod tests {
             fill("WS {name} {title}", &[("name", "3"), ("title", "EDITOR")]),
             "WS 3 EDITOR"
         );
-    }
-
-    #[test]
-    fn bluetooth_hit_box_checks_y_and_edges() {
-        let layout = BarLayout {
-            bluetooth_boxes: vec![(560, 620)],
-        };
-        assert!(layout.over_bluetooth(560.0, 4.0, 32));
-        assert!(layout.over_bluetooth(620.0, 31.0, 32));
-        assert!(!layout.over_bluetooth(621.0, 4.0, 32));
-        assert!(!layout.over_bluetooth(560.0, 32.0, 32));
-        assert_eq!(layout.bluetooth_trigger(), Some(560));
-    }
-
-    #[test]
-    fn empty_layout_rejects_bluetooth_hit_testing() {
-        let layout = BarLayout::default();
-        assert!(!layout.over_bluetooth(0.0, 0.0, 32));
-        assert_eq!(layout.bluetooth_trigger(), None);
     }
 
     #[test]

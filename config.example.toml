@@ -42,32 +42,11 @@ line_height = 24.0
 # 1..1000, matching CSS weights used by the font.
 weight = 600
 
-[panel]
-# below | above. The panel stays in the bar's reserved layer area.
-position = "below"
-offset_x = 0
-offset_y = 0
-padding_x = 12
-padding_y = 8
-min_width = 228
-max_width = 480
-max_rows = 4
-title = "BLUETOOTH DEVICES"
-empty = "NO DEVICES"
-# Device row template. {name} is the connected device name.
-format = "{name}"
-title_gap = 2
-row_gap = 2
-background = "#232830"
-title_color = "#c8d2dc"
-item_color = "#b4bec8"
-muted_color = "#8c96a0"
-
 # Modules render in file order inside their zone. Delete a block to hide it.
 # Common fields:
 #   zone          left | center | right
 #   type          workspace | window | clock | cpu | ram | temp | storage |
-#                 battery | bluetooth | notifications | text | separator
+#                 battery | text | separator
 #   format        template; available keys depend on the type
 #   color         #RGB, #RRGGBB, #RRGGBBAA, or "transparent"
 #   size          font size override
@@ -152,17 +131,3 @@ width = 1
 height = 20
 gap = 12
 color = "#414852"
-
-[[module]]
-zone = "right"
-type = "bluetooth"
-format = "BT {state}"
-gap = 4
-color = "#78c88c"
-
-[[module]]
-zone = "right"
-type = "notifications"
-format = "N {count}"
-gap = 8
-color = "#8cb4dc"

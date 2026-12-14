@@ -3,17 +3,18 @@
 [![CI](https://github.com/enderrust/hyprrust/actions/workflows/ci.yml/badge.svg)](https://github.com/enderrust/hyprrust/actions/workflows/ci.yml)
 
 A small, resource-conscious Wayland status bar for Hyprland. It uses a
-`zwlr_layer_surface_v1` layer surface, direct shared-memory rendering,
-`swash` for shaped text, and a single-threaded event loop. No GPU renderer or
-render thread. One TOML file controls geometry, typography,
-colors, module order, and the Bluetooth panel. A small Google Sans Flex subset
+`zwlr_layer_shell_v1` layer surface, direct shared-memory rendering,
+`swash` for shaped text, and a single-threaded event loop. No GPU renderer,
+no D-Bus, no shell features — just the bar: one TOML file controls geometry,
+typography, colors, and module order. A small Google Sans Flex subset
 is bundled in `assets/fonts/` and embedded in the binary.
 
-Hyprrust is an early prototype, but it is already usable as a daily bar. The
-project values idle cost over feature count: if something is not being used,
-it should not wake, poll, or hold memory.
+This branch is the **pure bar skeleton**: the starting point to build on.
+The full desktop shell built on top of it (notifications, tray, media,
+popups, wallpapers) lives on the `shell` branch.
 
-![Hyprrust bar with the Bluetooth panel open](assets/screenshot.png)
+Hyprrust values idle cost over feature count: if something is not being used,
+it should not wake, poll, or hold memory.
 
 ## Documentation
 
@@ -27,116 +28,31 @@ it should not wake, poll, or hold memory.
 ## Features
 
 - Configurable layer-shell bar with workspace, focused window, clock, CPU,
-  RAM, temperature, storage, battery, Bluetooth, and notification modules.
-- TOML geometry, typography, colors, module order, separators, and per-module
-  overrides.
-- Bluetooth panel with configurable title, rows, colors, and placement.
-- Live config reload; a broken file keeps the last good bar.
-- Event-driven Hyprland and D-Bus updates; no subprocesses for status.
-- Single shared-memory renderer with no GPU stack.
-- About `5.1MB` RSS, one idle thread, and no render loop while idle.
-
-## Source layout
-
-- `main.rs`: startup, config load, surface creation, teardown.
-- `config.rs`: TOML schema, defaults, color parsing, validation.
-- `runtime.rs`: event loop, periodic tick, config reload.
-- `state.rs`: shared runtime state and shutdown signal.
-- `wayland.rs`: registry, seat, pointer, layer, buffer dispatch.
-- `panel.rs`: Bluetooth panel size, placement, open/close transitions.
-- `render.rs`: frame commit gates and module data.
-- `draw.rs`: configurable bar and panel pixel drawing.
-- `text.rs`: swash shaping, styles, and raster cache.
-- `dbus.rs`: nonblocking session-bus monitor and system-bus BlueZ client.
-- `wire.rs`: minimal D-Bus message encoder and bounds-checked parser.
-- `metrics.rs`: clock, system metrics, Hyprland state.
-- `shm.rs`: shared-memory buffers.
-- `layout.rs`: protocol constants only.
-
-## Requirements
-
-- A compositor with `zwlr_layer_shell_v1` support, such as Hyprland.
-- Rust 1.89 or newer.
-- A D-Bus session bus and BlueZ on the system bus for notifications and
-  Bluetooth status.
-- Cargo dependencies `fontdb`, `swash`, `libc`, `serde`, `toml`,
-  `wayland-client`, and `wayland-protocols-wlr`. D-Bus is spoken directly over
-  the bus sockets; there is no D-Bus crate.
-- The bundled Google Sans Flex subset (`assets/fonts/`, SIL Open Font License).
-  System fallback fonts are scanned on demand for CJK and emoji titles.
-
-## Build and run from source
-
-```sh
-cargo build --release
-cargo run --release
-```
-
-Running from a terminal is only for development. For normal use, install the
-user service below.
-
-## Install as a user service
-
-The bar is a session application. A systemd user service starts it with the
-Hyprland session and stops it with the session.
-
-```sh
-git clone https://github.com/enderrust/hyprrust.git
-cd hyprrust
-cargo build --release
-install -Dm755 target/release/hyprrust ~/.local/bin/hyprrust
-install -Dm644 packaging/hyprrust.service ~/.config/systemd/user/hyprrust.service
-systemctl --user daemon-reload
-systemctl --user enable --now hyprrust.service
-```
-
-It starts now and on every graphical login. The unit is `PartOf` and
-`WantedBy=graphical-session.target`, has `Restart=on-failure`, and runs only
-when `WAYLAND_DISPLAY` exists.
-
-Useful commands:
-
-```sh
-systemctl --user status hyprrust.service
-systemctl --user restart hyprrust.service
-journalctl --user -u hyprrust.service -f
-```
-
-After changing the source, rebuild, reinstall, and restart:
-
-```sh
-cargo build --release
-install -Dm755 target/release/hyprrust ~/.local/bin/hyprrust
-systemctl --user restart hyprrust.service
-```
-
-Uninstall:
-
-```sh
-systemctl --user disable --now hyprrust.service
-rm ~/.local/bin/hyprrust ~/.config/systemd/user/hyprrust.service
-systemctl --user daemon-reload
-```
+  RAM, temperature, storage, and battery modules.
+- One TOML file with live reload: invalid edits are rejected and the last
+  working bar keeps running.
+- Single-threaded event loop: Wayland events, Hyprland IPC events, and a
+  once-per-second tick. No rendering unless content changed.
+- Bundled font subset, so plain Latin text never scans system fonts.
 
 ## Configuration
 
-Copy [`config.example.toml`](config.example.toml) to
-`~/.config/hyprrust/config.toml` and edit it. `$HYPRRUST_CONFIG` and
-`$XDG_CONFIG_HOME` are also honored. The full key reference is in
-[docs/configuration.md](docs/configuration.md).
+Copy `config.example.toml` to `~/.config/hyprrust/config.toml`
+(`$HYPRRUST_CONFIG`, `$XDG_CONFIG_HOME`, and `$HOME/.config` are honored in
+that order). The full key reference is in [docs/configuration.md](docs/configuration.md).
 
 The file is checked on every event-loop tick, once per second with the default
-modules. Valid edits apply live, including bar
-size, edge, alignment, font, colors, module order, and panel layout. An invalid
-file is rejected: the last good bar keeps running and a centered
-`CONFIG ERROR` message appears until the file is fixed. Changing `bar.layer` needs a
-restart because the protocol layer is fixed when the surface is created.
+modules. Valid edits apply live, including bar size, edge, alignment, font,
+colors, and module order. An invalid file is rejected: the last good bar keeps
+running and a centered `CONFIG ERROR` message appears until the file is fixed.
+Changing `bar.layer` needs a restart because the protocol layer is fixed when
+the surface is created.
 
 Modules are `[[module]]` blocks. Their file order is render order inside the
 `left`, `center`, and `right` zones. Available types are `workspace`, `window`,
-`clock`, `cpu`, `ram`, `temp`, `storage`, `battery`, `bluetooth`,
-`notifications`, `text`, and `separator`. Each accepts its own `format`,
-`color`, `size`, `weight`, `max_width`, `gap`, and `hide_if_missing`.
+`clock`, `cpu`, `ram`, `temp`, `storage`, `battery`, `text`, and `separator`.
+Each accepts its own `format`, `color`, `size`, `weight`, `max_width`, `gap`,
+and `hide_if_missing`.
 
 ## Layout
 
@@ -146,10 +62,7 @@ The defaults reproduce the original bar:
   top margin and 16px corner radius.
 - The exclusive zone is `38` pixels (`32 + 6`), so tiled windows start below
   the pill instead of under it.
-- The Bluetooth panel is a separate `Overlay` layer surface. Its height grows
-  with the visible rows and its width follows the longest label, capped by
-  `panel.max_width`.
-- Both surfaces are transparent outside the drawn shapes.
+- The surface is transparent outside the drawn shape.
 - The bar uses the `Overlay` layer by default because the `Top` layer was
   click-through on the tested Hyprland version.
 
@@ -173,11 +86,6 @@ The default modules, all configurable:
     supplies with `type=Battery` and `scope=System` count, so peripheral
     batteries are ignored. The slot is omitted on a desktop without a system
     battery.
-- Far right: Bluetooth status (`BT ON`, `BT OFF`, or `BT --`) and notification
-  count (`N 0`, `N 1`, etc.).
-- Hover or click the rendered Bluetooth module to reveal connected device
-  names. The panel follows that module when the layout changes; hiding all
-  Bluetooth modules also hides the panel trigger.
 
 All values are sampled once per wall-clock second. The first tick is aligned to
 the next second boundary so the clock does not drift from startup. CPU shows
@@ -195,56 +103,44 @@ that cannot be read also shows `--` and never stops the bar.
 | Temperature | `/sys/class/thermal` | a few small file reads |
 | Storage | `libc::statvfs("/")` | one syscall |
 | Battery | `/sys/class/power_supply` | a few small file reads |
-| Bluetooth | BlueZ `GetManagedObjects` on the system bus | one call, then event-driven updates |
-| Bluetooth devices | BlueZ `Device1.Connected` objects | included in the same snapshot |
-| Notifications | new `org.freedesktop.Notifications.Notify` calls on the session bus | event-driven D-Bus monitor, no subprocess |
 
-No process is spawned for workspace, metrics, Bluetooth, or notifications.
-`hyprctl`, `bluetoothctl`, and `dbus-monitor` are not required while running;
-the code talks to Hyprland's existing Unix socket and to D-Bus directly.
-Outside Hyprland the left label falls back to `WS ?`.
+No process is spawned for workspace or metrics while running; `hyprctl` is not
+required. Outside Hyprland the left label falls back to `WS ?`.
 
 ## How it works
 
 1. **Load config.** `main` reads TOML from the first configured path, or uses
    defaults, then validates and resolves colors and the optional font file.
-2. **Connect and discover.** It connects to the Wayland display, binds
-   `wl_compositor`, `wl_shm`, `wl_seat`, and `zwlr_layer_shell_v1`, and verifies
-   that the compositor advertises `ARGB8888`.
+2. **Connect and discover.** It connects to the Wayland display (retrying in
+   process while absent), binds `wl_compositor`, `wl_shm`, and
+   `zwlr_layer_shell_v1`, and verifies that the compositor advertises
+   `ARGB8888`.
 3. **Create the bar surface.** It creates a `wl_surface`, gives it a
    `zwlr_layer_surface_v1` role, and applies configured size, anchor, margins,
    layer, and exclusive zone.
-4. **Create the panel surface.** A second `Overlay` layer surface is created
-   and aligned with the first rendered Bluetooth module. It starts with the
-   size needed for its text and is resized when the device list or config
-   changes.
-5. **Configure.** Each layer-shell handler acknowledges the serial, checks for
+4. **Configure.** The layer-shell handler acknowledges the serial, checks for
    a nonzero size, and allocates or replaces its shared-memory buffer.
-6. **Event loop.** Each iteration dispatches pending Wayland events, checks the
-   config modification time, advances the clock, metrics, and the cached
-   Bluetooth snapshot on the tick, and picks up workspace updates from the
-   Hyprland event socket. It redraws only when content changed, flushes
-   requests, and polls the Wayland fd, both bus fds, and the Hyprland event fd
-   until the next event or tick. Notification, BlueZ, and workspace traffic is
-   read nonblocking on the main thread, bounded per wake.
-7. **Render.** `draw_bar` resolves configured modules, measures them, places
-   the three zones, paints text and separators, and records Bluetooth hit
-   boxes. `draw_panel` paints configured rows. `maybe_render` attaches each
-   buffer, damages the surface, and commits only when the compositor released
-   the previous frame.
-8. **Shut down.** `SIGTERM` and `SIGINT` set a flag, the loop exits normally,
+5. **Event loop.** Each iteration dispatches pending Wayland events, checks the
+   config modification time, advances the clock and metrics on the tick, and
+   picks up workspace updates from the Hyprland event socket. It redraws only
+   when content changed, flushes requests, and polls the Wayland fd and the
+   Hyprland event fd until the next event or tick.
+6. **Render.** `draw_bar` resolves configured modules, measures them, places
+   the three zones, and paints text and separators. `maybe_render` attaches
+   the buffer, damages the surface, and commits only when the compositor
+   released the previous frame.
+7. **Shut down.** `SIGTERM` and `SIGINT` set a flag, the loop exits normally,
    surfaces and buffers are destroyed, and the final requests are flushed
    before exit.
 
 ## Idle behavior
 
 - No continuous rendering. The clock causes at most one redraw per second.
-- The loop sleeps in `poll` until a Wayland event, a D-Bus message, or the next
-  tick. Notifications and relevant BlueZ property changes wake it directly.
+- The loop sleeps in `poll` until a Wayland event, a Hyprland IPC event, or
+  the next tick.
 - Local benchmark on the tested machine: a 1.9MB stripped release binary,
   about 5.1MB idle RSS, and one idle thread. A CJK or emoji title scans system
-  fonts once and raises RSS further for the rest of the process. CPU ticks per
-  minute were not re-measured after these changes.
+  fonts once and raises RSS further for the rest of the process.
 
 ## Tests
 
@@ -258,29 +154,19 @@ CI runs the same checks on every push and pull request.
 
 Tests cover config defaults, the example file, partial overrides, unknown
 fields, color parsing, value clamping, per-module style, module placement,
-template filling, Bluetooth hit boxes, measured panel sizing, `/proc/meminfo`
-parsing, percentage rounding, CPU deltas, targeted JSON string extraction,
-Unicode label cleaning, Hyprland event application, clock formatting,
-notification `replaces_id` parsing, text blending and clipping, BlueZ object
-parsing, the D-Bus wire codec against captured reference messages, truncated
-and hostile input, and split-message reassembly. One ignored test drives the
-client against a private `dbus-daemon`; see `src/dbus.rs`.
+template filling, text blending and clipping, `/proc/meminfo` parsing,
+percentage rounding, CPU deltas, targeted JSON string extraction, Unicode
+label cleaning, Hyprland event application, and clock formatting.
 
 ## Current limitations
 
 - One output only; multi-output per-bar handling is not implemented.
 - No HiDPI buffer scale.
-- Notification count watches new `org.freedesktop.Notifications.Notify` method
-  calls in D-Bus monitor mode. Calls with a non-zero `replaces_id` update an
-  existing notification and are not counted. Expiry and dismissal are not
-  tracked, so the count is a session total, not an unread count.
-- Bluetooth hover is currently a debug behavior. Click and hover share the
-  same open state.
 - Battery expects a system-scope battery; device-scope batteries such as a
   wireless mouse are ignored.
 - Window titles are capped at 64 characters, then truncated to a module's
   `max_width` when one is set.
-- The bundled font is a 91KB Latin subset at weight 600. A glyph outside it
+- The bundled font is a Latin subset at weight 600. A glyph outside it
   scans system fonts once, which covers CJK and emoji but adds roughly 4.5MB
   RSS for the rest of the process. The raster and fitted-label caches are
   capped by entry count and cleared periodically, not LRU-bounded.
@@ -288,18 +174,12 @@ client against a private `dbus-daemon`; see `src/dbus.rs`.
   `skrifa`/`read-fonts`. Both readers stay in the binary because each library
   exposes a different part of the font pipeline.
 - One thread runs at idle: the main event loop.
-  D-Bus is handled by a purpose-built client in `wire.rs`/`dbus.rs`. It supports
-  only SASL EXTERNAL over Unix sockets and the handful of calls the bar needs;
-  it is tested against reference messages captured from libdbus, sd-bus and
-  dbus-daemon, plus a hostile-input test, but it is not a general D-Bus library.
 - Font discovery no longer reads `fonts.conf`, so extra font directories added
   there are not scanned. The standard font directories still are.
 - A clock change reshapes bar text. Measured cost stays about 5 CPU ticks per
   minute with the default seconds clock.
 - The JSON lookup is targeted, not a full parser.
 - Clock uses local time.
-- Bluetooth and notifications need a running session bus; Bluetooth also needs
-  BlueZ on the system bus.
 
 ## License
 

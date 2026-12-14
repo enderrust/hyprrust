@@ -3,12 +3,11 @@
 use std::error::Error;
 
 use crate::{
-    draw::{BarData, draw_bar, draw_panel},
-    panel::{resize_panel, set_panel_open, update_panel_margin},
+    draw::{BarData, draw_bar},
     state::State,
 };
 
-/// Draws and commits the bar and, when configured, the Bluetooth panel overlay.
+/// Draws and commits the bar frame.
 ///
 /// This gate prevents drawing into a buffer the compositor still displays.
 /// After a commit the buffer is marked busy until `wl_buffer::Release` arrives.
@@ -26,11 +25,9 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             window_title: &state.window_title,
             window_class: &state.window_class,
             metrics: state.metrics,
-            bluetooth_on: state.bluetooth_on,
-            notifications: state.notifications,
         };
 
-        let layout = draw_bar(
+        draw_bar(
             buffer.mapping.bytes_mut(),
             buffer.width,
             buffer.height,
@@ -44,54 +41,6 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         surface.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
         surface.commit();
         state.buffer_released = false;
-
-        let trigger = layout.bluetooth_trigger();
-        state.bar_layout = layout;
-
-        // A config reload can remove the only Bluetooth module.
-        if state.panel_open && !state.bar_layout.has_bluetooth() {
-            set_panel_open(state, false);
-        }
-
-        // The panel follows the rendered Bluetooth module, not a fixed x.
-        if state.panel_trigger_x != trigger {
-            state.panel_trigger_x = trigger;
-            update_panel_margin(state);
-            if state.panel_open {
-                resize_panel(state);
-            }
-        }
-    }
-
-    if state.panel_released
-        && state.panel_configured
-        && let Some(surface) = state.panel_surface.as_ref()
-        && let Some(buffer) = state.panel_buffer.as_mut()
-    {
-        // Always redraw, even at zero progress: `draw_panel` clears the buffer
-        // first, so a closed panel leaves a fully transparent frame attached.
-        // A closed panel also takes no input, so it cannot swallow clicks.
-        let input_region = if state.panel_progress > 0.0 {
-            None
-        } else {
-            state.panel_input_region.as_ref()
-        };
-        surface.set_input_region(input_region);
-
-        draw_panel(
-            buffer.mapping.bytes_mut(),
-            buffer.width,
-            buffer.height,
-            &mut state.text,
-            state.panel_progress,
-            &state.config,
-            &state.bluetooth_devices,
-        );
-
-        surface.attach(Some(&buffer.proxy), 0, 0);
-        surface.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
-        surface.commit();
-        state.panel_released = false;
     }
 
     state.dirty = false;

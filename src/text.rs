@@ -42,6 +42,8 @@ const MAX_GLYPHS: usize = 4096;
 /// Upper bound for fitted labels.
 const MAX_FITS: usize = 512;
 
+type FitKey = (u64, u32, u32, u16, Option<u64>);
+
 /// One font face kept alive by shared bytes.
 #[derive(Clone)]
 struct Face {
@@ -83,7 +85,7 @@ pub struct TextRenderer {
     /// Fitted strings keyed by a text hash, maximum width, size, and weight.
     /// The value keeps the source text so a hash collision cannot return the
     /// wrong label.
-    fits: HashMap<(u64, u32, u32, u16, Option<u64>), (String, String)>,
+    fits: HashMap<FitKey, (String, String)>,
 }
 
 impl TextRenderer {
@@ -193,6 +195,7 @@ impl TextRenderer {
     ///
     /// The callback writes one blended pixel at a time, matching the direct
     /// ARGB8888 renderer. Out-of-bounds pixels are clipped.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         pixels: &mut [u8],
@@ -259,7 +262,7 @@ impl TextRenderer {
         }
 
         self.draws += 1;
-        if self.draws % CACHE_RESET_DRAWS == 0 {
+        if self.draws.is_multiple_of(CACHE_RESET_DRAWS) {
             self.glyphs.clear();
             self.glyphs.shrink_to_fit();
             self.fits.clear();

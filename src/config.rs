@@ -1,4 +1,4 @@
-//! TOML configuration for bar geometry, typography, modules, and panel.
+//! TOML configuration for bar geometry, typography, and modules.
 //!
 //! Values are parsed once and reused every frame. A missing file yields the
 //! built-in defaults; an invalid file returns an error so the caller can keep
@@ -53,15 +53,6 @@ pub enum Zone {
     Right,
 }
 
-/// Panel side relative to the bar.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum PanelPosition {
-    #[default]
-    Below,
-    Above,
-}
-
 /// Built-in module kinds.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -74,8 +65,6 @@ pub enum ModuleKind {
     Temp,
     Storage,
     Battery,
-    Bluetooth,
-    Notifications,
     #[default]
     Text,
     Separator,
@@ -92,8 +81,6 @@ impl ModuleKind {
             Self::Temp => "T{value}",
             Self::Storage => "S{value}",
             Self::Battery => "B{value}",
-            Self::Bluetooth => "BT {state}",
-            Self::Notifications => "N {count}",
             Self::Text => "",
             Self::Separator => "",
         }
@@ -106,8 +93,6 @@ impl ModuleKind {
             Self::Cpu | Self::Ram | Self::Temp | Self::Storage | Self::Battery => {
                 Color::new(150, 160, 172, 255)
             }
-            Self::Bluetooth => Color::new(120, 200, 140, 255),
-            Self::Notifications => Color::new(140, 180, 220, 255),
             Self::Separator => Color::new(65, 72, 82, 255),
         }
     }
@@ -295,54 +280,6 @@ pub struct TextStyle {
     pub weight: u16,
 }
 
-/// Bluetooth panel size, content, and colors.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub struct PanelConfig {
-    pub position: PanelPosition,
-    pub offset_x: i32,
-    pub offset_y: i32,
-    pub padding_x: u32,
-    pub padding_y: u32,
-    pub min_width: u32,
-    pub max_width: u32,
-    pub max_rows: usize,
-    pub title: String,
-    pub empty: String,
-    /// Device row template; `{name}` is replaced with the device name.
-    pub format: String,
-    pub title_gap: u32,
-    pub row_gap: u32,
-    pub background: Color,
-    pub title_color: Color,
-    pub item_color: Color,
-    pub muted_color: Color,
-}
-
-impl Default for PanelConfig {
-    fn default() -> Self {
-        Self {
-            position: PanelPosition::Below,
-            offset_x: 0,
-            offset_y: 0,
-            padding_x: 12,
-            padding_y: 8,
-            min_width: 228,
-            max_width: 480,
-            max_rows: 4,
-            title: "BLUETOOTH DEVICES".to_string(),
-            empty: "NO DEVICES".to_string(),
-            format: "{name}".to_string(),
-            title_gap: 2,
-            row_gap: 2,
-            background: Color::new(35, 40, 48, 255),
-            title_color: Color::new(200, 210, 220, 255),
-            item_color: Color::new(180, 190, 200, 255),
-            muted_color: Color::new(140, 150, 160, 255),
-        }
-    }
-}
-
 /// One bar module. Order in the file is render order inside its zone.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -412,7 +349,6 @@ impl ModuleConfig {
 pub struct Config {
     pub bar: BarConfig,
     pub font: FontConfig,
-    pub panel: PanelConfig,
     #[serde(rename = "module", default = "default_modules")]
     pub modules: Vec<ModuleConfig>,
 }
@@ -422,7 +358,6 @@ impl Default for Config {
         Self {
             bar: BarConfig::default(),
             font: FontConfig::default(),
-            panel: PanelConfig::default(),
             modules: default_modules(),
         }
     }
@@ -471,14 +406,6 @@ fn default_modules() -> Vec<ModuleConfig> {
     separator.gap = Some(12);
     modules.push(separator);
 
-    let mut bluetooth = ModuleConfig::new(Zone::Right, ModuleKind::Bluetooth);
-    bluetooth.gap = Some(4);
-    modules.push(bluetooth);
-
-    let mut notifications = ModuleConfig::new(Zone::Right, ModuleKind::Notifications);
-    notifications.gap = Some(8);
-    modules.push(notifications);
-
     modules
 }
 
@@ -508,13 +435,6 @@ impl Config {
         {
             return Err(format!("font.path does not exist: {}", path.display()));
         }
-
-        self.panel.padding_x = self.panel.padding_x.min(2048);
-        self.panel.padding_y = self.panel.padding_y.min(2048);
-        self.panel.min_width = self.panel.min_width.clamp(1, 8192);
-        self.panel.max_width = self.panel.max_width.clamp(self.panel.min_width, 8192);
-        self.panel.max_rows = self.panel.max_rows.clamp(1, 64);
-        self.panel.max_width = self.panel.max_width.max(self.panel.min_width);
 
         if self.modules.len() > 256 {
             return Err("too many modules (maximum 256)".to_string());
@@ -616,7 +536,6 @@ mod tests {
         assert_eq!(config.bar.width, 1000);
         assert_eq!(config.bar.height, 32);
         assert_eq!(config.font.size, 20.0);
-        assert_eq!(config.panel.max_rows, 4);
         assert!(config.modules.iter().any(|m| m.kind == ModuleKind::Clock));
     }
 

@@ -1,25 +1,17 @@
-//! Wayland registry, seat, pointer, layer-surface, and buffer dispatch.
+//! Wayland registry, layer-surface, and buffer dispatch.
 
-use std::{
-    error::Error,
-    time::{Duration, Instant},
-};
+use std::error::Error;
 
 use wayland_client::{
     Connection, Dispatch, QueueHandle, WEnum, delegate_noop,
-    protocol::{
-        wl_buffer, wl_compositor, wl_output, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm,
-        wl_shm_pool, wl_surface,
-    },
+    protocol::{wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface},
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 use crate::{
     config::{BarAlign, BarPosition, Config, LayerSetting},
-    layout::BTN_LEFT,
-    panel::set_panel_open,
     shm::{ShmBuffer, create_shm_buffer},
-    state::{BarRole, PanelRole, State},
+    state::{BarRole, State},
 };
 
 /// Binds the globals Hyprrust needs as the registry advertises them.
@@ -44,12 +36,6 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 }
                 "wl_shm" if state.shm.is_none() => {
                     state.shm = Some(registry.bind(name, 1, qh, ()));
-                }
-                "wl_seat" if state.seat.is_none() => {
-                    state.seat = Some(registry.bind(name, version.min(1), qh, ()));
-                }
-                "wl_output" if state.output.is_none() => {
-                    state.output = Some(registry.bind(name, version.min(3), qh, ()));
                 }
                 "zwlr_layer_shell_v1" if state.layer_shell.is_none() => {
                     state.layer_shell = Some(registry.bind(name, version.min(1), qh, ()));
@@ -78,132 +64,6 @@ impl Dispatch<wl_shm::WlShm, ()> for State {
     }
 }
 
-/// Records the output width used to align the panel with the bar.
-impl Dispatch<wl_output::WlOutput, ()> for State {
-    fn event(
-        state: &mut Self,
-        _: &wl_output::WlOutput,
-        event: wl_output::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wl_output::Event::Mode { flags, width, .. } = event
-            && let WEnum::Value(flags) = flags
-            && flags.contains(wl_output::Mode::Current)
-        {
-            state.output_width = width;
-            crate::panel::update_panel_margin(state);
-        }
-    }
-}
-
-/// Creates the pointer object when the seat advertises pointer capability.
-impl Dispatch<wl_seat::WlSeat, ()> for State {
-    fn event(
-        state: &mut Self,
-        seat: &wl_seat::WlSeat,
-        event: wl_seat::Event,
-        _: &(),
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        if let wl_seat::Event::Capabilities { capabilities } = event {
-            let WEnum::Value(capabilities) = capabilities else {
-                return;
-            };
-            if capabilities.contains(wl_seat::Capability::Pointer) && state.pointer.is_none() {
-                state.pointer = Some(seat.get_pointer(qh, ()));
-            }
-        }
-    }
-}
-/// Tracks pointer motion and button clicks for the Bluetooth panel.
-impl Dispatch<wl_pointer::WlPointer, ()> for State {
-    fn event(
-        state: &mut Self,
-        _: &wl_pointer::WlPointer,
-        event: wl_pointer::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match event {
-            wl_pointer::Event::Button {
-                button,
-                state: button_state,
-                ..
-            } => {
-                if button == BTN_LEFT
-                    && button_state == WEnum::Value(wl_pointer::ButtonState::Pressed)
-                    && state.pointer_on_bar
-                    && state.bar_layout.over_bluetooth(
-                        state.pointer_x,
-                        state.pointer_y,
-                        state.config.bar.height,
-                    )
-                {
-                    let open = !state.panel_open;
-                    if !open {
-                        // Keep hover from reopening what the click just closed.
-                        state.hover_suppressed = true;
-                    }
-                    set_panel_open(state, open);
-                }
-            }
-            wl_pointer::Event::Enter { surface, .. } => {
-                state.pointer_on_bar = state.surface.as_ref() == Some(&surface);
-                state.pointer_on_panel = state.panel_surface.as_ref() == Some(&surface);
-                // Entering the bar or panel cancels a pending leave-close so the
-                // pointer can travel between them.
-                state.panel_close_deadline = None;
-            }
-            wl_pointer::Event::Motion {
-                surface_x,
-                surface_y,
-                ..
-            } => {
-                state.pointer_x = surface_x;
-                state.pointer_y = surface_y;
-
-                // Motion over the panel must not apply bar-local hit testing.
-                if state.pointer_on_bar {
-                    if state.bar_layout.over_bluetooth(
-                        surface_x,
-                        surface_y,
-                        state.config.bar.height,
-                    ) {
-                        if !state.hover_suppressed {
-                            state.panel_close_deadline = None;
-                            set_panel_open(state, true);
-                        }
-                    } else {
-                        state.hover_suppressed = false;
-                        if state.panel_open && state.panel_close_deadline.is_none() {
-                            // Let the pointer cross the gap from the bar to the panel.
-                            state.panel_close_deadline =
-                                Some(Instant::now() + Duration::from_millis(180));
-                        }
-                    }
-                }
-            }
-            wl_pointer::Event::Leave { surface, .. } => {
-                if state.surface.as_ref() == Some(&surface) {
-                    state.pointer_on_bar = false;
-                    state.hover_suppressed = false;
-                }
-                if state.panel_surface.as_ref() == Some(&surface) {
-                    state.pointer_on_panel = false;
-                }
-                if state.panel_open && !state.pointer_on_bar && !state.pointer_on_panel {
-                    // Give the pointer time to reach the other surface.
-                    state.panel_close_deadline = Some(Instant::now() + Duration::from_millis(180));
-                }
-            }
-            _ => {}
-        }
-    }
-}
 /// Handles configure and close events for the bar's layer surface.
 impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, BarRole> for State {
     fn event(
@@ -263,67 +123,7 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, BarRole> for State {
     }
 }
 
-/// Handles configure and close events for the panel's overlay layer surface.
-impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, PanelRole> for State {
-    fn event(
-        state: &mut Self,
-        layer_surface: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
-        event: zwlr_layer_surface_v1::Event,
-        _: &PanelRole,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        match event {
-            zwlr_layer_surface_v1::Event::Configure {
-                serial,
-                width,
-                height,
-            } => {
-                layer_surface.ack_configure(serial);
-
-                if width == 0 || height == 0 {
-                    return;
-                }
-
-                let needs_buffer = state
-                    .panel_buffer
-                    .as_ref()
-                    .is_none_or(|buffer| buffer.width != width || buffer.height != height);
-
-                if needs_buffer {
-                    // Hyprland sends an initial full-size configure before the
-                    // requested size, so replace the buffer instead of keeping it.
-                    if let Some(old) = state.panel_buffer.take() {
-                        old.proxy.destroy();
-                    }
-
-                    // `create_buffer` borrows `state` immutably; the take above
-                    // released the mutable borrow of the buffer field.
-                    match create_buffer(state, width, height, qh, PanelRole) {
-                        Ok(buffer) => {
-                            state.panel_buffer = Some(buffer);
-                            state.panel_released = true;
-                        }
-                        Err(error) => {
-                            eprintln!("Panel buffer creation failed: {error}");
-                            state.running = false;
-                            return;
-                        }
-                    }
-                }
-
-                state.panel_configured = true;
-                state.dirty = true;
-            }
-            zwlr_layer_surface_v1::Event::Closed => {
-                state.panel_configured = false;
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Marks a released buffer reusable, for either the bar or the panel.
+/// Marks a released buffer reusable.
 impl Dispatch<wl_buffer::WlBuffer, BarRole> for State {
     fn event(
         state: &mut Self,
@@ -336,70 +136,6 @@ impl Dispatch<wl_buffer::WlBuffer, BarRole> for State {
         if let wl_buffer::Event::Release = event {
             state.buffer_released = true;
         }
-    }
-}
-
-/// Marks the panel buffer reusable when the compositor releases it.
-impl Dispatch<wl_buffer::WlBuffer, PanelRole> for State {
-    fn event(
-        state: &mut Self,
-        _: &wl_buffer::WlBuffer,
-        event: wl_buffer::Event,
-        _: &PanelRole,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wl_buffer::Event::Release = event {
-            state.panel_released = true;
-        }
-    }
-}
-
-/// Reads session-bus traffic and adds newly seen notifications to the count.
-pub fn pump_session_bus(state: &mut State) {
-    let Some(monitor) = state.dbus_monitor.as_mut() else {
-        return;
-    };
-
-    let count = monitor.pump_session();
-    if count > 0 {
-        state.notifications = state.notifications.saturating_add(count);
-        state.dirty = true;
-    }
-}
-
-/// Reads system-bus traffic and applies a changed BlueZ snapshot.
-pub fn pump_system_bus(state: &mut State) {
-    let Some(monitor) = state.dbus_monitor.as_mut() else {
-        return;
-    };
-
-    if monitor.pump_system() {
-        sync_bluetooth(state);
-    }
-}
-
-/// Copies the latest BlueZ snapshot into the bar state.
-pub fn sync_bluetooth(state: &mut State) {
-    let Some(snapshot) = state
-        .dbus_monitor
-        .as_ref()
-        .map(crate::dbus::DbusMonitor::bluetooth_snapshot)
-    else {
-        return;
-    };
-
-    if snapshot.powered == state.bluetooth_on && snapshot.devices == state.bluetooth_devices {
-        return;
-    }
-
-    let devices_changed = snapshot.devices != state.bluetooth_devices;
-    state.bluetooth_on = snapshot.powered;
-    state.bluetooth_devices = snapshot.devices;
-    state.dirty = true;
-
-    if devices_changed && state.panel_open {
-        crate::panel::resize_panel(state);
     }
 }
 
@@ -492,7 +228,6 @@ where
 }
 
 delegate_noop!(State: ignore wl_compositor::WlCompositor);
-delegate_noop!(State: ignore wl_region::WlRegion);
 delegate_noop!(State: ignore wl_surface::WlSurface);
 delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(State: ignore zwlr_layer_shell_v1::ZwlrLayerShellV1);
