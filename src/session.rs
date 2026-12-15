@@ -96,7 +96,7 @@ impl DbusMonitor {
                     self.reply(
                         message,
                         "ssss",
-                        wire::body_string_array(&["Hyprrust", "enderrust", "1.0", "1.2"]),
+                        wire::body_four_strings(&["Hyprrust", "enderrust", "1.0", "1.2"]),
                     );
                     false
                 }
