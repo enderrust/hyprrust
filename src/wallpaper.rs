@@ -1037,7 +1037,11 @@ fn mpvpaper_argv(target: &Path, outputs: &[String]) -> Vec<String> {
     };
     vec![
         "-o".to_string(),
-        "no-audio loop-file=inf".to_string(),
+        // hwdec=vaapi + vo=gpu-next measured on UHD 730 with a 4K
+        // wallpaper: 212 MB / ~3% CPU, vs 552 MB / ~130% with the
+        // default VO (dmabuf feedback path). The remaining ~210 MB
+        // is the irreducible 4K decode surface pool.
+        "no-audio loop-file=inf hwdec=vaapi vo=gpu-next".to_string(),
         output,
         target.display().to_string(),
     ]
@@ -1981,14 +1985,14 @@ mod tests {
         assert!(!layers_query_contain(minrust_layers, 99, "mpvpaper"));
         assert_eq!(
             mpvpaper_argv(Path::new("/v/clip.mp4"), &["HDMI-A-2".to_string()]),
-            vec!["-o", "no-audio loop-file=inf", "HDMI-A-2", "/v/clip.mp4"]
+            vec!["-o", "no-audio loop-file=inf hwdec=vaapi vo=gpu-next", "HDMI-A-2", "/v/clip.mp4"]
         );
         assert_eq!(
             mpvpaper_argv(
                 Path::new("/v/clip.mp4"),
                 &["HDMI-A-2".to_string(), "DP-1".to_string()]
             ),
-            vec!["-o", "no-audio loop-file=inf", "ALL", "/v/clip.mp4"]
+            vec!["-o", "no-audio loop-file=inf hwdec=vaapi vo=gpu-next", "ALL", "/v/clip.mp4"]
         );
         let argv = engine_argv(Path::new("/ws/42"), &["HDMI-A-2".to_string()]);
         assert_eq!(
