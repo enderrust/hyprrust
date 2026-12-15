@@ -425,12 +425,13 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         } else {
             None
         };
+        let eased_progress = crate::panel::ease_progress(state.panel.panel_progress, &panel.easing);
         draw_panel(
             buffer.mapping.bytes_mut(),
             buffer.width,
             buffer.height,
             &mut state.text,
-            state.panel.panel_progress,
+            eased_progress,
             &state.config,
             panel,
             rows,
@@ -477,6 +478,16 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             None,
             &[],
         );
+        // Entrance fade: scale every premultiplied channel by the
+        // eased progress (<= ~100k pixels for a few frames).
+        let fade = crate::panel::transient_progress(state, std::time::Instant::now());
+        if fade < 1.0 {
+            for px in buffer.mapping.bytes_mut().as_chunks_mut::<4>().0 {
+                for c in px.iter_mut() {
+                    *c = (*c as f32 * fade).round() as u8;
+                }
+            }
+        }
         surface.set_buffer_scale(scale.round() as i32);
         surface.attach(Some(&buffer.proxy), 0, 0);
         surface.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- Panel reveal and toast/OSD entrances now animate with an easing
+  curve (new `[panel]`/`[[popup]]` key `easing`: `linear`,
+  `ease-out` default, `ease-in`, `ease-in-out`): panels ease their
+  reveal clip; toasts/OSDs slide down and fade in over `animation_ms`.
+  `animation_ms = 0` disables all of it (instant).
+
 - Fix: `GetServerInformation` replies are now encoded as `ssss`
   (four separate strings). The previous array-encoded body did not
   match the signature, so dbus-broker dropped the session connection
