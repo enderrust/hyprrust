@@ -108,6 +108,18 @@ pub(crate) fn body_two_strings(first: &str, second: &str) -> Vec<u8> {
     body
 }
 
+/// Body for four strings (`ssss`, e.g. GetServerInformation), built
+/// in one buffer so every string stays 4-aligned. (The array helper
+/// must not be used here: it writes a length prefix, and the broker
+/// drops peers whose reply body does not match the signature.)
+pub(crate) fn body_four_strings(values: &[&str; 4]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for value in values {
+        put_string(&mut body, value);
+    }
+    body
+}
+
 /// Body for `Properties.Set(interface, property, bool_value)` (`ssv`).
 pub(crate) fn body_set_bool(interface: &str, property: &str, value: bool) -> Vec<u8> {
     let mut body = Vec::new();
@@ -1121,6 +1133,19 @@ mod tests {
         let mut r = Reader::new(&body, false);
         assert_eq!(r.string(), Some("org.kde.StatusNotifierWatcher"));
         assert_eq!(r.string(), Some("RegisteredStatusNotifierItems"));
+    }
+
+    #[test]
+    fn body_four_strings_roundtrips_as_ssss() {
+        // GetServerInformation is `ssss`: four separate strings with
+        // no array length prefix (an array-encoded body here made
+        // dbus-broker drop our connection mid-Notify).
+        let body = body_four_strings(&["Hyprrust", "enderrust", "1.0", "1.2"]);
+        let mut r = Reader::new(&body, false);
+        assert_eq!(r.string(), Some("Hyprrust"));
+        assert_eq!(r.string(), Some("enderrust"));
+        assert_eq!(r.string(), Some("1.0"));
+        assert_eq!(r.string(), Some("1.2"));
     }
 
     #[test]
