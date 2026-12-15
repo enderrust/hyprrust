@@ -922,6 +922,10 @@ pub(crate) fn scan_animated_workshop(root: &Path) -> Vec<WallpaperEntry> {
                 .filter(|p| p.is_file())
                 .or_else(|| find_media_file(&dir));
             if let Some(media) = media {
+                // Prefer a `<stem>.1080p.<ext>` sibling when present:
+                // on a 1080p-class display it decodes with a much
+                // smaller surface pool for identical presented pixels.
+                let media = downscaled_variant(&media).unwrap_or(media);
                 found.push(WallpaperEntry {
                     path: media,
                     kind: WallKind::Video,
@@ -982,6 +986,19 @@ const MPV_UNIT_NEXT: &str = "hyprrust-mpvpaper-next";
 enum PlayerKind {
     Scene,
     Video,
+}
+
+/// `<stem>.1080p.<ext>` sibling of `p` if it exists on disk.
+fn downscaled_variant(p: &Path) -> Option<std::path::PathBuf> {
+    let stem = p.file_stem()?;
+    let ext = p.extension()?;
+    let cand = p.with_file_name(format!(
+        "{}.{}.{}",
+        stem.to_string_lossy(),
+        "1080p",
+        ext.to_string_lossy()
+    ));
+    cand.is_file().then_some(cand)
 }
 
 fn player_for_path(target: &Path) -> PlayerKind {
@@ -2014,6 +2031,21 @@ mod tests {
                 "border"
             ]
         );
+    }
+
+    #[test]
+    fn downscaled_variant_prefers_1080p_sibling() {
+        let dir = std::env::temp_dir().join("hyprrust-1080p-variant-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("clip.mp4"), b"x").unwrap();
+        assert_eq!(downscaled_variant(&dir.join("clip.mp4")), None);
+        std::fs::write(dir.join("clip.1080p.mp4"), b"x").unwrap();
+        assert_eq!(
+            downscaled_variant(&dir.join("clip.mp4")),
+            Some(dir.join("clip.1080p.mp4"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
