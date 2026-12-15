@@ -988,17 +988,42 @@ enum PlayerKind {
     Video,
 }
 
-/// `<stem>.1080p.<ext>` sibling of `p` if it exists on disk.
+/// Smallest `<stem>.<height>p.<ext>` sibling of `p` if one exists
+/// (panel-matched variants transcoded by rustwalld, or hand-made).
 fn downscaled_variant(p: &Path) -> Option<std::path::PathBuf> {
-    let stem = p.file_stem()?;
     let ext = p.extension()?;
-    let cand = p.with_file_name(format!(
-        "{}.{}.{}",
-        stem.to_string_lossy(),
-        "1080p",
-        ext.to_string_lossy()
-    ));
-    cand.is_file().then_some(cand)
+    let stem_full = p.file_stem()?.to_string_lossy();
+    // Strip an existing .<digits>p suffix so variants don't stack.
+    let base = stem_full
+        .rsplit_once('.')
+        .filter(|(_, tail)| {
+            tail.len() >= 2
+                && tail.ends_with('p')
+                && tail[..tail.len() - 1].chars().all(|c| c.is_ascii_digit())
+        })
+        .map(|(head, _)| head.to_string())
+        .unwrap_or_else(|| stem_full.into_owned());
+    let dir = p.parent()?;
+    let mut best: Option<(u32, std::path::PathBuf)> = None;
+    for entry in std::fs::read_dir(dir).ok()? {
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix(&format!("{base}.")) else {
+            continue;
+        };
+        let Some(num) = rest.strip_suffix(&format!(".{}", ext.to_string_lossy())) else {
+            continue;
+        };
+        let Some(h) = num.strip_suffix('p') else { continue };
+        let Ok(h) = h.parse::<u32>() else { continue };
+        if best.as_ref().is_none_or(|(bh, _)| h < *bh) {
+            best = Some((h, path));
+        }
+    }
+    best.map(|(_, path)| path)
 }
 
 fn player_for_path(target: &Path) -> PlayerKind {
