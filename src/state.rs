@@ -112,6 +112,8 @@ pub(crate) struct WorkspaceState {
         std::collections::HashMap<String, std::collections::HashSet<String>>,
     pub(crate) maximized_by_monitor:
         std::collections::HashMap<String, std::collections::HashSet<String>>,
+    pub(crate) covering_by_monitor:
+        std::collections::HashMap<String, std::collections::HashSet<String>>,
     pub(crate) monitor: WorkspaceMonitor,
 }
 
