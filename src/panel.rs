@@ -928,15 +928,11 @@ pub(crate) fn show_notification_toast(
 
 /// Destroys the transient surface and everything showing on it.
 pub(crate) fn hide_transient(state: &mut State) {
-    if let Some(buffer) = state.transient.buffer.take() {
-        buffer.proxy.destroy();
-    }
-    if let Some(layer) = state.transient.layer.take() {
-        layer.destroy();
-    }
-    if let Some(surface) = state.transient.surface.take() {
-        surface.destroy();
-    }
+    crate::wayland::destroy_layer_objects(
+        &mut state.transient.buffer,
+        &mut state.transient.layer,
+        &mut state.transient.surface,
+    );
     state.transient = crate::state::TransientState::default();
     state.input.pointer_on_transient = false;
 }

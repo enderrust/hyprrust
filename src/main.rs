@@ -61,7 +61,7 @@ use crate::{
     metrics::{MetricNeeds, clock_signature, sample_metrics, tick_interval},
     panel::{panel_anchor, panel_margins, panel_size},
     runtime::run,
-    state::{APP_ID, PanelRole, State, install_signal_handlers},
+    state::{APP_ID, State, SurfaceRole, install_signal_handlers},
     text::TextRenderer,
 };
 
@@ -457,7 +457,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         zwlr_layer_shell_v1::Layer::Overlay,
         format!("{APP_ID}-panel").to_string(),
         &qh,
-        PanelRole,
+        SurfaceRole::Panel,
     );
     let (panel_width, panel_height) = initial_panel;
     state.panel.panel_width = panel_width;
