@@ -21,16 +21,17 @@ use crate::{
     text::TextRenderer,
 };
 
-/// User data marking a bar's layer surface and buffers, by stable output id.
-#[derive(Clone, Copy)]
-pub(crate) struct BarRole {
-    pub(crate) id: u32,
-}
-
-/// User data marking a wallpaper's layer surface and buffers.
-#[derive(Clone, Copy)]
-pub(crate) struct WallpaperRole {
-    pub(crate) id: u32,
+/// User data marking a layer surface: which kind it is, plus the
+/// stable output id for the per-output kinds (bar, wallpaper). All
+/// layer surfaces share one creation helper, one configure dispatch,
+/// and one buffer-release dispatch in `wayland.rs`; the per-kind
+/// state structs keep only their domain fields.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SurfaceRole {
+    Bar(u32),
+    Wallpaper(u32),
+    Panel,
+    Transient,
 }
 
 /// One output's wallpaper background surface and its single frame.
@@ -85,12 +86,6 @@ pub(crate) struct BarSurface {
     /// Empty input region applied while hidden (created at bar creation).
     pub(crate) empty_region: Option<wl_region::WlRegion>,
 }
-/// User data marking the panel's layer surface and buffers.
-pub(crate) struct PanelRole;
-
-/// User data marking the transient (toast/OSD) layer surface and buffers.
-pub(crate) struct TransientRole;
-
 /// Transient surface for notification toasts and volume/brightness OSDs.
 ///
 /// Deliberately independent of the popup panel: a toast or OSD never

@@ -20,8 +20,7 @@ use crate::{
     panel::{close_panel, open_popup},
     shm::{ShmBuffer, create_shm_buffer},
     state::{
-        APP_ID, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BarRole, BarSurface, PanelRole, State,
-        TransientRole, WallpaperRole, WallpaperSurface,
+        APP_ID, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BarSurface, State, SurfaceRole, WallpaperSurface,
     },
 };
 
@@ -875,14 +874,14 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
 
 /// Tracks fractional-scale changes and reallocates the bar buffer at the
 /// new preferred scale (the compositor does not always reconfigure).
-impl Dispatch<wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1, BarRole>
+impl Dispatch<wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1, SurfaceRole>
     for State
 {
     fn event(
         state: &mut Self,
         _: &wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1,
         event: wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::Event,
-        role: &BarRole,
+        role: &SurfaceRole,
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
@@ -891,7 +890,10 @@ impl Dispatch<wayland_protocols::wp::fractional_scale::v1::client::wp_fractional
         else {
             return;
         };
-        let Some(idx) = state.bar_index(role.id) else {
+        let SurfaceRole::Bar(id) = *role else {
+            return;
+        };
+        let Some(idx) = state.bar_index(id) else {
             return;
         };
         if state.bars[idx].frac120 == scale || scale == 0 {
@@ -918,7 +920,7 @@ impl Dispatch<wayland_protocols::wp::fractional_scale::v1::client::wp_fractional
         if let Some(old) = state.bars[idx].buffer.take() {
             old.proxy.destroy();
         }
-        match create_buffer(state, bw, bh, qh, BarRole { id: role.id }) {
+        match create_buffer(state, bw, bh, qh, SurfaceRole::Bar(id)) {
             Ok(buffer) => {
                 state.bars[idx].buffer = Some(buffer);
                 state.bars[idx].released = true;
@@ -932,13 +934,257 @@ impl Dispatch<wayland_protocols::wp::fractional_scale::v1::client::wp_fractional
     }
 }
 
-/// Handles configure and close events for one bar's layer surface.
-impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, BarRole> for State {
+/// Shared buffer (re)allocation for layer-surface configure events:
+/// destroys the old buffer when the size changed, then creates a new
+/// one tagged with `role`. Returns true when a buffer was replaced.
+/// The caller passes its buffer slot already taken out of the owner
+/// struct, keeping the `create_buffer(&state)` borrow conflict away.
+fn ensure_surface_buffer(
+    state: &State,
+    slot: &mut Option<ShmBuffer>,
+    bw: u32,
+    bh: u32,
+    qh: &QueueHandle<State>,
+    role: SurfaceRole,
+) -> Result<bool, Box<dyn Error>> {
+    let needs = slot
+        .as_ref()
+        .is_none_or(|b| b.width != bw || b.height != bh);
+    if !needs {
+        return Ok(false);
+    }
+    if let Some(old) = slot.take() {
+        old.proxy.destroy();
+    }
+    *slot = Some(create_buffer(state, bw, bh, qh, role)?);
+    Ok(true)
+}
+
+/// Destroys a layer surface's buffer, layer, and wl_surface (in that
+/// order), clearing the slots. Shared by teardown and recreation.
+pub(crate) fn destroy_layer_objects(
+    buffer: &mut Option<ShmBuffer>,
+    layer: &mut Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
+    surface: &mut Option<wl_surface::WlSurface>,
+) {
+    if let Some(buffer) = buffer.take() {
+        buffer.proxy.destroy();
+    }
+    if let Some(layer) = layer.take() {
+        layer.destroy();
+    }
+    if let Some(surface) = surface.take() {
+        surface.destroy();
+    }
+}
+
+/// Creates one layer surface on `output_id` with the given namespace,
+/// layer, anchor, keyboard mode, size, and exclusive zone, tagged
+/// with `role`. Margins, input regions, and commits stay at call
+/// sites (they differ per kind and timing). Returns None when the
+/// output or a required global is unavailable.
+#[allow(clippy::too_many_arguments)]
+fn create_layer_surface(
+    state: &State,
+    qh: &QueueHandle<State>,
+    output_id: u32,
+    namespace: String,
+    layer: zwlr_layer_shell_v1::Layer,
+    anchor: zwlr_layer_surface_v1::Anchor,
+    keyboard: zwlr_layer_surface_v1::KeyboardInteractivity,
+    size: (u32, u32),
+    exclusive_zone: i32,
+    role: SurfaceRole,
+) -> Option<(
+    wl_surface::WlSurface,
+    zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+)> {
+    let out = state.outputs.iter().find(|o| o.id == output_id)?;
+    let (compositor, layer_shell) = (state.compositor.clone()?, state.layer_shell.clone()?);
+    let output_obj = out.obj.clone();
+    let surface = compositor.create_surface(qh, ());
+    let layer_surface =
+        layer_shell.get_layer_surface(&surface, Some(&output_obj), layer, namespace, qh, role);
+    layer_surface.set_size(size.0, size.1);
+    layer_surface.set_anchor(anchor);
+    layer_surface.set_exclusive_zone(exclusive_zone);
+    layer_surface.set_keyboard_interactivity(keyboard);
+    Some((surface, layer_surface))
+}
+
+/// Bar layer-surface configure: (re)allocates the bar buffer at
+/// logical size x bar scale x supersample.
+fn bar_layer_configure(
+    state: &mut State,
+    id: u32,
+    width: u32,
+    height: u32,
+    qh: &QueueHandle<State>,
+) {
+    if width == 0 || height == 0 {
+        eprintln!("Layer-shell configure returned an empty size.");
+        state.running = false;
+        return;
+    }
+    let scale = state.bar_scale(id) * state.bar_supersample(id);
+    let (bw, bh) = (
+        (width as f32 * scale).round().max(1.0) as u32,
+        (height as f32 * scale).round().max(1.0) as u32,
+    );
+    let Some(idx) = state.bar_index(id) else {
+        return;
+    };
+    let first = !state.bars[idx].printed;
+    let mut slot = state.bars[idx].buffer.take();
+    match ensure_surface_buffer(state, &mut slot, bw, bh, qh, SurfaceRole::Bar(id)) {
+        Ok(replaced) => {
+            state.bars[idx].buffer = slot;
+            if replaced {
+                state.bars[idx].logical_w = width;
+                state.bars[idx].logical_h = height;
+                let bar = &mut state.bars[idx];
+                bar.released = true;
+                bar.dirty = true;
+                bar.printed = true;
+                if first {
+                    let name = state.output_name(id).to_owned();
+                    println!("Configured {width}x{height} bar on {name} (scale {scale}).");
+                }
+            }
+        }
+        Err(error) => {
+            state.bars[idx].buffer = slot;
+            eprintln!("Shared-memory buffer creation failed: {error}");
+            state.running = false;
+        }
+    }
+}
+
+/// Panel layer-surface configure. Hyprland sends an initial full-size
+/// configure before the requested size, so the buffer is replaced.
+fn panel_layer_configure(state: &mut State, width: u32, height: u32, qh: &QueueHandle<State>) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let scale = state.panel_scale();
+    let (bw, bh) = (
+        (width as f32 * scale).round().max(1.0) as u32,
+        (height as f32 * scale).round().max(1.0) as u32,
+    );
+    let mut slot = state.panel.panel_buffer.take();
+    match ensure_surface_buffer(state, &mut slot, bw, bh, qh, SurfaceRole::Panel) {
+        Ok(replaced) => {
+            state.panel.panel_buffer = slot;
+            if replaced {
+                state.panel.panel_released = true;
+            }
+        }
+        Err(error) => {
+            state.panel.panel_buffer = slot;
+            eprintln!("Panel buffer creation failed: {error}");
+            state.running = false;
+            return;
+        }
+    }
+    state.panel.panel_configured = true;
+    state.dirty = true;
+}
+
+/// Transient (toast/OSD) layer-surface configure.
+fn transient_layer_configure(state: &mut State, width: u32, height: u32, qh: &QueueHandle<State>) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let scale = state.transient_scale();
+    let (bw, bh) = (
+        (width as f32 * scale).round().max(1.0) as u32,
+        (height as f32 * scale).round().max(1.0) as u32,
+    );
+    let mut slot = state.transient.buffer.take();
+    match ensure_surface_buffer(state, &mut slot, bw, bh, qh, SurfaceRole::Transient) {
+        Ok(replaced) => {
+            state.transient.buffer = slot;
+            if replaced {
+                state.transient.released = true;
+            }
+        }
+        Err(error) => {
+            state.transient.buffer = slot;
+            eprintln!("Transient buffer creation failed: {error}");
+            crate::panel::hide_transient(state);
+            return;
+        }
+    }
+    state.transient.configured = true;
+    state.transient.dirty = true;
+}
+
+/// Wallpaper layer-surface configure. A zero size or decode failure
+/// here must never stop the bar.
+fn wallpaper_layer_configure(
+    state: &mut State,
+    id: u32,
+    width: u32,
+    height: u32,
+    qh: &QueueHandle<State>,
+) {
+    let Some(idx) = state.wallpapers.iter().position(|w| w.id == id) else {
+        return;
+    };
+    let (width, height) = if width == 0 || height == 0 {
+        output_logical(state, id)
+    } else {
+        (width, height)
+    };
+    if width == 0 || height == 0 {
+        return;
+    }
+    // Frame was cropped to the mode size; recrop from the stored path
+    // when the compositor reports a different logical size.
+    if (
+        state.wallpapers[idx].logical_w,
+        state.wallpapers[idx].logical_h,
+    ) != (width, height)
+    {
+        let path = state.wallpapers[idx].path.clone();
+        // Only record the new logical size on a successful recrop:
+        // otherwise the old frame would stretch to the new aspect
+        // and never retry the decode.
+        if let Some(frame) = crate::wallpaper::load_frame(&path, width, height) {
+            state.wallpapers[idx].logical_w = width;
+            state.wallpapers[idx].logical_h = height;
+            state.wallpapers[idx].frame = Some(frame);
+        }
+    }
+    let scale = state.output_scale(id).max(1) as f32;
+    let (bw, bh) = (
+        (width as f32 * scale).round().max(1.0) as u32,
+        (height as f32 * scale).round().max(1.0) as u32,
+    );
+    let mut slot = state.wallpapers[idx].buffer.take();
+    match ensure_surface_buffer(state, &mut slot, bw, bh, qh, SurfaceRole::Wallpaper(id)) {
+        Ok(replaced) => {
+            state.wallpapers[idx].buffer = slot;
+            state.wallpapers[idx].dirty = true;
+            if replaced {
+                state.wallpapers[idx].released = true;
+            }
+        }
+        Err(error) => {
+            state.wallpapers[idx].buffer = slot;
+            eprintln!("Hyprrust: wallpaper buffer failed: {error}");
+        }
+    }
+}
+
+/// All layer surfaces share one configure/close dispatch, routed by
+/// `SurfaceRole` to the per-kind handlers above.
+impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, SurfaceRole> for State {
     fn event(
         state: &mut Self,
         layer_surface: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
         event: zwlr_layer_surface_v1::Event,
-        role: &BarRole,
+        role: &SurfaceRole,
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
@@ -949,346 +1195,76 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, BarRole> for State {
                 height,
             } => {
                 layer_surface.ack_configure(serial);
-
-                if width == 0 || height == 0 {
-                    eprintln!("Layer-shell configure returned an empty size.");
-                    state.running = false;
-                    return;
-                }
-
-                let scale = state.bar_scale(role.id) * state.bar_supersample(role.id);
-                let (bw, bh) = (
-                    (width as f32 * scale).round().max(1.0) as u32,
-                    (height as f32 * scale).round().max(1.0) as u32,
-                );
-                let Some(idx) = state.bar_index(role.id) else {
-                    return;
-                };
-                let first = !state.bars[idx].printed;
-                let needs_buffer = state.bars[idx]
-                    .buffer
-                    .as_ref()
-                    .is_none_or(|buffer| buffer.width != bw || buffer.height != bh);
-
-                if needs_buffer {
-                    if let Some(old) = state.bars[idx].buffer.take() {
-                        old.proxy.destroy();
+                match *role {
+                    SurfaceRole::Bar(id) => bar_layer_configure(state, id, width, height, qh),
+                    SurfaceRole::Wallpaper(id) => {
+                        wallpaper_layer_configure(state, id, width, height, qh)
                     }
-
-                    match create_buffer(state, bw, bh, qh, BarRole { id: role.id }) {
-                        Ok(buffer) => {
-                            state.bars[idx].logical_w = width;
-                            state.bars[idx].logical_h = height;
-                            let bar = &mut state.bars[idx];
-                            bar.buffer = Some(buffer);
-                            bar.released = true;
-                            bar.dirty = true;
-                            bar.printed = true;
-                            if first {
-                                let name = state.output_name(role.id).to_owned();
-                                println!(
-                                    "Configured {width}x{height} bar on {name} (scale {scale})."
-                                );
-                            }
-                        }
-                        Err(error) => {
-                            eprintln!("Shared-memory buffer creation failed: {error}");
+                    SurfaceRole::Panel => panel_layer_configure(state, width, height, qh),
+                    SurfaceRole::Transient => transient_layer_configure(state, width, height, qh),
+                }
+            }
+            zwlr_layer_surface_v1::Event::Closed => match *role {
+                SurfaceRole::Bar(id) => {
+                    if let Some(idx) = state.bar_index(id) {
+                        destroy_bar(state, idx);
+                    }
+                    if state.bars.is_empty() && !state.outputs.is_empty() {
+                        // Last bar closed because its output went away;
+                        // keep running only if outputs remain to
+                        // recreate bars on.
+                        if state.outputs.iter().all(|o| !o.done) {
                             state.running = false;
                         }
                     }
                 }
-            }
-            zwlr_layer_surface_v1::Event::Closed => {
-                if let Some(idx) = state.bar_index(role.id) {
-                    destroy_bar(state, idx);
-                }
-                if state.bars.is_empty() && !state.outputs.is_empty() {
-                    // Last bar closed because its output went away; keep
-                    // running only if outputs remain to recreate bars on.
-                    if state.outputs.iter().all(|o| !o.done) {
-                        state.running = false;
+                SurfaceRole::Wallpaper(id) => {
+                    if let Some(idx) = state.wallpapers.iter().position(|w| w.id == id) {
+                        destroy_wallpaper(state, idx);
                     }
                 }
-            }
+                SurfaceRole::Panel => {
+                    state.panel.panel_configured = false;
+                }
+                SurfaceRole::Transient => {
+                    state.transient.configured = false;
+                    state.transient.deadline = None;
+                }
+            },
             _ => {}
         }
     }
 }
 
-/// Handles configure and close events for the panel's overlay layer surface.
-impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, PanelRole> for State {
-    fn event(
-        state: &mut Self,
-        layer_surface: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
-        event: zwlr_layer_surface_v1::Event,
-        _: &PanelRole,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        match event {
-            zwlr_layer_surface_v1::Event::Configure {
-                serial,
-                width,
-                height,
-            } => {
-                layer_surface.ack_configure(serial);
-
-                if width == 0 || height == 0 {
-                    return;
-                }
-
-                let scale = state.panel_scale();
-                let (bw, bh) = (
-                    (width as f32 * scale).round().max(1.0) as u32,
-                    (height as f32 * scale).round().max(1.0) as u32,
-                );
-                let needs_buffer = state
-                    .panel
-                    .panel_buffer
-                    .as_ref()
-                    .is_none_or(|buffer| buffer.width != bw || buffer.height != bh);
-
-                if needs_buffer {
-                    // Hyprland sends an initial full-size configure before the
-                    // requested size, so replace the buffer instead of keeping it.
-                    if let Some(old) = state.panel.panel_buffer.take() {
-                        old.proxy.destroy();
-                    }
-
-                    // `create_buffer` borrows `state` immutably; the take above
-                    // released the mutable borrow of the buffer field.
-                    match create_buffer(state, bw, bh, qh, PanelRole) {
-                        Ok(buffer) => {
-                            state.panel.panel_buffer = Some(buffer);
-                            state.panel.panel_released = true;
-                        }
-                        Err(error) => {
-                            eprintln!("Panel buffer creation failed: {error}");
-                            state.running = false;
-                            return;
-                        }
-                    }
-                }
-
-                state.panel.panel_configured = true;
-                state.dirty = true;
-            }
-            zwlr_layer_surface_v1::Event::Closed => {
-                state.panel.panel_configured = false;
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Marks a bar buffer reusable when the compositor releases it.
-impl Dispatch<wl_buffer::WlBuffer, BarRole> for State {
+/// All buffers share one release dispatch, routed by `SurfaceRole`.
+impl Dispatch<wl_buffer::WlBuffer, SurfaceRole> for State {
     fn event(
         state: &mut Self,
         _: &wl_buffer::WlBuffer,
         event: wl_buffer::Event,
-        role: &BarRole,
+        role: &SurfaceRole,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_buffer::Event::Release = event
-            && let Some(idx) = state.bar_index(role.id)
-        {
-            state.bars[idx].released = true;
+        if !matches!(event, wl_buffer::Event::Release) {
+            return;
         }
-    }
-}
-
-/// Marks the panel buffer reusable when the compositor releases it.
-impl Dispatch<wl_buffer::WlBuffer, PanelRole> for State {
-    fn event(
-        state: &mut Self,
-        _: &wl_buffer::WlBuffer,
-        event: wl_buffer::Event,
-        _: &PanelRole,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wl_buffer::Event::Release = event {
-            state.panel.panel_released = true;
-        }
-    }
-}
-
-/// Handles configure and close for the transient (toast/OSD) surface.
-impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, TransientRole> for State {
-    fn event(
-        state: &mut Self,
-        layer_surface: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
-        event: zwlr_layer_surface_v1::Event,
-        _: &TransientRole,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        match event {
-            zwlr_layer_surface_v1::Event::Configure {
-                serial,
-                width,
-                height,
-            } => {
-                layer_surface.ack_configure(serial);
-                if width == 0 || height == 0 {
-                    return;
+        match *role {
+            SurfaceRole::Bar(id) => {
+                if let Some(idx) = state.bar_index(id) {
+                    state.bars[idx].released = true;
                 }
-                let scale = state.transient_scale();
-                let (bw, bh) = (
-                    (width as f32 * scale).round().max(1.0) as u32,
-                    (height as f32 * scale).round().max(1.0) as u32,
-                );
-                let needs_buffer = state
-                    .transient
-                    .buffer
-                    .as_ref()
-                    .is_none_or(|buffer| buffer.width != bw || buffer.height != bh);
-                if needs_buffer {
-                    if let Some(old) = state.transient.buffer.take() {
-                        old.proxy.destroy();
-                    }
-                    match create_buffer(state, bw, bh, qh, TransientRole) {
-                        Ok(buffer) => {
-                            state.transient.buffer = Some(buffer);
-                            state.transient.released = true;
-                        }
-                        Err(error) => {
-                            eprintln!("Transient buffer creation failed: {error}");
-                            crate::panel::hide_transient(state);
-                            return;
-                        }
-                    }
+            }
+            SurfaceRole::Wallpaper(id) => {
+                if let Some(wp) = state.wallpapers.iter_mut().find(|w| w.id == id) {
+                    wp.released = true;
                 }
-                state.transient.configured = true;
+            }
+            SurfaceRole::Panel => state.panel.panel_released = true,
+            SurfaceRole::Transient => {
+                state.transient.released = true;
                 state.transient.dirty = true;
             }
-            zwlr_layer_surface_v1::Event::Closed => {
-                state.transient.configured = false;
-                state.transient.deadline = None;
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Marks the transient buffer reusable when the compositor releases it.
-impl Dispatch<wl_buffer::WlBuffer, TransientRole> for State {
-    fn event(
-        state: &mut Self,
-        _: &wl_buffer::WlBuffer,
-        event: wl_buffer::Event,
-        _: &TransientRole,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wl_buffer::Event::Release = event {
-            state.transient.released = true;
-            state.transient.dirty = true;
-        }
-    }
-}
-
-/// Handles configure and close for one wallpaper layer surface.
-/// A zero size or decode failure here must never stop the bar.
-impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, WallpaperRole> for State {
-    fn event(
-        state: &mut Self,
-        layer_surface: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
-        event: zwlr_layer_surface_v1::Event,
-        role: &WallpaperRole,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        match event {
-            zwlr_layer_surface_v1::Event::Configure {
-                serial,
-                width,
-                height,
-            } => {
-                layer_surface.ack_configure(serial);
-                let Some(idx) = state.wallpapers.iter().position(|w| w.id == role.id) else {
-                    return;
-                };
-                let (width, height) = if width == 0 || height == 0 {
-                    output_logical(state, role.id)
-                } else {
-                    (width, height)
-                };
-                if width == 0 || height == 0 {
-                    return;
-                }
-                // Frame was cropped to the mode size; recrop from the
-                // stored path when the compositor reports a different
-                // logical size.
-                if (
-                    state.wallpapers[idx].logical_w,
-                    state.wallpapers[idx].logical_h,
-                ) != (width, height)
-                {
-                    let path = state.wallpapers[idx].path.clone();
-                    // Only record the new logical size on a successful
-                    // recrop: otherwise the old frame would stretch to
-                    // the new aspect and never retry the decode.
-                    if let Some(frame) = crate::wallpaper::load_frame(&path, width, height) {
-                        state.wallpapers[idx].logical_w = width;
-                        state.wallpapers[idx].logical_h = height;
-                        state.wallpapers[idx].frame = Some(frame);
-                    }
-                }
-                let scale = state.output_scale(role.id).max(1) as f32;
-                let (bw, bh) = (
-                    (width as f32 * scale).round().max(1.0) as u32,
-                    (height as f32 * scale).round().max(1.0) as u32,
-                );
-                let needs_buffer = state.wallpapers[idx]
-                    .buffer
-                    .as_ref()
-                    .is_none_or(|buffer| buffer.width != bw || buffer.height != bh);
-                if needs_buffer {
-                    if let Some(old) = state.wallpapers[idx].buffer.take() {
-                        old.proxy.destroy();
-                    }
-                    match create_buffer(state, bw, bh, qh, WallpaperRole { id: role.id }) {
-                        Ok(buffer) => {
-                            let wp = &mut state.wallpapers[idx];
-                            wp.buffer = Some(buffer);
-                            wp.released = true;
-                            wp.dirty = true;
-                        }
-                        Err(error) => {
-                            eprintln!("Hyprrust: wallpaper buffer failed: {error}");
-                        }
-                    }
-                } else {
-                    state.wallpapers[idx].dirty = true;
-                }
-            }
-            zwlr_layer_surface_v1::Event::Closed => {
-                if let Some(idx) = state.wallpapers.iter().position(|w| w.id == role.id) {
-                    destroy_wallpaper(state, idx);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Marks a wallpaper buffer reusable when the compositor releases it.
-impl Dispatch<wl_buffer::WlBuffer, WallpaperRole> for State {
-    fn event(
-        state: &mut Self,
-        _: &wl_buffer::WlBuffer,
-        event: wl_buffer::Event,
-        role: &WallpaperRole,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wl_buffer::Event::Release = event
-            && let Some(wp) = state.wallpapers.iter_mut().find(|w| w.id == role.id)
-        {
-            wp.released = true;
         }
     }
 }
@@ -1547,37 +1523,35 @@ pub(crate) fn create_bar(
     {
         return Ok(());
     }
-    let (Some(compositor), Some(layer_shell)) =
-        (state.compositor.clone(), state.layer_shell.clone())
-    else {
+    let config_override = state.config.for_output(&out.name);
+    let Some((surface, layer)) = create_layer_surface(
+        state,
+        qh,
+        output_id,
+        APP_ID.to_string(),
+        layer_from_setting(state.config.bar.layer),
+        bar_anchor(&state.config),
+        zwlr_layer_surface_v1::KeyboardInteractivity::None,
+        (state.config.bar.width, state.config.bar.height),
+        state.config.bar.exclusive_zone as i32,
+        SurfaceRole::Bar(output_id),
+    ) else {
         return Ok(());
     };
-    let config_override = state.config.for_output(&out.name);
-    let output_obj = out.obj.clone();
-    let surface = compositor.create_surface(qh, ());
-    let fractional = state
-        .fractional_manager
-        .as_ref()
-        .map(|m| m.get_fractional_scale::<BarRole, State>(&surface, qh, BarRole { id: output_id }));
+    let fractional = state.fractional_manager.as_ref().map(|m| {
+        m.get_fractional_scale::<SurfaceRole, State>(&surface, qh, SurfaceRole::Bar(output_id))
+    });
     let viewport = state
         .viewporter
         .as_ref()
         .map(|v| v.get_viewport(&surface, qh, ()));
-    let layer = layer_shell.get_layer_surface(
-        &surface,
-        Some(&output_obj),
-        layer_from_setting(state.config.bar.layer),
-        APP_ID.to_string(),
-        qh,
-        BarRole { id: output_id },
-    );
     let (top, right, bottom, left) = bar_margins(&state.config);
-    layer.set_size(state.config.bar.width, state.config.bar.height);
-    layer.set_anchor(bar_anchor(&state.config));
     layer.set_margin(top, right, bottom, left);
-    layer.set_exclusive_zone(state.config.bar.exclusive_zone as i32);
-    layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
-    let empty_region = compositor.create_region(qh, ());
+    let empty_region = state
+        .compositor
+        .as_ref()
+        .expect("create_layer_surface required the compositor")
+        .create_region(qh, ());
     state.bars.push(BarSurface {
         id: output_id,
         surface: Some(surface),
@@ -1606,15 +1580,7 @@ pub(crate) fn create_bar(
 /// Destroys one bar (buffer, then layer, then surface) and removes it.
 pub(crate) fn destroy_bar(state: &mut State, idx: usize) {
     let mut bar = state.bars.remove(idx);
-    if let Some(buffer) = bar.buffer.take() {
-        buffer.proxy.destroy();
-    }
-    if let Some(layer) = bar.layer.take() {
-        layer.destroy();
-    }
-    if let Some(surface) = bar.surface.take() {
-        surface.destroy();
-    }
+    destroy_layer_objects(&mut bar.buffer, &mut bar.layer, &mut bar.surface);
     if state.pointer_bar == Some(bar.id) {
         state.pointer_bar = None;
         state.input.pointer_on_bar = false;
@@ -1684,39 +1650,32 @@ fn create_wallpaper_with_frame(
     frame: crate::wallpaper::Frame,
     qh: &QueueHandle<State>,
 ) -> Result<(), Box<dyn Error>> {
-    let Some(out) = state.outputs.iter().find(|o| o.id == output_id) else {
-        return Ok(());
-    };
-    let (Some(compositor), Some(layer_shell)) =
-        (state.compositor.clone(), state.layer_shell.clone())
-    else {
-        return Ok(());
-    };
-    let output_obj = out.obj.clone();
-    let surface = compositor.create_surface(qh, ());
-    let layer = layer_shell.get_layer_surface(
-        &surface,
-        Some(&output_obj),
-        zwlr_layer_shell_v1::Layer::Background,
-        format!("{APP_ID}-wallpaper").to_string(),
-        qh,
-        WallpaperRole { id: output_id },
-    );
     // Explicit full-output size anchored top-left: anchor-all with
     // size 0 would shrink to the area outside every other surface's
     // exclusive zone (e.g. the bar's own 48px), instead of covering
-    // the whole output underneath them.
-    layer.set_size(frame.width, frame.height);
-    layer.set_anchor(zwlr_layer_surface_v1::Anchor::Left | zwlr_layer_surface_v1::Anchor::Top);
-    // Exclusive zone -1 (DontCare): full output on every
-    // compositor. Zone 0 would confine the surface to the
-    // non-exclusive zone under Smithay-based compositors (bar
-    // strip left clear) and needs negative-margin compensation
-    // for the bar's zone under Hyprland; DontCare needs neither.
+    // the whole output underneath them. Exclusive zone -1
+    // (DontCare): full output on every compositor (see git history
+    // for why zone 0 needs compensation under Hyprland/Smithay).
+    let Some((surface, layer)) = create_layer_surface(
+        state,
+        qh,
+        output_id,
+        format!("{APP_ID}-wallpaper").to_string(),
+        zwlr_layer_shell_v1::Layer::Background,
+        zwlr_layer_surface_v1::Anchor::Left | zwlr_layer_surface_v1::Anchor::Top,
+        zwlr_layer_surface_v1::KeyboardInteractivity::None,
+        (frame.width, frame.height),
+        -1,
+        SurfaceRole::Wallpaper(output_id),
+    ) else {
+        return Ok(());
+    };
     layer.set_margin(0, 0, 0, 0);
-    layer.set_exclusive_zone(-1);
-    layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
-    let region = compositor.create_region(qh, ());
+    let region = state
+        .compositor
+        .as_ref()
+        .expect("create_layer_surface required the compositor")
+        .create_region(qh, ());
     surface.set_input_region(Some(&region));
     region.destroy();
     surface.commit();
@@ -1738,15 +1697,7 @@ fn create_wallpaper_with_frame(
 /// Destroys one wallpaper surface (buffer, layer, surface).
 pub(crate) fn destroy_wallpaper(state: &mut State, idx: usize) {
     let mut wp = state.wallpapers.remove(idx);
-    if let Some(buffer) = wp.buffer.take() {
-        buffer.proxy.destroy();
-    }
-    if let Some(layer) = wp.layer.take() {
-        layer.destroy();
-    }
-    if let Some(surface) = wp.surface.take() {
-        surface.destroy();
-    }
+    destroy_layer_objects(&mut wp.buffer, &mut wp.layer, &mut wp.surface);
 }
 
 /// Swaps all wallpaper frames atomically on config change: every new
@@ -1888,32 +1839,10 @@ pub(crate) fn ensure_transient_surface(state: &mut State, output_id: u32, qh: &Q
     if state.transient.output == Some(output_id) && state.transient.layer.is_some() {
         return;
     }
-    let Some(out) = state.outputs.iter().find(|o| o.id == output_id) else {
-        return;
-    };
-    let (Some(compositor), Some(layer_shell)) =
-        (state.compositor.clone(), state.layer_shell.clone())
-    else {
-        return;
-    };
-    if let Some(buffer) = state.transient.buffer.take() {
-        buffer.proxy.destroy();
-    }
-    if let Some(layer) = state.transient.layer.take() {
-        layer.destroy();
-    }
-    if let Some(surface) = state.transient.surface.take() {
-        surface.destroy();
-    }
-    let output_obj = out.obj.clone();
-    let surface = compositor.create_surface(qh, ());
-    let layer = layer_shell.get_layer_surface(
-        &surface,
-        Some(&output_obj),
-        zwlr_layer_shell_v1::Layer::Overlay,
-        format!("{APP_ID}-toast").to_string(),
-        qh,
-        TransientRole,
+    destroy_layer_objects(
+        &mut state.transient.buffer,
+        &mut state.transient.layer,
+        &mut state.transient.surface,
     );
     // A zero set_size is only legal with both horizontal anchors; ours
     // has Right alone, and a 0-width commit is a fatal protocol error.
@@ -1921,10 +1850,20 @@ pub(crate) fn ensure_transient_surface(state: &mut State, output_id: u32, qh: &Q
     // (`show_transient` -> `resize_transient`) sets the real size and
     // commits immediately after.
     let (initial_w, initial_h) = (state.transient.width, state.transient.height);
-    layer.set_size(initial_w.max(1), initial_h.max(1));
-    layer.set_anchor(zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Right);
-    layer.set_exclusive_zone(0);
-    layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::OnDemand);
+    let Some((surface, layer)) = create_layer_surface(
+        state,
+        qh,
+        output_id,
+        format!("{APP_ID}-toast").to_string(),
+        zwlr_layer_shell_v1::Layer::Overlay,
+        zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Right,
+        zwlr_layer_surface_v1::KeyboardInteractivity::OnDemand,
+        (initial_w.max(1), initial_h.max(1)),
+        0,
+        SurfaceRole::Transient,
+    ) else {
+        return;
+    };
     state.transient.surface = Some(surface);
     state.transient.layer = Some(layer);
     state.transient.output = Some(output_id);
@@ -1944,37 +1883,25 @@ pub(crate) fn ensure_panel_output(state: &mut State, output_id: u32, qh: &QueueH
     if state.panel.panel_output == Some(output_id) && state.panel.panel_layer.is_some() {
         return;
     }
-    let Some(out) = state.outputs.iter().find(|o| o.id == output_id) else {
-        return;
-    };
-    let (Some(compositor), Some(layer_shell)) =
-        (state.compositor.clone(), state.layer_shell.clone())
-    else {
-        return;
-    };
-    if let Some(buffer) = state.panel.panel_buffer.take() {
-        buffer.proxy.destroy();
-    }
-    if let Some(layer) = state.panel.panel_layer.take() {
-        layer.destroy();
-    }
-    if let Some(surface) = state.panel.panel_surface.take() {
-        surface.destroy();
-    }
-    let output_obj = out.obj.clone();
-    let surface = compositor.create_surface(qh, ());
-    let layer = layer_shell.get_layer_surface(
-        &surface,
-        Some(&output_obj),
-        zwlr_layer_shell_v1::Layer::Overlay,
-        format!("{APP_ID}-panel").to_string(),
-        qh,
-        PanelRole,
+    destroy_layer_objects(
+        &mut state.panel.panel_buffer,
+        &mut state.panel.panel_layer,
+        &mut state.panel.panel_surface,
     );
-    layer.set_size(state.panel.panel_width, state.panel.panel_height);
-    layer.set_anchor(crate::panel::panel_anchor(&state.config.panel));
-    layer.set_exclusive_zone(0);
-    layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::OnDemand);
+    let Some((surface, layer)) = create_layer_surface(
+        state,
+        qh,
+        output_id,
+        format!("{APP_ID}-panel").to_string(),
+        zwlr_layer_shell_v1::Layer::Overlay,
+        crate::panel::panel_anchor(&state.config.panel),
+        zwlr_layer_surface_v1::KeyboardInteractivity::OnDemand,
+        (state.panel.panel_width, state.panel.panel_height),
+        0,
+        SurfaceRole::Panel,
+    ) else {
+        return;
+    };
     state.panel.panel_surface = Some(surface);
     state.panel.panel_layer = Some(layer);
     state.panel.panel_output = Some(output_id);
