@@ -310,6 +310,10 @@ pub struct TextRenderer {
     /// The value keeps the source text so a hash collision cannot return the
     /// wrong label.
     fits: HashMap<FitKey, (String, String)>,
+    /// Tintable icon masks (PNG/SVG files), keyed by path + pixel size.
+    /// Lives here because every icon draw path already holds the
+    /// `&mut TextRenderer`.
+    icons: crate::icon::IconCache,
 }
 
 impl TextRenderer {
@@ -328,9 +332,20 @@ impl TextRenderer {
             glyph_seq: 0,
             layouts: HashMap::new(),
             fits: HashMap::new(),
+            icons: crate::icon::IconCache::default(),
         };
         renderer.set_font(font);
         renderer
+    }
+
+    /// Resolves an icon spec (file path or themed name) to a tintable
+    /// alpha mask fitted to `pixel_size`, from cache when possible.
+    pub(crate) fn icon_mask(
+        &mut self,
+        spec: &str,
+        pixel_size: u32,
+    ) -> Option<std::rc::Rc<crate::icon::IconMask>> {
+        self.icons.resolve(spec, pixel_size)
     }
 
     /// Swaps the font without rebuilding an already scanned system database.

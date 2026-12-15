@@ -149,9 +149,22 @@ Each module can draw its own pill behind its text:
 | `radius` | integer | Pill corner radius |
 | `border_width` | integer | Pill border thickness |
 | `border_color` | color | Pill border color |
-| `icon` | string | Icon prefix drawn before the text; `{value}` is substituted |
+| `icon` | string | Icon prefix drawn before the text; `{value}` is substituted. A file path (`/path/icon.svg`, `~/icon.png`) or themed icon name (`folder`, `network-wifi-symbolic`) renders as a tinted raster icon instead of text (see below) |
 | `icon_color` | color | Icon color; defaults to the text color |
 | `icon_levels` | array | Icon ramp selected by `value / 10`, for example 11 battery glyphs |
+
+Icon files: `icon` (and state-rule icon swaps) may name an SVG/PNG file
+by path, or an icon-theme name. Names search the usual icon roots
+(`$XDG_DATA_HOME/icons`, `$XDG_DATA_DIRS/icons`, `~/.icons`, pixmaps),
+preferring `-symbolic.svg`, then `.svg` (scalable and fixed-size dirs,
+Papirus layout included), then `.png`. Files become monochrome alpha
+masks cached per pixel size and tinted with `icon_color` — recoloring
+and state swaps apply. SVG support is a fill-only subset (`<path>`
+commands, `<rect>`, `<circle>`, `<ellipse>`, `viewBox`, element
+`transform`, `fill-rule`; no strokes/gradients/text), rasterized at 4×
+supersampling. Anything unresolved falls back to drawing the string as
+text, so glyph icons are unaffected. Single-character icons are always
+treated as glyphs.
 
 ### Data sources and renderers
 

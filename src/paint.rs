@@ -231,6 +231,37 @@ pub(crate) fn blend_pixel(
     pixels[offset + 3] = (alpha + (pixels[offset + 3] as u32 * inverse + 127) / 255).min(255) as u8;
 }
 
+/// Blits a monochrome alpha mask tinted with `color` (source-over,
+/// clipped like `blend_pixel`). The mask is the icon equivalent of a
+/// glyph's coverage: recoloring is free at draw time.
+pub(crate) fn draw_alpha_mask(
+    pixels: &mut [u8],
+    buffer_width: u32,
+    buffer_height: u32,
+    x: i32,
+    y: i32,
+    mask: &crate::icon::IconMask,
+    color: Color,
+) {
+    for my in 0..mask.height as i32 {
+        for mx in 0..mask.width as i32 {
+            let coverage = mask.alpha[(my as usize * mask.width as usize) + mx as usize];
+            if coverage == 0 {
+                continue;
+            }
+            let alpha = (color.a as u16 * coverage as u16 / 255) as u8;
+            blend_pixel(
+                pixels,
+                buffer_width,
+                buffer_height,
+                x + mx,
+                y + my,
+                Color::new(color.r, color.g, color.b, alpha),
+            );
+        }
+    }
+}
+
 /// Draws a circular progress ring: a faint full track plus a filled arc
 /// starting at 12 o'clock sweeping clockwise by `fraction` of the circle.
 /// Like quickshell's circular resource indicators (icon sits in the middle).

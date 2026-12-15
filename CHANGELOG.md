@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+- Module icons can now be files: `icon = "/path/to/icon.svg"` (or
+  `~/icon.png`) or a themed name (`icon = "folder"`) renders as a
+  tinted alpha-mask raster instead of a glyph. SVG files are
+  rasterized at runtime by a built-in fill-only subset parser
+  (path commands, rect/circle/ellipse, viewBox, transforms,
+  fill-rule) at 4× supersampling, cached per pixel size; PNGs use
+  their alpha channel. Unresolved specs fall back to text glyphs.
+
 - Panel reveal and toast/OSD entrances now animate with an easing
   curve (new `[panel]`/`[[popup]]` key `easing`: `linear`,
   `ease-out` default, `ease-in`, `ease-in-out`): panels ease their
