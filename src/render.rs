@@ -107,11 +107,17 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
                 .active_by_monitor
                 .get(&out_name)
                 .is_some_and(|active| {
-                    state
-                        .workspace
-                        .fullscreen_by_monitor
-                        .get(&out_name)
-                        .is_some_and(|set| set.contains(active))
+                    // True fullscreen, or a latched pseudo-fullscreen
+                    // (floating window covering the output; latched
+                    // until tiled again — see hypr::cover_state).
+                    let ws_in = |map: &std::collections::HashMap<
+                        String,
+                        std::collections::HashSet<String>,
+                    >| {
+                        map.get(&out_name).is_some_and(|set| set.contains(active))
+                    };
+                    ws_in(&state.workspace.fullscreen_by_monitor)
+                        || ws_in(&state.workspace.covering_by_monitor)
                 });
         if hide {
             if !state.bars[idx].hidden_applied {

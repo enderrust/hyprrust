@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Fullscreen auto-hide now also covers games that fake fullscreen
+  with a borderless floating window covering the output: the bar
+  stays hidden through mode-switch resizes that drop Hyprland's
+  fullscreen flag, and returns when the window is tiled again.
 - `hyprrust toggle-popup` now retries for up to 3s waiting for
   the IPC socket, so keybinds pressed in the first seconds after
   boot (before the service binds) queue instead of failing.

@@ -315,6 +315,7 @@ fn apply_workspace(state: &mut State, mut workspace: WorkspaceInfo) {
         && workspace.occupied_by_monitor == state.workspace.occupied_by_monitor
         && workspace.fullscreen_by_monitor == state.workspace.fullscreen_by_monitor
         && workspace.maximized_by_monitor == state.workspace.maximized_by_monitor
+        && workspace.covering_by_monitor == state.workspace.covering_by_monitor
     {
         state.workspace.active_address = workspace.active_address;
         // Unchanged snapshot (e.g. first pump after startup): the
@@ -335,6 +336,7 @@ fn apply_workspace(state: &mut State, mut workspace: WorkspaceInfo) {
     state.workspace.occupied_by_monitor = workspace.occupied_by_monitor;
     state.workspace.fullscreen_by_monitor = workspace.fullscreen_by_monitor;
     state.workspace.maximized_by_monitor = workspace.maximized_by_monitor;
+    state.workspace.covering_by_monitor = workspace.covering_by_monitor;
     // Mark bars whose fullscreen auto-hide state flipped so the render
     // loop applies/releases the blanked state on its next pass.
     let bar_names: Vec<(usize, String)> = state
@@ -355,11 +357,14 @@ fn apply_workspace(state: &mut State, mut workspace: WorkspaceInfo) {
                 .active_by_monitor
                 .get(&monitor)
                 .is_some_and(|active| {
-                    state
-                        .workspace
-                        .fullscreen_by_monitor
-                        .get(&monitor)
-                        .is_some_and(|set| set.contains(active))
+                    let in_set = |map: &std::collections::HashMap<
+                        String,
+                        std::collections::HashSet<String>,
+                    >| {
+                        map.get(&monitor).is_some_and(|set| set.contains(active))
+                    };
+                    in_set(&state.workspace.fullscreen_by_monitor)
+                        || in_set(&state.workspace.covering_by_monitor)
                 });
         if hide != state.bars[idx].hidden_applied {
             state.bars[idx].dirty = true;

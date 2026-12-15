@@ -40,6 +40,21 @@ pub(crate) struct WorkspaceInfo {
     /// (Hyprland 0.57.2: 1 = maximized, 2 = fullscreen.)
     pub(crate) maximized_by_monitor:
         std::collections::HashMap<String, std::collections::HashSet<String>>,
+    /// Workspaces per monitor holding a pseudo-fullscreen client: a
+    /// floating window covering (nearly) the whole output, or a
+    /// window latched from an earlier fullscreen/covering state
+    /// (see `cover_latch`). Games that fake fullscreen with a
+    /// borderless floating window report `fullscreen == 0`, so the
+    /// fullscreen map alone misses them.
+    pub(crate) covering_by_monitor:
+        std::collections::HashMap<String, std::collections::HashSet<String>>,
+    /// Monitor -> window address latched as covering-fullscreen.
+    /// Set on true fullscreen or floating full-output cover; kept
+    /// while that window stays floating and loosely covering, so
+    /// mode-switch wobbles do not bring the bar back. Cleared when
+    /// the window tiles, shrinks well below full output, or closes.
+    /// Hyprland path only (MinRust replies carry no geometry).
+    pub(crate) cover_latch: std::collections::HashMap<String, String>,
 }
 
 /// Compositor backend behind the monitor. Hyprland wins when present;
@@ -99,7 +114,7 @@ impl WorkspaceMonitor {
                 monitor.info = info;
             }
         } else if monitor.connect().is_none() && monitor.stream.is_none() {
-            monitor.info = workspace_status();
+            monitor.info = workspace_status(&std::collections::HashMap::new());
         }
         monitor
     }
@@ -167,7 +182,7 @@ impl WorkspaceMonitor {
             let next = if self.backend == Backend::MinRust {
                 self.minrust_status_current()
             } else {
-                Some(workspace_status())
+                Some(workspace_status(&self.info.cover_latch))
             };
             if let Some(next) = next
                 && next != self.info
@@ -204,7 +219,7 @@ impl WorkspaceMonitor {
             // recorded any failure, so do not penalize again.
             return None;
         }
-        let next = workspace_status();
+        let next = workspace_status(&self.info.cover_latch);
         if next == self.info {
             None
         } else {
@@ -329,7 +344,7 @@ impl WorkspaceMonitor {
         self.buffer.clear();
         self.start = 0;
         // Events between the previous socket and this one are lost, so resync.
-        let next = workspace_status();
+        let next = workspace_status(&self.info.cover_latch);
         let changed = next != self.info;
         self.info = next;
         changed.then(|| self.info.clone())
@@ -792,6 +807,8 @@ fn minrust_info_from_replies(
         occupied_by_monitor,
         fullscreen_by_monitor,
         maximized_by_monitor: std::collections::HashMap::new(),
+        covering_by_monitor: std::collections::HashMap::new(),
+        cover_latch: std::collections::HashMap::new(),
     })
 }
 
@@ -861,6 +878,7 @@ pub(crate) fn expand_global_monitors(info: &mut WorkspaceInfo, outputs: &[String
     }
     translate(&mut info.active_by_monitor, outputs);
     translate(&mut info.fullscreen_by_monitor, outputs);
+    translate(&mut info.covering_by_monitor, outputs);
     translate(&mut info.occupied_by_monitor, outputs);
     if let Some(global) = info.fullscreen_by_monitor.remove("") {
         for output in outputs {
@@ -1001,7 +1019,9 @@ fn read_hex4(chars: &mut std::str::Chars<'_>) -> Option<u32> {
 ///
 /// Outside Hyprland the workspace is `?` and the window fields stay empty. A
 /// missing title falls back to the class so a single label still reads well.
-pub(crate) fn workspace_status() -> WorkspaceInfo {
+pub(crate) fn workspace_status(
+    prev_cover_latch: &std::collections::HashMap<String, String>,
+) -> WorkspaceInfo {
     let name = hypr_json("j/activeworkspace")
         .and_then(|json| json_string(&json, "name"))
         .unwrap_or_else(|| "?".to_string());
@@ -1061,6 +1081,14 @@ pub(crate) fn workspace_status() -> WorkspaceInfo {
         .as_deref()
         .map(|json| fullscreen_maximized_by_monitor(json, &monitor_names))
         .unwrap_or_default();
+    let monitor_dims = monitors_json
+        .as_deref()
+        .map(monitor_dims_by_id)
+        .unwrap_or_default();
+    let (covering_by_monitor, cover_latch) = clients_json
+        .as_deref()
+        .map(|json| cover_state(json, &monitor_names, &monitor_dims, prev_cover_latch))
+        .unwrap_or_default();
 
     WorkspaceInfo {
         name,
@@ -1076,6 +1104,8 @@ pub(crate) fn workspace_status() -> WorkspaceInfo {
         layout,
         fullscreen_by_monitor,
         maximized_by_monitor,
+        covering_by_monitor,
+        cover_latch,
         active_by_monitor,
         occupied_by_monitor: workspaces_json
             .as_deref()
@@ -1138,6 +1168,130 @@ fn fullscreen_maximized_by_monitor(
             .insert(clean_label(&workspace));
     }
     (full, maximized)
+}
+
+/// Monitor id -> (width, height) from `j/monitors`.
+fn monitor_dims_by_id(json: &str) -> std::collections::HashMap<i64, (i64, i64)> {
+    let mut out = std::collections::HashMap::new();
+    for segment in json_objects(json) {
+        if let (Some(id), Some(w), Some(h)) = (
+            json_int(segment, "id"),
+            json_int(segment, "width"),
+            json_int(segment, "height"),
+        ) {
+            out.insert(id, (w, h));
+        }
+    }
+    out
+}
+
+/// True when rect (`at` + `size`) covers the output, allowing `tol`
+/// px of slack on every edge (games overshoot by a few px, e.g.
+/// `at` -6,-6 at exactly output size).
+fn covers_output(at: (i64, i64), size: (i64, i64), dims: (i64, i64), tol: i64) -> bool {
+    let (x, y) = at;
+    let (w, h) = size;
+    let (mw, mh) = dims;
+    w > 0 && h > 0 && x <= tol && y <= tol && x + w >= mw - tol && y + h >= mh - tol
+}
+
+/// (Covering workspaces per monitor, next cover latch) from the
+/// client list. A client SETS its monitor's latch when it is truly
+/// fullscreen or floating while covering (nearly) the whole output
+/// — games that fake fullscreen with a borderless floating window
+/// report `fullscreen == 0`, so the fullscreen flag alone misses
+/// them. A latched window KEEPS the latch (and stays covering)
+/// while it remains floating and loosely covering, so the brief
+/// flag/geometry wobbles of a mode switch do not bring the bar
+/// back; it clears on tiling (`floating == false`, not fullscreen),
+/// shrinking well below full output, or closing.
+fn cover_state(
+    clients_json: &str,
+    monitor_names: &std::collections::HashMap<i64, String>,
+    monitor_dims: &std::collections::HashMap<i64, (i64, i64)>,
+    prev_latch: &std::collections::HashMap<String, String>,
+) -> (
+    std::collections::HashMap<String, std::collections::HashSet<String>>,
+    std::collections::HashMap<String, String>,
+) {
+    type ByMonitor = std::collections::HashMap<String, std::collections::HashSet<String>>;
+    let mut covering: ByMonitor = std::collections::HashMap::new();
+    let mut latch: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for segment in json_objects(clients_json) {
+        let Some(monitor_id) = json_int(segment, "monitor") else {
+            continue;
+        };
+        let Some(monitor) = monitor_names.get(&monitor_id).cloned() else {
+            continue;
+        };
+        let Some(dims) = monitor_dims.get(&monitor_id).copied() else {
+            continue;
+        };
+        if dims.0 <= 0 || dims.1 <= 0 {
+            continue;
+        }
+        let Some(pos) = segment.find("\"workspace\"") else {
+            continue;
+        };
+        let Some(workspace) = json_string(&segment[pos..], "name") else {
+            continue;
+        };
+        let workspace = clean_label(&workspace);
+        let address = json_string(segment, "address")
+            .map(|a| clean_label(&a))
+            .unwrap_or_default();
+        let floating = json_bool(segment, "floating");
+        let true_fullscreen = matches!(json_int(segment, "fullscreen").unwrap_or(0), 2 | 3);
+        let (Some(at), Some(size)) = (json_int_pair(segment, "at"), json_int_pair(segment, "size"))
+        else {
+            // True fullscreen still latches without geometry.
+            if true_fullscreen && !address.is_empty() {
+                latch.insert(monitor.clone(), address);
+                covering.entry(monitor).or_default().insert(workspace);
+            }
+            continue;
+        };
+        let enter = true_fullscreen || (floating && covers_output(at, size, dims, 16));
+        let keep = floating
+            && !address.is_empty()
+            && prev_latch.get(&monitor).is_some_and(|a| a == &address)
+            && at.0 <= 96
+            && at.1 <= 96
+            && at.0 + size.0 >= dims.0 - 192
+            && at.1 + size.1 >= dims.1 - 192;
+        if enter || keep {
+            if !address.is_empty() {
+                latch.insert(monitor.clone(), address);
+            }
+            covering.entry(monitor).or_default().insert(workspace);
+        }
+    }
+    (covering, latch)
+}
+
+/// First boolean value for `key` in a JSON object segment.
+fn json_bool(json: &str, key: &str) -> bool {
+    let needle = format!("\"{key}\"");
+    let Some(at) = json.find(&needle) else {
+        return false;
+    };
+    let rest = json[at + needle.len()..].trim_start();
+    rest.strip_prefix(':')
+        .is_some_and(|r| r.trim_start().starts_with("true"))
+}
+
+/// First `[a, b]` integer pair for `key` (client `at`/`size`).
+fn json_int_pair(json: &str, key: &str) -> Option<(i64, i64)> {
+    let needle = format!("\"{key}\"");
+    let at = json.find(&needle)? + needle.len();
+    let rest = json[at..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('[')?;
+    let end = rest.find(']')?;
+    let mut nums = rest[..end]
+        .split(',')
+        .filter_map(|n| n.trim().parse::<i64>().ok());
+    Some((nums.next()?, nums.next()?))
 }
 
 /// First integer value for `key` in a JSON object segment.
@@ -1336,6 +1490,79 @@ mod tests {
         assert_eq!(got_max, vec!["1", "3"]);
         let (empty_full, empty_max) = fullscreen_maximized_by_monitor("[]", &names);
         assert!(empty_full.is_empty() && empty_max.is_empty());
+    }
+
+    #[test]
+    fn cover_state_latches_floating_cover_until_tiled() {
+        let names: std::collections::HashMap<i64, String> =
+            [(1i64, "HDMI-A-2".to_string())].into_iter().collect();
+        let dims: std::collections::HashMap<i64, (i64, i64)> =
+            [(1i64, (1920, 1080))].into_iter().collect();
+        let no_latch: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        let client = |floating: bool, fs: i64, at: &str, size: &str| {
+            format!(
+                r#"[{{"address": "0xgame", "monitor": 1, "fullscreen": {fs}, "floating": {floating}, "at": {at}, "size": {size}, "workspace": {{"id": 2, "name": "2"}}}}]"#
+            )
+        };
+        let has2 =
+            |covering: &std::collections::HashMap<String, std::collections::HashSet<String>>| {
+                covering
+                    .get("HDMI-A-2")
+                    .is_some_and(|set| set.contains("2"))
+            };
+        // Borderless floating cover (game faking fullscreen):
+        // latches and counts as covering even at fullscreen == 0.
+        let (covering, latch) = cover_state(
+            &client(true, 0, "[-6,-6]", "[1920,1080]"),
+            &names,
+            &dims,
+            &no_latch,
+        );
+        assert!(has2(&covering));
+        assert_eq!(latch.get("HDMI-A-2").map(String::as_str), Some("0xgame"));
+        // Mode-switch wobble: smaller and offset, still floating
+        // and loosely covering -- the latch holds.
+        let (covering, latch) = cover_state(
+            &client(true, 0, "[57,9]", "[1854,1062]"),
+            &names,
+            &dims,
+            &latch,
+        );
+        assert!(has2(&covering));
+        assert_eq!(latch.get("HDMI-A-2").map(String::as_str), Some("0xgame"));
+        // Tiled again: latch drops, bar may return.
+        let (covering, latch) = cover_state(
+            &client(false, 0, "[57,9]", "[1854,1062]"),
+            &names,
+            &dims,
+            &latch,
+        );
+        assert!(!has2(&covering) && latch.is_empty());
+        // Shrunk to a windowed floating size: latch drops.
+        let (_, latch) = cover_state(
+            &client(true, 0, "[300,200]", "[1280,720]"),
+            &names,
+            &dims,
+            &no_latch,
+        );
+        assert!(latch.is_empty());
+        // True fullscreen latches regardless of floating.
+        let (covering, latch) = cover_state(
+            &client(false, 2, "[0,0]", "[1920,1080]"),
+            &names,
+            &dims,
+            &no_latch,
+        );
+        assert!(has2(&covering));
+        assert_eq!(latch.get("HDMI-A-2").map(String::as_str), Some("0xgame"));
+        // A normal tiled window never covers.
+        let (covering, latch) = cover_state(
+            &client(false, 0, "[57,9]", "[1854,1062]"),
+            &names,
+            &dims,
+            &no_latch,
+        );
+        assert!(!has2(&covering) && latch.is_empty());
     }
 
     #[test]
