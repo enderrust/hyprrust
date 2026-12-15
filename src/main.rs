@@ -30,6 +30,7 @@ mod dbus;
 mod dbus_fixtures;
 mod draw;
 mod hypr;
+mod icon;
 mod ipc;
 mod launcher;
 mod layout;

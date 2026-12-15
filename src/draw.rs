@@ -127,6 +127,9 @@ pub(crate) struct Run {
     pub(crate) icon: Option<String>,
     pub(crate) icon_color: Color,
     pub(crate) icon_width: u32,
+    /// Tintable raster icon (SVG/PNG file) when the icon spec
+    /// resolved to a file; glyphs use `icon` text instead.
+    pub(crate) icon_mask: Option<std::rc::Rc<crate::icon::IconMask>>,
     pub(crate) hovered: bool,
     pub(crate) render: RenderKind,
     pub(crate) fraction: Option<f32>,
@@ -169,6 +172,7 @@ fn base_run(module: &ModuleConfig, style: TextStyle, gap: u32, index: usize) -> 
         icon: None,
         icon_color: module.text_color(),
         icon_width: 0,
+        icon_mask: None,
         hovered: false,
         render: RenderKind::Label,
         fraction: None,
@@ -484,6 +488,7 @@ pub(crate) fn draw_run(
     // which leaves the icon visibly off-center in its pill (and pushes
     // circle rings across the pill border). Re-center on the ink box.
     if vertical
+        && run.icon_mask.is_none()
         && (run.text.trim().is_empty() || run.render == RenderKind::Circle)
         && let Some(icon) = run.icon.as_deref().filter(|icon| !icon.is_empty())
         && let Some((ink_left, ink_w)) = text.glyph_ink_box(icon, run.style, run.family.as_deref())
@@ -498,10 +503,18 @@ pub(crate) fn draw_run(
         // Center/radius come from the rasterized glyph itself, not its
         // advance box — nerd-font icons ink wider than their advance.
         let thickness = ((line_height / 6).max(2)) as i32;
-        if let Some(icon_text) = run.icon.as_deref().filter(|i| !i.is_empty())
-            && let Some((cx, cy, half_diag)) =
-                text.glyph_ink_center(icon_text, run.style, run.family.as_deref(), text_x, text_y)
-        {
+        let center = if let Some(mask) = &run.icon_mask {
+            Some((
+                text_x as i32 + mask.width as i32 / 2,
+                text_y as i32 + line_height as i32 / 2,
+                ((mask.width + mask.height) / 4).max(1) as i32,
+            ))
+        } else if let Some(icon_text) = run.icon.as_deref().filter(|i| !i.is_empty()) {
+            text.glyph_ink_center(icon_text, run.style, run.family.as_deref(), text_x, text_y)
+        } else {
+            None
+        };
+        if let Some((cx, cy, half_diag)) = center {
             // Clamp to the run box so the ring never peaks outside.
             let fit = [
                 cx - run.x as i32,
@@ -532,7 +545,19 @@ pub(crate) fn draw_run(
         }
     }
 
-    if let Some(icon) = run.icon.as_deref().filter(|icon| !icon.is_empty()) {
+    if let Some(mask) = &run.icon_mask {
+        let mask_y = text_y as i32 + (line_height as i32 - mask.height as i32) / 2;
+        crate::paint::draw_alpha_mask(
+            pixels,
+            width,
+            height,
+            text_x as i32,
+            mask_y,
+            mask,
+            run.icon_color,
+        );
+        text_x = text_x.saturating_add(run.icon_width);
+    } else if let Some(icon) = run.icon.as_deref().filter(|icon| !icon.is_empty()) {
         text.draw(
             pixels,
             width,
@@ -807,6 +832,29 @@ fn measure_module(
     Some(vec![run])
 }
 
+/// Resolves a run icon spec to (tintable mask, advance width incl.
+/// the usual 4px gap). File paths and themed names that resolve to
+/// an icon file become masks; glyphs and unresolved names stay text.
+fn resolve_run_icon(
+    text: &mut TextRenderer,
+    spec: Option<&str>,
+    style: TextStyle,
+    family: Option<&str>,
+) -> (Option<std::rc::Rc<crate::icon::IconMask>>, u32) {
+    let Some(spec) = spec.filter(|s| !s.is_empty()) else {
+        return (None, 0);
+    };
+    // Single glyphs are text; multi-char specs may be files/names.
+    if spec.chars().count() > 1 || spec.contains('/') {
+        let pixel_size = (style.size.ceil() as u32).clamp(1, 256);
+        if let Some(mask) = text.icon_mask(spec, pixel_size) {
+            let width = mask.width + 4;
+            return (Some(mask), width);
+        }
+    }
+    (None, text.measure(spec, style, family) + 4)
+}
+
 /// Builds one run from already-formatted text.
 #[allow(clippy::too_many_arguments)]
 fn build_run(
@@ -827,11 +875,8 @@ fn build_run(
     let padding_y = spx(module.padding_y.unwrap_or(0), scale);
     let value = metric_value(module, data);
     let icon = resolve_icon(module, data, value);
-    let icon_width = icon
-        .as_deref()
-        .filter(|icon| !icon.is_empty())
-        .map(|icon| text.measure(icon, style, module.family.as_deref()) + 4)
-        .unwrap_or(0);
+    let (icon_mask, icon_width) =
+        resolve_run_icon(text, icon.as_deref(), style, module.family.as_deref());
     let content_width = text.measure(&content, style, module.family.as_deref());
     let render = module.render.unwrap_or(RenderKind::Label);
     let graph_width = match render {
@@ -904,6 +949,7 @@ fn build_run(
     run.padding_x = padding_x;
     run.padding_y = padding_y;
     run.icon = icon.clone();
+    run.icon_mask = icon_mask;
     run.icon_color = module.icon_color.unwrap_or(color);
     run.icon_width = icon_width;
     run.hovered = data.hovered_module == Some(index);
@@ -914,12 +960,10 @@ fn build_run(
     // A state rule may have swapped the icon; re-measure so centering
     // and spacing follow the glyph actually drawn.
     if run.icon != icon {
-        run.icon_width = run
-            .icon
-            .as_deref()
-            .filter(|icon| !icon.is_empty())
-            .map(|icon| text.measure(icon, style, module.family.as_deref()) + 4)
-            .unwrap_or(0);
+        let (mask, width) =
+            resolve_run_icon(text, run.icon.as_deref(), style, module.family.as_deref());
+        run.icon_mask = mask;
+        run.icon_width = width;
     }
     run
 }
@@ -1502,6 +1546,7 @@ mod tests {
             icon: None,
             icon_color: Color::new(0, 0, 0, 255),
             icon_width: 0,
+            icon_mask: None,
             hovered: false,
             render: RenderKind::Label,
             fraction: None,
