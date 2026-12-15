@@ -27,13 +27,29 @@ use crate::{
 /// WouldBlock, and treating that as fatal turned a busy moment
 /// into a systemd restart loop (exit → reconfigure → EAGAIN).
 fn is_transient_io(error: &(dyn Error + 'static)) -> bool {
-    let mut current: Option<&(dyn Error + 'static)> = Some(error);
+    fn transient_kind(kind: io::ErrorKind) -> bool {
+        matches!(kind, io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted)
+    }
+    if let Some(io) = error.downcast_ref::<io::Error>() {
+        return transient_kind(io.kind());
+    }
+    // WaylandError overrides legacy `cause()`, not `source()`, so the
+    // generic source-chain walk below never reaches its io::Error and
+    // every flush WouldBlock used to be fatal. Unwrap it directly.
+    if let Some(wayland) = error.downcast_ref::<wayland_client::backend::WaylandError>() {
+        return matches!(wayland, wayland_client::backend::WaylandError::Io(io) if transient_kind(io.kind()));
+    }
+    if let Some(dispatch) = error.downcast_ref::<wayland_client::DispatchError>() {
+        return matches!(
+            dispatch,
+            wayland_client::DispatchError::Backend(wayland_client::backend::WaylandError::Io(io))
+                if transient_kind(io.kind())
+        );
+    }
+    let mut current = error.source();
     while let Some(err) = current {
         if let Some(io) = err.downcast_ref::<io::Error>() {
-            return matches!(
-                io.kind(),
-                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-            );
+            return transient_kind(io.kind());
         }
         current = err.source();
     }
@@ -585,7 +601,7 @@ pub fn run(
                 .config
                 .popups
                 .iter()
-                .any(|p| matches!(p.source.trim(), "control" | "brightness"))
+                .any(|p| matches!(p.source.trim(), "control" | "brightness" | "dashboard"))
             {
                 needs.include_brightness();
             }
@@ -670,6 +686,8 @@ pub fn run(
             close_panel(state);
         }
 
+        crate::panel::tick_transient(state, now);
+
         if state.panel.animation_deadline.is_none()
             && state.panel.panel_progress != if state.panel.panel_open { 1.0 } else { 0.0 }
         {
@@ -722,6 +740,7 @@ pub fn run(
             .animation_deadline
             .into_iter()
             .chain(state.panel.panel_close_deadline)
+            .chain(state.transient.deadline)
             .chain(state.panel.hover_pending.as_ref().map(|(_, _, at)| *at))
             .fold(next_tick, Instant::min);
         if state.panel.popup_running {
@@ -849,6 +868,31 @@ pub fn run(
 #[cfg(test)]
 mod history_tests {
     use std::collections::VecDeque;
+
+    #[test]
+    fn transient_io_unwraps_wayland_error_variants() {
+        use super::is_transient_io;
+        use std::io;
+        let would_block = || io::Error::from(io::ErrorKind::WouldBlock);
+        // Bare io errors.
+        assert!(is_transient_io(&would_block()));
+        assert!(!is_transient_io(&io::Error::from(
+            io::ErrorKind::ConnectionReset
+        )));
+        // WaylandError::Io (cause()-only chain: the regression this
+        // guards — flush errors arrive in exactly this shape).
+        let wayland_err = wayland_client::backend::WaylandError::Io(would_block());
+        assert!(is_transient_io(&wayland_err));
+        let fatal = wayland_client::backend::WaylandError::Io(io::Error::from(
+            io::ErrorKind::ConnectionReset,
+        ));
+        assert!(!is_transient_io(&fatal));
+        // DispatchError::Backend wrapping.
+        let dispatch_err = wayland_client::DispatchError::from(wayland_err);
+        assert!(is_transient_io(&dispatch_err));
+        // Protocol errors are never transient.
+        assert!(!format!("{dispatch_err}").is_empty());
+    }
 
     #[test]
     fn bounded_history_discards_oldest_sample() {

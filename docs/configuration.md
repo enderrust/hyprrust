@@ -353,7 +353,7 @@ layout and colors (`title`, `format`, `padding_x`, `max_rows`, `radius`,
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `name` | string | Name referenced by a module's `popup` or `toggle_popup:<name>` |
-| `source` | string | `bluetooth`, `exec:<command>`, `static`, `notifications`, `media` (now-playing card), `volume`/`brightness` (OSDs), `calendar`, `control` (toggles), `launcher` (application search), `clipboard` (cliphist history), `network` (Wi-Fi access points), or `wallpaper` (image chooser) |
+| `source` | string | `bluetooth`, `exec:<command>`, `static`, `notifications`, `media` (now-playing card), `volume`/`brightness` (OSDs), `calendar`, `control` (toggles), `launcher` (application search), `clipboard` (cliphist history), `network` (Wi-Fi access points), `wallpaper` (image chooser), or `dashboard` (fullscreen overview) |
 | `interval` | integer | `exec:` refresh period in seconds; default `30` |
 | `lines` | array | Rows for `source = "static"`; label templates (aligned with `rows`, `{value}` = live value) for `control`; 12 month names + optional weekday header for `calendar` |
 | `rows` | array | `control` only: row keys in display order (any subset/order): `volume`, `volume-down`, `volume-up`, `brightness`, `brightness-down`, `brightness-up`, `wifi`, `bluetooth`, `idle`, `notifications`, `lock`, `suspend`, `restart`, `shutdown`, `logoff` (the last five run the matching `power:*` actions) |
@@ -449,6 +449,19 @@ order and labels are configuration: `rows` picks keys in any order, and
 holding the live value (`50%`, `On`, `muted`, ...). Defaults without
 either key reproduce the canonical layout.
 
+The `dashboard` source is a fullscreen overview surface: date/time,
+the calendar month, recent notifications, now-playing, system status
+(CPU/RAM/temp/disk/battery/brightness/network/volume), and the
+canonical control rows (clickable/Enter-activatable like `control`,
+including the delegated `power:lock` → `hyprlock` row — hyprrust never
+implements its own lock/auth). It always opens fullscreen with
+exclusive keyboard focus (Esc closes) and needs no trigger module:
+`hyprrust toggle-popup dashboard` from a keybind works out of the box,
+as does any `[[popup]]` with `source = "dashboard"` (its `lines`
+supply calendar month names/weekday header like `calendar`).
+Any popup can instead opt into fullscreen sizing with
+`fullscreen = true`.
+
 The `calendar` source accepts 12 month names in `lines` plus an optional
 13th weekday-header line; English defaults otherwise.
 
@@ -456,6 +469,17 @@ Volume/brightness OSDs are popups named `volume`/`brightness` (built in
 when undefined). Their duration, bar glyphs/cells, label formats, and
 built-in titles come from the `[panel]` OSD keys below — or from a user
 `[[popup]]` with the same name, like every other popup.
+
+Notification toasts and volume/brightness OSDs share a dedicated
+transient surface (top-right, below a horizontal bar), independent of
+the popup panel: they appear without opening, closing, or being
+blocked by a popup, take no keyboard focus, and are destroyed when
+they expire (`toast_ms`, default 5000, for notifications; `osd_ms`
+for OSDs) — click dismisses early. A toast shows for each newly
+arrived notification (updates/replacements of an existing one do not
+toast) unless notifications are muted (DND); the newest transient
+replaces any showing one. Toast styling comes from the
+`notifications` popup's panel when defined, else `[panel]`.
 
 The `media` popup's first three rows (title/artist/status) can be
 overridden with `lines` templates using `{title}`, `{artist}`,
@@ -584,6 +608,8 @@ accepts these keys individually.
 | `shadow_offset_y` | integer | `0` | Vertical shadow offset |
 | `animation_ms` | integer | `320` | Open/close reveal duration; `0` disables it |
 | `osd_ms` | integer | `1400` | Volume/brightness OSD auto-close delay |
+| `toast_ms` | integer | `5000` | Notification toast auto-close delay |
+| `fullscreen` | boolean | `false` | Open this popup (or a `[[popup]]`) fullscreen; `dashboard` always does |
 | `osd_bar` | string | `"█░"` | OSD bar glyphs: first char filled, second empty |
 | `osd_bar_cells` | integer | `20` | OSD bar cell count |
 | `osd_volume_format` | string | `"Volume {value}%"` | Volume OSD label template |

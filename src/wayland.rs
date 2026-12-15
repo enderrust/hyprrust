@@ -21,7 +21,7 @@ use crate::{
     shm::{ShmBuffer, create_shm_buffer},
     state::{
         APP_ID, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BarRole, BarSurface, PanelRole, State,
-        WallpaperRole, WallpaperSurface,
+        TransientRole, WallpaperRole, WallpaperSurface,
     },
 };
 
@@ -204,6 +204,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 if button_state != WEnum::Value(wl_pointer::ButtonState::Pressed) {
                     return;
                 }
+                // Clicking a toast/OSD dismisses it (panel untouched).
+                if state.input.pointer_on_transient {
+                    crate::panel::hide_transient(state);
+                    return;
+                }
                 // Panel row clicks (dismiss a notification, activate a menu item).
                 if state.input.pointer_on_panel && state.panel.panel_open {
                     // Wallpaper color swatches sit above the rows.
@@ -359,12 +364,19 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 if state.input.pointer_on_panel && state.panel.panel_open {
                     if axis == WEnum::Value(wl_pointer::Axis::VerticalScroll) {
                         let count = crate::panel::panel_row_count(state);
-                        let max_rows = state
-                            .config
-                            .popup_panel(&state.panel.popup_name)
-                            .map(|p| p.max_rows)
-                            .unwrap_or(state.config.panel.max_rows)
-                            .max(1);
+                        let max_rows = if matches!(
+                            state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                            Some(crate::config::PopupSource::Dashboard)
+                        ) {
+                            count.max(1)
+                        } else {
+                            state
+                                .config
+                                .popup_panel(&state.panel.popup_name)
+                                .map(|p| p.max_rows)
+                                .unwrap_or(state.config.panel.max_rows)
+                                .max(1)
+                        };
                         let max_offset = count.saturating_sub(max_rows);
                         state.panel.scroll_accum += value;
                         let mut changed = false;
@@ -481,6 +493,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     .map(|b| b.id);
                 state.input.pointer_on_bar = state.pointer_bar.is_some();
                 state.input.pointer_on_panel = state.panel.panel_surface.as_ref() == Some(&surface);
+                state.input.pointer_on_transient =
+                    state.transient.surface.as_ref() == Some(&surface);
                 // Entering the bar or panel cancels a pending leave-close so the
                 // pointer can travel between them.
                 state.panel.panel_close_deadline = None;
@@ -622,10 +636,14 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 if state.panel.panel_surface.as_ref() == Some(&surface) {
                     state.input.pointer_on_panel = false;
                 }
+                if state.transient.surface.as_ref() == Some(&surface) {
+                    state.input.pointer_on_transient = false;
+                }
                 if state.panel.panel_open
                     && !state.panel.popup_keyboard
                     && !state.input.pointer_on_bar
                     && !state.input.pointer_on_panel
+                    && !state.input.pointer_on_transient
                 {
                     // Give the pointer time to reach the other surface.
                     state.panel.panel_close_deadline = Some(Instant::now() + close_delay(state));
@@ -1097,6 +1115,81 @@ impl Dispatch<wl_buffer::WlBuffer, PanelRole> for State {
     }
 }
 
+/// Handles configure and close for the transient (toast/OSD) surface.
+impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, TransientRole> for State {
+    fn event(
+        state: &mut Self,
+        layer_surface: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        _: &TransientRole,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_layer_surface_v1::Event::Configure {
+                serial,
+                width,
+                height,
+            } => {
+                layer_surface.ack_configure(serial);
+                if width == 0 || height == 0 {
+                    return;
+                }
+                let scale = state.transient_scale();
+                let (bw, bh) = (
+                    (width as f32 * scale).round().max(1.0) as u32,
+                    (height as f32 * scale).round().max(1.0) as u32,
+                );
+                let needs_buffer = state
+                    .transient
+                    .buffer
+                    .as_ref()
+                    .is_none_or(|buffer| buffer.width != bw || buffer.height != bh);
+                if needs_buffer {
+                    if let Some(old) = state.transient.buffer.take() {
+                        old.proxy.destroy();
+                    }
+                    match create_buffer(state, bw, bh, qh, TransientRole) {
+                        Ok(buffer) => {
+                            state.transient.buffer = Some(buffer);
+                            state.transient.released = true;
+                        }
+                        Err(error) => {
+                            eprintln!("Transient buffer creation failed: {error}");
+                            crate::panel::hide_transient(state);
+                            return;
+                        }
+                    }
+                }
+                state.transient.configured = true;
+                state.transient.dirty = true;
+            }
+            zwlr_layer_surface_v1::Event::Closed => {
+                state.transient.configured = false;
+                state.transient.deadline = None;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Marks the transient buffer reusable when the compositor releases it.
+impl Dispatch<wl_buffer::WlBuffer, TransientRole> for State {
+    fn event(
+        state: &mut Self,
+        _: &wl_buffer::WlBuffer,
+        event: wl_buffer::Event,
+        _: &TransientRole,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_buffer::Event::Release = event {
+            state.transient.released = true;
+            state.transient.dirty = true;
+        }
+    }
+}
+
 /// Handles configure and close for one wallpaper layer surface.
 /// A zero size or decode failure here must never stop the bar.
 impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, WallpaperRole> for State {
@@ -1217,9 +1310,10 @@ pub fn pump_session_bus(state: &mut State, qh: &QueueHandle<State>) {
             monitor.tray_icons(),
             monitor.notif_details(),
             monitor.take_tray_menu(),
+            monitor.notifications_silent(),
         )
     };
-    let (count, latest, media, tray, details, menu) = snapshot;
+    let (count, latest, media, tray, details, menu, silent) = snapshot;
     state.notifications = count;
     state.notif_latest = latest;
     // Format rows with the notifications popup's template when defined
@@ -1251,6 +1345,22 @@ pub fn pump_session_bus(state: &mut State, qh: &QueueHandle<State>) {
                 .replace("{line}", &legacy)
         })
         .collect();
+    // Toast genuinely new arrivals (count grew) unless DND is on;
+    // replacements/updates (same count) never toast.
+    if std::env::var_os("HYPRRUST_DEBUG_TOAST").is_some() {
+        eprintln!(
+            "Hyprrust: toast check silent={silent} details={} prev={}",
+            details.len(),
+            state.notif_details_prev.len()
+        );
+    }
+    if !silent
+        && details.len() > state.notif_details_prev.len()
+        && let Some((app, summary, body)) = details.last().cloned()
+    {
+        crate::panel::show_notification_toast(state, &app, &summary, &body, qh);
+    }
+    state.notif_details_prev = details;
     state.media = media;
     let media_templates = state
         .config
@@ -1769,6 +1879,63 @@ where
         .as_ref()
         .ok_or_else(|| std::io::Error::other("wl_shm is unavailable"))?;
     create_shm_buffer(shm, width, height, qh, user_data)
+}
+
+/// (Re)creates the transient toast/OSD surface bound to `output_id`:
+/// overlay layer, top-right anchored, never takes keyboard focus, no
+/// exclusive zone. Destroyed again by `panel::hide_transient`.
+pub(crate) fn ensure_transient_surface(state: &mut State, output_id: u32, qh: &QueueHandle<State>) {
+    if state.transient.output == Some(output_id) && state.transient.layer.is_some() {
+        return;
+    }
+    let Some(out) = state.outputs.iter().find(|o| o.id == output_id) else {
+        return;
+    };
+    let (Some(compositor), Some(layer_shell)) =
+        (state.compositor.clone(), state.layer_shell.clone())
+    else {
+        return;
+    };
+    if let Some(buffer) = state.transient.buffer.take() {
+        buffer.proxy.destroy();
+    }
+    if let Some(layer) = state.transient.layer.take() {
+        layer.destroy();
+    }
+    if let Some(surface) = state.transient.surface.take() {
+        surface.destroy();
+    }
+    let output_obj = out.obj.clone();
+    let surface = compositor.create_surface(qh, ());
+    let layer = layer_shell.get_layer_surface(
+        &surface,
+        Some(&output_obj),
+        zwlr_layer_shell_v1::Layer::Overlay,
+        format!("{APP_ID}-toast").to_string(),
+        qh,
+        TransientRole,
+    );
+    // A zero set_size is only legal with both horizontal anchors; ours
+    // has Right alone, and a 0-width commit is a fatal protocol error.
+    // First creation therefore starts at 1x1 uncommitted — the caller
+    // (`show_transient` -> `resize_transient`) sets the real size and
+    // commits immediately after.
+    let (initial_w, initial_h) = (state.transient.width, state.transient.height);
+    layer.set_size(initial_w.max(1), initial_h.max(1));
+    layer.set_anchor(zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Right);
+    layer.set_exclusive_zone(0);
+    layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::OnDemand);
+    state.transient.surface = Some(surface);
+    state.transient.layer = Some(layer);
+    state.transient.output = Some(output_id);
+    state.transient.configured = false;
+    state.transient.released = false;
+    if initial_w > 0
+        && initial_h > 0
+        && let Some(surface) = state.transient.surface.as_ref()
+    {
+        surface.commit();
+    }
 }
 
 /// (Re)creates the popup panel surface bound to `output_id` when the

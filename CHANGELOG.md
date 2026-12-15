@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+- Fix: `GetServerInformation` replies are now encoded as `ssss`
+  (four separate strings). The previous array-encoded body did not
+  match the signature, so dbus-broker dropped the session connection
+  whenever a libnotify client called it first — notifications from
+  such clients never arrived (and the bus reconnect-looped).
+- Fix: transient Wayland IO classification now unwraps
+  `WaylandError`/`DispatchError` directly. `WaylandError` exposes its
+  io error via legacy `cause()`, not `source()`, so flush/dispatch
+  `WouldBlock` under load was treated as fatal (restart loop).
+
+- Notification toasts and volume/brightness OSDs now render on a
+  dedicated transient surface (top-right, click to dismiss, destroyed
+  on expiry) instead of the popup panel: they no longer open/close or
+  get suppressed by popups. New `[panel]` key `toast_ms` (default
+  5000) controls toast lifetime; toasts respect notification DND.
+- New `dashboard` popup source: a fullscreen overview (date/time,
+  calendar, recent notifications, now-playing, system status, and
+  clickable control rows incl. delegated `power:lock`). Open with
+  `hyprrust toggle-popup dashboard`; any popup can opt into
+  fullscreen sizing with `fullscreen = true`.
+
 - Fullscreen auto-hide now also covers games that fake fullscreen
   with a borderless floating window covering the output: the bar
   stays hidden through mode-switch resizes that drop Hyprland's
