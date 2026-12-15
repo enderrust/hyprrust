@@ -50,9 +50,13 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             bar.dirty = true;
         }
         state.panel.panel_dirty = true;
+        if state.transient.deadline.is_some() {
+            state.transient.dirty = true;
+        }
     }
 
     if !state.panel.panel_dirty
+        && !state.transient.dirty
         && state.bars.iter().all(|b| !b.dirty)
         && state.wallpapers.iter().all(|w| !w.dirty)
     {
@@ -287,6 +291,19 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             resize_panel(state);
         }
     }
+    // Dashboard rows embed live sections (clock/calendar/media/system);
+    // rebuild like the control center when they change.
+    if matches!(
+        state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+        Some(crate::config::PopupSource::Dashboard)
+    ) {
+        let (rows, start) = crate::panel::build_dashboard_rows(state);
+        if rows != state.dashboard_rows {
+            state.dashboard_rows = rows;
+            state.dashboard_control_start = start;
+            resize_panel(state);
+        }
+    }
 
     // Re-check `panel_configured`: drawing the bar above can resize the panel,
     // which invalidates its configure and must defer this frame.
@@ -347,6 +364,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
                 Some((panel, PopupSource::Clipboard)) => (panel, &state.clipboard.rows),
                 Some((panel, PopupSource::Wallpaper)) => (panel, &state.wallpaper_menu.rows),
                 Some((panel, PopupSource::Network)) => (panel, &state.network_rows),
+                Some((panel, PopupSource::Dashboard)) => (panel, &state.dashboard_rows),
                 None if state.panel.popup_name == "__tray_menu" => {
                     (&state.config.panel, &state.tray_menu_rows)
                 }
@@ -366,10 +384,25 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             }
             p
         });
+        // The dashboard is always fullscreen and shows every row.
+        let dashboard_panel = (matches!(
+            state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+            Some(PopupSource::Dashboard)
+        ))
+        .then(|| {
+            let mut p = panel.clone();
+            p.fullscreen = true;
+            p.max_rows = state.dashboard_rows.len().max(1);
+            if state.config.popup_spec(&state.panel.popup_name).is_none() {
+                p.title = "Dashboard".to_string();
+            }
+            p
+        });
         let panel = osd_panel
             .as_ref()
             .or(tray_panel.as_ref())
             .or(wallpaper_panel.as_ref())
+            .or(dashboard_panel.as_ref())
             .unwrap_or(panel);
 
         let is_wallpaper = matches!(
@@ -415,6 +448,42 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         surface.commit();
         state.panel.panel_released = false;
         state.panel.panel_dirty = false;
+    }
+
+    // Transient toast/OSD surface: independent of the panel above, so
+    // it draws even while a popup is open (and vice versa).
+    if state.transient.dirty
+        && state.transient.configured
+        && state.transient.released
+        && state.transient.panel.is_some()
+        && let Some(surface) = state.transient.surface.clone()
+        && let Some(mut buffer) = state.transient.buffer.take()
+    {
+        let panel = state.transient.panel.clone().unwrap_or_default();
+        let scale = state.transient_scale();
+        draw_panel(
+            buffer.mapping.bytes_mut(),
+            buffer.width,
+            buffer.height,
+            &mut state.text,
+            1.0,
+            &state.config,
+            &panel,
+            &state.transient.rows,
+            scale,
+            0,
+            None,
+            0,
+            None,
+            &[],
+        );
+        surface.set_buffer_scale(scale.round() as i32);
+        surface.attach(Some(&buffer.proxy), 0, 0);
+        surface.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
+        surface.commit();
+        state.transient.buffer = Some(buffer);
+        state.transient.released = false;
+        state.transient.dirty = false;
     }
 
     Ok(())

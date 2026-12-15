@@ -540,6 +540,7 @@ fn active_rows(state: &State) -> &[String] {
         Some(PopupSource::Launcher) => &state.launcher.rows,
         Some(PopupSource::Clipboard) => &state.clipboard.rows,
         Some(PopupSource::Network) => &state.network_rows,
+        Some(PopupSource::Dashboard) => &state.dashboard_rows,
         Some(PopupSource::Wallpaper) => &state.wallpaper_menu.rows,
         _ => &state.bluetooth_devices,
     }
@@ -562,6 +563,11 @@ pub(crate) fn popup_row_action(state: &State, row: usize) -> Option<String> {
         },
         Some(PopupSource::Control) => control_row_keys(state)
             .get(row)
+            .and_then(|key| control_action(key))
+            .map(str::to_string),
+        Some(PopupSource::Dashboard) => row
+            .checked_sub(state.dashboard_control_start)
+            .and_then(|i| crate::config::CONTROL_ROW_KEYS.get(i))
             .and_then(|key| control_action(key))
             .map(str::to_string),
         _ => None,
@@ -710,6 +716,94 @@ fn osd_rows(label: &str, percent: u8, panel: &PanelConfig) -> Vec<String> {
     vec![label.to_string(), bar]
 }
 
+fn opt_pct(value: Option<u32>) -> String {
+    value.map_or_else(|| "--".to_string(), |v| format!("{v}%"))
+}
+
+/// Builds fullscreen-dashboard rows: date/time, calendar, recent
+/// notifications, now-playing, system status, then the canonical
+/// control rows (clickable via `popup_row_action`). Returns the rows
+/// plus the index where the control section starts.
+pub(crate) fn build_dashboard_rows(state: &State) -> (Vec<String>, usize) {
+    let fallback = &state.config.font.clock_fallback;
+    let date = crate::metrics::format_clock_with("%a %d %b %Y", fallback);
+    let time = crate::metrics::format_clock_with("%H:%M", fallback);
+    let mut rows = vec![format!("{date}  {time}"), String::new()];
+
+    let spec = state.config.popup_spec("dashboard").cloned();
+    let lines = spec.as_ref().and_then(|s| s.lines.clone());
+    let sunday_start = spec
+        .as_ref()
+        .is_some_and(|s| matches!(s.week_start.as_deref(), Some("sunday" | "sun")));
+    let today_format = spec
+        .as_ref()
+        .and_then(|s| s.today_format.as_deref())
+        .unwrap_or("[{day}]");
+    rows.extend(calendar_rows(lines.as_deref(), sunday_start, today_format));
+
+    rows.push(String::new());
+    rows.push("Notifications".to_string());
+    if state.notif_rows.is_empty() {
+        rows.push("  none".to_string());
+    } else {
+        rows.extend(
+            state
+                .notif_rows
+                .iter()
+                .take(3)
+                .map(|row| format!("  {row}")),
+        );
+    }
+
+    rows.push(String::new());
+    rows.push("Now playing".to_string());
+    if state.media_rows.is_empty() {
+        rows.push("  --".to_string());
+    } else {
+        rows.extend(
+            state
+                .media_rows
+                .iter()
+                .take(3)
+                .map(|row| format!("  {row}")),
+        );
+    }
+
+    let m = &state.metrics;
+    rows.push(String::new());
+    rows.push("System".to_string());
+    rows.push(format!(
+        "  CPU {}  RAM {}  Temp {}  Disk {}",
+        opt_pct(m.cpu),
+        opt_pct(m.ram),
+        m.temp.map_or_else(|| "--".to_string(), |v| format!("{v}C")),
+        opt_pct(m.storage),
+    ));
+    let net = if state.network.ssid.is_empty() {
+        state.network.state.clone()
+    } else {
+        format!("{} ({})", state.network.state, state.network.ssid)
+    };
+    let audio = state.audio.lock().map(|g| *g).unwrap_or_default();
+    rows.push(format!(
+        "  Battery {}  Brightness {}  {}  Volume {}%{}",
+        opt_pct(m.battery),
+        opt_pct(m.brightness),
+        net,
+        audio.volume,
+        if audio.muted { " (muted)" } else { "" },
+    ));
+
+    rows.push(String::new());
+    rows.push("Controls".to_string());
+    let control_start = rows.len();
+    for key in crate::config::CONTROL_ROW_KEYS {
+        let (label, _) = control_value(state, key);
+        rows.push(format!("  {label}"));
+    }
+    (rows, control_start)
+}
+
 pub(crate) fn volume_osd_rows(volume: u32, muted: bool, panel: &PanelConfig) -> Vec<String> {
     let v = volume.min(100) as u8;
     let label = if muted {
@@ -731,17 +825,202 @@ pub(crate) fn brightness_osd_rows(percent: u32, panel: &PanelConfig) -> Vec<Stri
     osd_rows(&label, percent.min(100) as u8, panel)
 }
 
-/// Shows (or refreshes) a transient OSD popup (`volume`/`brightness`)
-/// that closes itself after the panel's `osd_ms` deadline.
+/// Rows for a notification toast: the formatted headline, then the
+/// body lines (bounded) when the body adds information.
+pub(crate) fn toast_rows(app: &str, summary: &str, body: &str) -> Vec<String> {
+    let headline = match (app.is_empty(), summary.is_empty()) {
+        (true, _) => summary.to_string(),
+        (_, true) => app.to_string(),
+        _ => format!("{app}: {summary}"),
+    };
+    let mut rows = vec![headline];
+    if !body.is_empty() && body != summary {
+        rows.extend(body.lines().take(4).map(str::to_string));
+    }
+    rows
+}
+
+/// Shows (or replaces) the transient surface: notification toasts and
+/// volume/brightness OSDs live here, never on the popup panel, so they
+/// neither steal it from an open popup nor are suppressed by one.
+/// Returns false when no transient surface can be created yet (no
+/// bar/output), letting callers fall back to the panel path.
+fn show_transient(
+    state: &mut State,
+    title: &str,
+    rows: Vec<String>,
+    mut panel: PanelConfig,
+    delay_ms: u64,
+    qh: &wayland_client::QueueHandle<State>,
+) -> bool {
+    let Some(output_id) = state.bars.first().map(|b| b.id) else {
+        return false;
+    };
+    crate::wayland::ensure_transient_surface(state, output_id, qh);
+    if state.transient.surface.is_none() {
+        return false;
+    }
+    panel.title = title.to_string();
+    panel.format = "{name}".to_string();
+    state.transient.title = panel.title.clone();
+    state.transient.rows = rows;
+    state.transient.panel = Some(panel);
+    state.transient.deadline = Some(Instant::now() + Duration::from_millis(delay_ms));
+    resize_transient(state);
+    state.transient.dirty = true;
+    true
+}
+
+/// Shows a notification toast for a newly arrived notification.
+pub(crate) fn show_notification_toast(
+    state: &mut State,
+    app: &str,
+    summary: &str,
+    body: &str,
+    qh: &wayland_client::QueueHandle<State>,
+) {
+    let panel = state
+        .config
+        .popup_panel("notifications")
+        .cloned()
+        .unwrap_or_else(|| state.config.panel.clone());
+    let delay_ms = panel.toast_ms;
+    let title = if app.is_empty() {
+        "Notification".to_string()
+    } else {
+        app.to_string()
+    };
+    let shown = show_transient(
+        state,
+        &title,
+        toast_rows(app, summary, body),
+        panel,
+        delay_ms,
+        qh,
+    );
+    if std::env::var_os("HYPRRUST_DEBUG_TOAST").is_some() {
+        eprintln!("Hyprrust: toast shown={shown} app={app:?} summary={summary:?}");
+    }
+}
+
+/// Destroys the transient surface and everything showing on it.
+pub(crate) fn hide_transient(state: &mut State) {
+    if let Some(buffer) = state.transient.buffer.take() {
+        buffer.proxy.destroy();
+    }
+    if let Some(layer) = state.transient.layer.take() {
+        layer.destroy();
+    }
+    if let Some(surface) = state.transient.surface.take() {
+        surface.destroy();
+    }
+    state.transient = crate::state::TransientState::default();
+    state.input.pointer_on_transient = false;
+}
+
+/// Expires the transient surface when its deadline passes (runtime tick).
+pub(crate) fn tick_transient(state: &mut State, now: Instant) {
+    if state.transient.deadline.is_some_and(|d| now >= d) {
+        hide_transient(state);
+    }
+}
+
+/// Sizes the transient surface to its rows (measured like the panel,
+/// anchored top-right below/away from the bar by `resize_transient`).
+fn resize_transient(state: &mut State) {
+    let Some(panel) = state.transient.panel.clone() else {
+        return;
+    };
+    let scale = state.transient_scale();
+    let spx = |v: u32| (v as f32 * scale).round() as u32;
+    let mut scaled = panel.clone();
+    scaled.padding_x = spx(scaled.padding_x);
+    scaled.padding_y = spx(scaled.padding_y);
+    scaled.title_gap = spx(scaled.title_gap);
+    scaled.row_gap = spx(scaled.row_gap);
+    scaled.min_width = spx(scaled.min_width);
+    scaled.max_width = spx(scaled.max_width);
+    scaled.shadow_size = spx(scaled.shadow_size);
+    let mut style = state.config.font.style(None);
+    let font_factor = panel.font_factor(state.config.font.size);
+    style.size *= scale * font_factor;
+    style.line_height *= scale * font_factor;
+    let line_height = style.line_height.ceil() as u32;
+    let rows = state.transient.rows.clone();
+    let (pixel_w, pixel_h) = {
+        let text = &mut state.text;
+        panel_size(&scaled, &rows, line_height, |label| {
+            text.measure(label, style, None)
+        })
+    };
+    let (width, height) = (
+        (pixel_w as f32 / scale).ceil() as u32,
+        (pixel_h as f32 / scale).ceil() as u32,
+    );
+    if width == state.transient.width && height == state.transient.height {
+        return;
+    }
+    state.transient.width = width;
+    state.transient.height = height;
+    state.transient.configured = false;
+    if let Some(layer) = state.transient.layer.as_ref() {
+        let below_bar = !matches!(
+            state.config.bar.position,
+            crate::config::BarPosition::Left | crate::config::BarPosition::Right
+        );
+        let top = if below_bar {
+            state.config.bar.height + state.config.bar.margin_y + 8
+        } else {
+            8
+        };
+        layer.set_size(width, height);
+        layer.set_margin(top as i32, 8, 0, 0);
+    }
+    if let Some(surface) = state.transient.surface.as_ref() {
+        surface.commit();
+    }
+}
+
+/// Shows (or refreshes) a transient OSD (`volume`/`brightness`) on the
+/// transient surface; the popup panel is never touched. Falls back to
+/// the legacy panel OSD only when no transient surface exists yet.
 pub(crate) fn show_osd(state: &mut State, name: &str, qh: &wayland_client::QueueHandle<State>) {
-    let deadline = Instant::now() + Duration::from_millis(osd_panel_config(state, name).osd_ms);
+    let panel = osd_panel_config(state, name);
+    let user_defined = state.config.popup_spec(name).is_some();
+    let (rows, title) = match name {
+        "volume" => (
+            state.volume_rows.clone(),
+            if user_defined {
+                panel.title.clone()
+            } else {
+                state.config.panel.volume_title.clone()
+            },
+        ),
+        "brightness" => (
+            state.brightness_rows.clone(),
+            if user_defined {
+                panel.title.clone()
+            } else {
+                state.config.panel.brightness_title.clone()
+            },
+        ),
+        _ => return,
+    };
+    if rows.is_empty() {
+        return;
+    }
+    let delay_ms = panel.osd_ms;
+    if show_transient(state, &title, rows, panel, delay_ms, qh) {
+        return;
+    }
+    // Fallback: the old panel path (no surface/output available yet).
+    let deadline = Instant::now() + Duration::from_millis(delay_ms);
     if state.panel.panel_open && state.panel.popup_name == name {
         state.panel.panel_close_deadline = Some(deadline);
         state.panel.panel_dirty = true;
         resize_panel(state);
         return;
     }
-    // Don't steal the surface from a click-opened popup.
     if state.panel.panel_open {
         return;
     }
@@ -860,15 +1139,24 @@ pub(crate) fn update_panel_margin(state: &mut State) {
     };
 
     let trigger = trigger_x(state);
-    let (top, right, bottom, left) = panel_margins(
-        &state.config,
-        panel,
-        state.output_width(),
-        state.output_height(),
-        state.panel.panel_width,
-        state.panel.panel_height,
-        trigger,
-    );
+    let fullscreen = panel.fullscreen
+        || matches!(
+            state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+            Some(PopupSource::Dashboard)
+        );
+    let (top, right, bottom, left) = if fullscreen {
+        (0, 0, 0, 0)
+    } else {
+        panel_margins(
+            &state.config,
+            panel,
+            state.output_width(),
+            state.output_height(),
+            state.panel.panel_width,
+            state.panel.panel_height,
+            trigger,
+        )
+    };
     layer_surface.set_margin(top, right, bottom, left);
 
     if let Some(surface) = state.panel.panel_surface.as_ref() {
@@ -952,10 +1240,24 @@ pub(crate) fn resize_panel(state: &mut State) {
         // Plus the color-filter swatch bar above the rows.
         pixel_h = pixel_h.saturating_add(line_height + scaled.row_gap);
     }
-    let (width, height) = (
+    let (mut width, mut height) = (
         (pixel_w as f32 / scale).ceil() as u32,
         (pixel_h as f32 / scale).ceil() as u32,
     );
+    // Fullscreen popups (the dashboard, or `fullscreen = true`) take
+    // the whole output regardless of their measured content size.
+    let fullscreen = panel.fullscreen
+        || matches!(
+            state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+            Some(PopupSource::Dashboard)
+        );
+    if fullscreen {
+        let (ow, oh) = (state.output_width(), state.output_height());
+        if ow > 0 && oh > 0 {
+            width = ow as u32;
+            height = oh as u32;
+        }
+    }
 
     if width == state.panel.panel_width
         && height == state.panel.panel_height
@@ -973,17 +1275,33 @@ pub(crate) fn resize_panel(state: &mut State) {
     state.panel.panel_configured = false;
 
     if let Some(layer_surface) = state.panel.panel_layer.as_ref() {
-        let (top, right, bottom, left) = panel_margins(
-            &state.config,
-            &panel,
-            state.output_width(),
-            state.output_height(),
-            width,
-            height,
-            trigger,
-        );
-        layer_surface.set_size(width, height);
-        layer_surface.set_margin(top, right, bottom, left);
+        if fullscreen {
+            // Anchor all four edges with a zero size so the compositor
+            // stretches the surface over the output (a Top|Left anchor
+            // with output size would be pushed aside by the bar's
+            // exclusive zone and spill off the opposite edge).
+            layer_surface.set_anchor(
+                zwlr_layer_surface_v1::Anchor::Top
+                    | zwlr_layer_surface_v1::Anchor::Bottom
+                    | zwlr_layer_surface_v1::Anchor::Left
+                    | zwlr_layer_surface_v1::Anchor::Right,
+            );
+            layer_surface.set_size(0, 0);
+            layer_surface.set_margin(0, 0, 0, 0);
+        } else {
+            let (top, right, bottom, left) = panel_margins(
+                &state.config,
+                &panel,
+                state.output_width(),
+                state.output_height(),
+                width,
+                height,
+                trigger,
+            );
+            layer_surface.set_anchor(panel_anchor(&panel));
+            layer_surface.set_size(width, height);
+            layer_surface.set_margin(top, right, bottom, left);
+        }
     }
 
     // Commit with no new buffer so the compositor applies the size and sends
@@ -1116,7 +1434,12 @@ pub(crate) fn open_popup(
         // anchor at the bar edge like OSDs.
         let keybound_only = matches!(
             state.config.popup(name).map(|(_, s)| s),
-            Some(PopupSource::Clipboard | PopupSource::Network | PopupSource::Wallpaper)
+            Some(
+                PopupSource::Clipboard
+                    | PopupSource::Network
+                    | PopupSource::Wallpaper
+                    | PopupSource::Dashboard
+            )
         );
         if !osd
             && !keybound_only
@@ -1162,6 +1485,11 @@ pub(crate) fn open_popup(
                 state.calendar_rows = calendar_rows(lines.as_deref(), sunday_start, today_format);
             }
             PopupSource::Control => state.control_rows = control_rows(state),
+            PopupSource::Dashboard => {
+                let (rows, start) = build_dashboard_rows(state);
+                state.dashboard_rows = rows;
+                state.dashboard_control_start = start;
+            }
             PopupSource::Launcher => {
                 let spec = state.config.popup_spec(name).cloned();
                 state
@@ -1205,7 +1533,7 @@ pub(crate) fn open_popup(
     // every other popup restores OnDemand.
     let exclusive = matches!(
         state.config.popup(name).map(|(_, s)| s),
-        Some(PopupSource::Launcher | PopupSource::Wallpaper)
+        Some(PopupSource::Launcher | PopupSource::Wallpaper | PopupSource::Dashboard)
     );
     set_panel_keyboard_exclusive(state, exclusive);
     resize_panel(state);
@@ -1255,7 +1583,16 @@ pub(crate) fn panel_row_count(state: &State) -> usize {
 /// to the last full window.
 pub(crate) fn ensure_panel_visible(state: &mut State) {
     let count = panel_row_count(state);
-    let max_rows = active_panel(state).map(|p| p.max_rows).unwrap_or(1).max(1);
+    // The dashboard draws every row (fullscreen); never scroll it.
+    let is_dashboard = matches!(
+        state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+        Some(PopupSource::Dashboard)
+    );
+    let max_rows = if is_dashboard {
+        count.max(1)
+    } else {
+        active_panel(state).map(|p| p.max_rows).unwrap_or(1).max(1)
+    };
     let selected = state.panel.selected_row;
     if selected < state.panel.scroll_offset {
         state.panel.scroll_offset = selected;
@@ -1271,7 +1608,19 @@ pub(crate) fn ensure_panel_visible(state: &mut State) {
 /// Row index under a panel-local pointer position, if any. Geometry mirrors
 /// `draw_panel` in logical surface coordinates.
 pub(crate) fn panel_row_at(state: &State, x: f64, y: f64) -> Option<usize> {
-    let panel = active_panel(state)?;
+    // The dashboard draws all rows; the legacy panel's max_rows must
+    // not cap hit-testing below the visible fullscreen content.
+    let mut dashboard_panel;
+    let panel = if matches!(
+        state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+        Some(PopupSource::Dashboard)
+    ) {
+        dashboard_panel = active_panel(state)?.clone();
+        dashboard_panel.max_rows = active_rows(state).len().max(1);
+        &dashboard_panel
+    } else {
+        active_panel(state)?
+    };
     let style = state.config.font.style(None);
     let line_height = style.line_height.ceil() as u32;
     // The wallpaper chooser draws a color-filter bar above its rows.
@@ -1343,6 +1692,32 @@ fn row_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toast_rows_headline_and_body_rules() {
+        // App + summary headline, body appended once.
+        assert_eq!(
+            toast_rows("Mail", "Hello", "Body text"),
+            vec!["Mail: Hello".to_string(), "Body text".to_string()]
+        );
+        // Empty app falls back to the summary; a body equal to the
+        // summary is not duplicated.
+        assert_eq!(toast_rows("", "Hello", "Hello"), vec!["Hello".to_string()]);
+        // Empty summary falls back to the app; multiline bodies are
+        // bounded to four lines.
+        assert_eq!(
+            toast_rows("Mail", "", "a\nb\nc\nd\ne"),
+            vec![
+                "Mail".to_string(),
+                "a".to_string(),
+                "b".to_string(),
+                "c".to_string(),
+                "d".to_string()
+            ]
+        );
+        // Nothing to say still yields one (empty) headline row.
+        assert_eq!(toast_rows("", "", ""), vec![String::new()]);
+    }
 
     #[test]
     fn row_at_caps_by_max_rows_and_skips_gaps() {

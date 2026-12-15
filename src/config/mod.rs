@@ -360,6 +360,11 @@ pub struct PanelConfig {
     pub animation_ms: u64,
     /// OSD (volume/brightness) auto-close delay in milliseconds.
     pub osd_ms: u64,
+    /// Notification toast auto-close delay in milliseconds.
+    pub toast_ms: u64,
+    /// Render this popup as a fullscreen surface (output-sized, no
+    /// margins). The built-in `dashboard` source always does this.
+    pub fullscreen: bool,
     /// OSD bar glyphs: first char filled cell, second char empty cell.
     pub osd_bar: String,
     /// OSD bar cell count.
@@ -407,6 +412,7 @@ impl PanelConfig {
         self.offset_y = self.offset_y.clamp(-16_384, 16_384);
         self.animation_ms = self.animation_ms.clamp(0, 10_000);
         self.osd_ms = self.osd_ms.clamp(0, 30_000);
+        self.toast_ms = self.toast_ms.clamp(0, 30_000);
         self.osd_bar_cells = self.osd_bar_cells.clamp(1, 100);
         if self.osd_bar.chars().count() < 2 {
             self.osd_bar = "█░".to_string();
@@ -449,6 +455,8 @@ impl Default for PanelConfig {
             shadow_offset_y: 0,
             animation_ms: 320,
             osd_ms: 1400,
+            toast_ms: 5000,
+            fullscreen: false,
             osd_bar: "█░".to_string(),
             osd_bar_cells: 20,
             osd_volume_format: "Volume {value}%".to_string(),
@@ -551,6 +559,7 @@ pub(crate) enum PopupSource<'a> {
     Clipboard,
     Network,
     Wallpaper,
+    Dashboard,
 }
 
 /// One bar module. Order in the file is render order inside its zone.
@@ -1156,6 +1165,8 @@ impl Config {
                 PopupSource::Network
             } else if source == "wallpaper" {
                 PopupSource::Wallpaper
+            } else if source == "dashboard" {
+                PopupSource::Dashboard
             } else if let Some(command) = source.strip_prefix("exec:") {
                 PopupSource::Exec(command.trim())
             } else {
@@ -1174,6 +1185,8 @@ impl Config {
             "clipboard" => Some((&self.panel, PopupSource::Clipboard)),
             "network" => Some((&self.panel, PopupSource::Network)),
             "wallpaper" => Some((&self.panel, PopupSource::Wallpaper)),
+            "dashboard" => Some((&self.panel, PopupSource::Dashboard)),
+            "notifications" => Some((&self.panel, PopupSource::Notifications)),
             _ => None,
         }
     }
@@ -1400,10 +1413,11 @@ impl Config {
                 && source != "clipboard"
                 && source != "network"
                 && source != "wallpaper"
+                && source != "dashboard"
                 && !source.starts_with("exec:")
             {
                 return Err(format!(
-                    "popup {} has unknown source {:?}; use bluetooth, exec:<command>, static, media, volume, brightness, calendar, control, launcher, clipboard, network, wallpaper, or notifications",
+                    "popup {} has unknown source {:?}; use bluetooth, exec:<command>, static, media, volume, brightness, calendar, control, launcher, clipboard, network, wallpaper, dashboard, or notifications",
                     popup.name, popup.source
                 ));
             }
@@ -1801,6 +1815,34 @@ mod tests {
         let (panel, source) = config.popup("bluetooth").unwrap();
         assert_eq!(*panel, config.panel);
         assert_eq!(source, PopupSource::Bluetooth);
+    }
+
+    #[test]
+    fn dashboard_popup_resolves_and_transient_defaults() {
+        // Built-in dashboard falls back to the legacy panel, whose
+        // transient defaults are a 5 s toast and non-fullscreen.
+        let config = Config::default();
+        let (panel, source) = config.popup("dashboard").unwrap();
+        assert_eq!(source, PopupSource::Dashboard);
+        assert_eq!(panel.toast_ms, 5000);
+        assert!(!panel.fullscreen);
+
+        // A user dashboard popup validates and keeps its own panel knobs.
+        let mut config: Config = toml::from_str(
+            r##"
+            [[popup]]
+            name = "dash"
+            source = "dashboard"
+            fullscreen = true
+            toast_ms = 9000
+            "##,
+        )
+        .unwrap();
+        config.normalize().unwrap();
+        let (panel, source) = config.popup("dash").unwrap();
+        assert_eq!(source, PopupSource::Dashboard);
+        assert!(panel.fullscreen);
+        assert_eq!(panel.toast_ms, 9000);
     }
 
     #[test]

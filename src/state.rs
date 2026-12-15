@@ -88,6 +88,34 @@ pub(crate) struct BarSurface {
 /// User data marking the panel's layer surface and buffers.
 pub(crate) struct PanelRole;
 
+/// User data marking the transient (toast/OSD) layer surface and buffers.
+pub(crate) struct TransientRole;
+
+/// Transient surface for notification toasts and volume/brightness OSDs.
+///
+/// Deliberately independent of the popup panel: a toast or OSD never
+/// hijacks, closes, or is blocked by an open popup. One slot only —
+/// the newest transient replaces the showing one and resets its
+/// deadline; the surface is destroyed outright on expiry, so an idle
+/// desktop pays nothing for the feature.
+#[derive(Default)]
+pub(crate) struct TransientState {
+    pub(crate) surface: Option<wl_surface::WlSurface>,
+    pub(crate) layer: Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
+    pub(crate) buffer: Option<ShmBuffer>,
+    pub(crate) released: bool,
+    pub(crate) configured: bool,
+    pub(crate) output: Option<u32>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) title: String,
+    pub(crate) rows: Vec<String>,
+    /// Panel styling snapshot taken at show time.
+    pub(crate) panel: Option<crate::config::PanelConfig>,
+    pub(crate) deadline: Option<Instant>,
+    pub(crate) dirty: bool,
+}
+
 /// Linux input event code for the left mouse button.
 pub(crate) const BTN_LEFT: u32 = 0x110;
 /// Linux input event code for the right mouse button.
@@ -187,6 +215,7 @@ pub(crate) struct InputState {
     pub(crate) pointer_y: f64,
     pub(crate) pointer_on_bar: bool,
     pub(crate) pointer_on_panel: bool,
+    pub(crate) pointer_on_transient: bool,
 }
 
 /// All runtime state owned by the single-threaded event loop.
@@ -222,6 +251,8 @@ pub(crate) struct State {
     /// Bar surface the pointer is currently on, if any.
     pub(crate) pointer_bar: Option<u32>,
     pub(crate) panel: PanelState,
+    /// Notification toasts / volume-brightness OSDs (own surface).
+    pub(crate) transient: TransientState,
     pub(crate) input: InputState,
     // True when visible text changed and a redraw is pending.
     pub(crate) dirty: bool,
@@ -255,6 +286,12 @@ pub(crate) struct State {
     pub(crate) tray_icons: Vec<crate::metrics::TrayIcon>,
     pub(crate) notif_latest: String,
     pub(crate) notif_rows: Vec<String>,
+    /// Previous pump's notification details, to spot genuinely new
+    /// arrivals (count grew) for toasts.
+    pub(crate) notif_details_prev: Vec<(String, String, String)>,
+    /// Fullscreen dashboard rows and where its control section starts.
+    pub(crate) dashboard_rows: Vec<String>,
+    pub(crate) dashboard_control_start: usize,
     pub(crate) volume_rows: Vec<String>,
     pub(crate) brightness_rows: Vec<String>,
     pub(crate) calendar_rows: Vec<String>,
@@ -386,6 +423,23 @@ impl State {
         match self
             .panel
             .panel_output
+            .and_then(|id| self.bars.iter().find(|b| b.id == id))
+            .or_else(|| self.bars.first())
+        {
+            Some(bar) => self.bar_scale(bar.id),
+            None => self
+                .outputs
+                .first()
+                .map(|o| o.scale.max(1) as f32)
+                .unwrap_or(1.0),
+        }
+    }
+
+    /// Scale of the output the transient surface lives on (first bar's).
+    pub(crate) fn transient_scale(&self) -> f32 {
+        match self
+            .transient
+            .output
             .and_then(|id| self.bars.iter().find(|b| b.id == id))
             .or_else(|| self.bars.first())
         {
