@@ -357,6 +357,24 @@ pub(crate) fn network_password_cancel(state: &mut State) -> bool {
     true
 }
 
+/// Easing curves for panel/toast reveal animations. Unknown names
+/// fall back to ease-out (config normalization also enforces this).
+pub(crate) fn ease_progress(progress: f32, easing: &str) -> f32 {
+    let p = progress.clamp(0.0, 1.0);
+    match easing.trim() {
+        "linear" => p,
+        "ease-in" => p * p * p,
+        "ease-in-out" => {
+            if p < 0.5 {
+                4.0 * p * p * p
+            } else {
+                1.0 - (-2.0 * p + 2.0).powi(3) / 2.0
+            }
+        }
+        _ => 1.0 - (1.0 - p).powi(3),
+    }
+}
+
 /// Replaces row placeholders in a popup template.
 pub(crate) fn fill_row(template: &str, row: &str, index: usize) -> String {
     // Fast path for the common pass-through templates (one allocation
@@ -866,6 +884,11 @@ fn show_transient(
     state.transient.rows = rows;
     state.transient.panel = Some(panel);
     state.transient.deadline = Some(Instant::now() + Duration::from_millis(delay_ms));
+    // A fresh show animates in; refreshing a showing transient (rapid
+    // volume changes) keeps its entrance progress instead of restarting.
+    if state.transient.shown_at.is_none() {
+        state.transient.shown_at = Some(Instant::now());
+    }
     resize_transient(state);
     state.transient.dirty = true;
     true
@@ -918,10 +941,69 @@ pub(crate) fn hide_transient(state: &mut State) {
     state.input.pointer_on_transient = false;
 }
 
-/// Expires the transient surface when its deadline passes (runtime tick).
+/// Resting top margin of the transient surface (below a horizontal
+/// bar, or a small inset beside a vertical one).
+fn transient_top_margin(state: &State) -> i32 {
+    let below_bar = !matches!(
+        state.config.bar.position,
+        crate::config::BarPosition::Left | crate::config::BarPosition::Right
+    );
+    if below_bar {
+        (state.config.bar.height + state.config.bar.margin_y + 8) as i32
+    } else {
+        8
+    }
+}
+
+/// Eased entrance progress (0..1) of the showing transient at `now`.
+/// Instant (1.0) when animation is disabled or already finished.
+pub(crate) fn transient_progress(state: &State, now: Instant) -> f32 {
+    let (Some(shown_at), Some(panel)) = (state.transient.shown_at, state.transient.panel.as_ref())
+    else {
+        return 1.0;
+    };
+    if panel.animation_ms == 0 {
+        return 1.0;
+    }
+    let elapsed = now.saturating_duration_since(shown_at).as_secs_f32() * 1000.0;
+    ease_progress(elapsed / panel.animation_ms as f32, &panel.easing)
+}
+
+/// Next frame deadline while the transient entrance animation runs
+/// (None when settled): the runtime wakes at this cadence to redraw.
+pub(crate) fn transient_frame_deadline(state: &State, now: Instant) -> Option<Instant> {
+    if transient_progress(state, now) >= 1.0 {
+        return None;
+    }
+    let panel = state.transient.panel.as_ref()?;
+    let end = state.transient.shown_at? + Duration::from_millis(panel.animation_ms);
+    Some((now + Duration::from_millis(16)).min(end))
+}
+
+/// Slides the transient surface down into its resting margin as the
+/// entrance animation progresses (compositor applies margin on commit).
+fn update_transient_margin(state: &State, eased: f32) {
+    let Some(layer) = state.transient.layer.as_ref() else {
+        return;
+    };
+    let slide = ((1.0 - eased) * 24.0).round() as i32;
+    layer.set_margin(transient_top_margin(state) - slide, 8, 0, 0);
+    if let Some(surface) = state.transient.surface.as_ref() {
+        surface.commit();
+    }
+}
+
+/// Expires the transient surface when its deadline passes and steps
+/// its slide-in animation while running (runtime tick).
 pub(crate) fn tick_transient(state: &mut State, now: Instant) {
     if state.transient.deadline.is_some_and(|d| now >= d) {
         hide_transient(state);
+        return;
+    }
+    let progress = transient_progress(state, now);
+    if progress < 1.0 {
+        update_transient_margin(state, progress);
+        state.transient.dirty = true;
     }
 }
 
@@ -964,17 +1046,8 @@ fn resize_transient(state: &mut State) {
     state.transient.height = height;
     state.transient.configured = false;
     if let Some(layer) = state.transient.layer.as_ref() {
-        let below_bar = !matches!(
-            state.config.bar.position,
-            crate::config::BarPosition::Left | crate::config::BarPosition::Right
-        );
-        let top = if below_bar {
-            state.config.bar.height + state.config.bar.margin_y + 8
-        } else {
-            8
-        };
         layer.set_size(width, height);
-        layer.set_margin(top as i32, 8, 0, 0);
+        layer.set_margin(transient_top_margin(state), 8, 0, 0);
     }
     if let Some(surface) = state.transient.surface.as_ref() {
         surface.commit();
@@ -1692,6 +1765,37 @@ fn row_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ease_progress_curves() {
+        // Endpoints hold for every curve; linear is identity.
+        for curve in ["linear", "ease-out", "ease-in", "ease-in-out", "bogus"] {
+            assert_eq!(ease_progress(0.0, curve), 0.0, "{curve} at 0");
+            assert_eq!(ease_progress(1.0, curve), 1.0, "{curve} at 1");
+        }
+        assert_eq!(ease_progress(0.3, "linear"), 0.3);
+        // ease-out starts fast: past halfway by progress 0.3.
+        assert!(ease_progress(0.3, "ease-out") > 0.6);
+        assert!(ease_progress(0.3, "ease-out") > ease_progress(0.3, "linear"));
+        // ease-in starts slow; ease-in-out is symmetric around 0.5.
+        assert!(ease_progress(0.3, "ease-in") < 0.1);
+        assert!((ease_progress(0.5, "ease-in-out") - 0.5).abs() < 1e-6);
+        assert!(
+            (ease_progress(0.25, "ease-in-out") + ease_progress(0.75, "ease-in-out") - 1.0).abs()
+                < 1e-6
+        );
+        // Unknown curves fall back to ease-out; inputs clamp.
+        assert_eq!(ease_progress(0.3, "bogus"), ease_progress(0.3, "ease-out"));
+        assert_eq!(ease_progress(-1.0, "ease-out"), 0.0);
+        assert_eq!(ease_progress(2.0, "ease-out"), 1.0);
+        // Monotonic non-decreasing across the range.
+        let mut prev = 0.0;
+        for i in 0..=20 {
+            let v = ease_progress(i as f32 / 20.0, "ease-in-out");
+            assert!(v >= prev, "monotonic at {i}");
+            prev = v;
+        }
+    }
 
     #[test]
     fn toast_rows_headline_and_body_rules() {

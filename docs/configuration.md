@@ -606,7 +606,8 @@ accepts these keys individually.
 | `shadow_size` | integer | `0` | Transparent margin used to paint a drop shadow |
 | `shadow_color` | color | `#00000000` | Drop shadow color |
 | `shadow_offset_y` | integer | `0` | Vertical shadow offset |
-| `animation_ms` | integer | `320` | Open/close reveal duration; `0` disables it |
+| `animation_ms` | integer | `320` | Open/close reveal duration; `0` disables it. Also the toast/OSD slide+fade-in duration |
+| `easing` | string | `"ease-out"` | Reveal curve: `linear`, `ease-out`, `ease-in`, or `ease-in-out` (unknown values fall back to `ease-out`) |
 | `osd_ms` | integer | `1400` | Volume/brightness OSD auto-close delay |
 | `toast_ms` | integer | `5000` | Notification toast auto-close delay |
 | `fullscreen` | boolean | `false` | Open this popup (or a `[[popup]]`) fullscreen; `dashboard` always does |

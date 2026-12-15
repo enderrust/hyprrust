@@ -741,6 +741,7 @@ pub fn run(
             .into_iter()
             .chain(state.panel.panel_close_deadline)
             .chain(state.transient.deadline)
+            .chain(crate::panel::transient_frame_deadline(state, now))
             .chain(state.panel.hover_pending.as_ref().map(|(_, _, at)| *at))
             .fold(next_tick, Instant::min);
         if state.panel.popup_running {

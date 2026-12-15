@@ -358,6 +358,9 @@ pub struct PanelConfig {
     pub shadow_offset_y: i32,
     /// Open/close reveal duration in milliseconds.
     pub animation_ms: u64,
+    /// Reveal easing curve: `linear`, `ease-out` (default), `ease-in`,
+    /// or `ease-in-out`. Also drives toast slide/fade-in.
+    pub easing: String,
     /// OSD (volume/brightness) auto-close delay in milliseconds.
     pub osd_ms: u64,
     /// Notification toast auto-close delay in milliseconds.
@@ -411,6 +414,12 @@ impl PanelConfig {
         self.offset_x = self.offset_x.clamp(-16_384, 16_384);
         self.offset_y = self.offset_y.clamp(-16_384, 16_384);
         self.animation_ms = self.animation_ms.clamp(0, 10_000);
+        if !matches!(
+            self.easing.trim(),
+            "linear" | "ease-out" | "ease-in" | "ease-in-out"
+        ) {
+            self.easing = "ease-out".to_string();
+        }
         self.osd_ms = self.osd_ms.clamp(0, 30_000);
         self.toast_ms = self.toast_ms.clamp(0, 30_000);
         self.osd_bar_cells = self.osd_bar_cells.clamp(1, 100);
@@ -454,6 +463,7 @@ impl Default for PanelConfig {
             shadow_color: Color::new(0, 0, 0, 0),
             shadow_offset_y: 0,
             animation_ms: 320,
+            easing: "ease-out".to_string(),
             osd_ms: 1400,
             toast_ms: 5000,
             fullscreen: false,

@@ -113,6 +113,8 @@ pub(crate) struct TransientState {
     /// Panel styling snapshot taken at show time.
     pub(crate) panel: Option<crate::config::PanelConfig>,
     pub(crate) deadline: Option<Instant>,
+    /// When the current transient was shown (slide/fade-in progress).
+    pub(crate) shown_at: Option<Instant>,
     pub(crate) dirty: bool,
 }
 

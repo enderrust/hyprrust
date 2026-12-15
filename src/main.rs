@@ -317,6 +317,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             rows: Vec::new(),
             panel: None,
             deadline: None,
+            shown_at: None,
             dirty: false,
         },
         input: crate::state::InputState {
