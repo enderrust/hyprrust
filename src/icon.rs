@@ -39,6 +39,9 @@ const MAX_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
 #[derive(Default)]
 pub(crate) struct IconCache {
     entries: HashMap<(PathBuf, u32), Rc<IconMask>>,
+    /// Spec-level memo (including misses): theme lookup walks the
+    /// filesystem, so it must not rerun per frame per row.
+    by_spec: HashMap<(String, u32), Option<Rc<IconMask>>>,
     bytes: usize,
 }
 
@@ -46,8 +49,16 @@ impl IconCache {
     /// Resolves an icon spec (path or themed name) to a mask whose
     /// longest side is `pixel_size` device pixels.
     pub(crate) fn resolve(&mut self, spec: &str, pixel_size: u32) -> Option<Rc<IconMask>> {
-        let path = resolve_icon_path(spec)?;
-        self.mask_for_path(&path, pixel_size)
+        let key = (spec.to_string(), pixel_size);
+        if let Some(hit) = self.by_spec.get(&key) {
+            return hit.clone();
+        }
+        let mask = resolve_icon_path(spec).and_then(|path| self.mask_for_path(&path, pixel_size));
+        if self.by_spec.len() >= 1024 {
+            self.by_spec.clear();
+        }
+        self.by_spec.insert(key, mask.clone());
+        mask
     }
 
     /// Loads (or returns the cached) mask for one file at one size.
@@ -66,12 +77,27 @@ impl IconCache {
         }
         if self.bytes + mask.alpha.len() > MAX_CACHE_BYTES {
             self.entries.clear();
+            self.by_spec.clear();
             self.bytes = 0;
         }
         self.bytes += mask.alpha.len();
         self.entries.insert(key, Rc::clone(&mask));
         Some(mask)
     }
+}
+
+/// Converts a mask to premultiplied RGBA tinted with `color` (the
+/// layout tray pixmaps use), for image-thumbnail draw paths.
+pub(crate) fn tinted_rgba(mask: &IconMask, color: crate::config::Color) -> Vec<u8> {
+    let mut out = Vec::with_capacity(mask.alpha.len() * 4);
+    for &a in &mask.alpha {
+        let a16 = a as u16;
+        out.push((color.r as u16 * a16 / 255) as u8);
+        out.push((color.g as u16 * a16 / 255) as u8);
+        out.push((color.b as u16 * a16 / 255) as u8);
+        out.push(a);
+    }
+    out
 }
 
 /// Resolves a spec to an existing file: an explicit path (with `~`
@@ -1363,6 +1389,19 @@ mod tests {
         assert!(!Rc::ptr_eq(&a, &c));
         assert_eq!((c.width, c.height), (32, 32));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn tinted_rgba_premultiplies() {
+        let mask = IconMask {
+            width: 2,
+            height: 1,
+            alpha: vec![255, 128],
+        };
+        let rgba = tinted_rgba(&mask, crate::config::Color::new(200, 100, 50, 255));
+        // Full coverage keeps the color; half coverage halves it
+        // (premultiplied) with alpha preserved.
+        assert_eq!(rgba, vec![200, 100, 50, 255, 100, 50, 25, 128]);
     }
 
     #[test]

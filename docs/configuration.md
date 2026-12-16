@@ -412,6 +412,9 @@ launches it directly (field codes stripped, `Terminal=true` goes through
 the `terminal` key, `$TERMINAL`, or the first terminal on PATH). Arrow
 keys move the selection, Backspace edits, Esc closes. Give it `max_rows`
 of 12 or more. The built-in name `launcher` works without defining a popup.
+Rows show each entry's `.desktop` `Icon=` (themed name or path) as a
+monochrome thumbnail tinted with the panel item color when it resolves
+through the icon mask cache; unresolved icons leave the column blank.
 
 The `clipboard` source lists `cliphist` history (populated on open,
 `max_clips` rows). Enter or click restores that entry to the
