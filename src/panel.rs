@@ -1308,6 +1308,14 @@ pub(crate) fn resize_panel(state: &mut State) {
             .min(scaled.max_width + 2 * scaled.shadow_size);
         // Plus the color-filter swatch bar above the rows.
         pixel_h = pixel_h.saturating_add(line_height + scaled.row_gap);
+    } else if matches!(
+        state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+        Some(PopupSource::Launcher)
+    ) {
+        // Launcher rows carry an app-icon thumbnail column.
+        pixel_w = pixel_w
+            .saturating_add(2 * line_height + spx(8))
+            .min(scaled.max_width + 2 * scaled.shadow_size);
     }
     let (mut width, mut height) = (
         (pixel_w as f32 / scale).ceil() as u32,

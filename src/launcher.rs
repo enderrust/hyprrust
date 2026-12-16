@@ -16,6 +16,8 @@ const DEFAULT_RESCAN_SECS: u64 = 30;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct AppEntry {
     pub(crate) name: String,
+    /// `.desktop` `Icon=` value (themed name or absolute path).
+    pub(crate) icon: String,
     /// Lowercased search fields, computed once at scan time so
     /// per-keystroke filtering does not re-lowercase every entry.
     name_lc: String,
@@ -180,6 +182,38 @@ pub(crate) fn activate(state: &State, row: usize) -> bool {
         state.launcher.terminal_template.as_deref(),
     );
     true
+}
+
+/// Thumbnail icons aligned with launcher rows (row 0 is the search
+/// header and never has one): each visible entry's `Icon=` resolved
+/// to a tinted mask pixmap for the panel thumbnail column. Bounded
+/// by the same rows cap the labels use.
+pub(crate) fn row_thumbs(
+    state: &mut State,
+    pixel_size: u32,
+    tint: crate::config::Color,
+) -> Vec<Option<crate::metrics::TrayIcon>> {
+    let cap = state.launcher.rows_cap;
+    let entries = filter_apps(&state.launcher.all, &state.launcher.query);
+    let mut out = vec![None];
+    for entry in entries.iter().take(cap) {
+        let thumb = if entry.icon.is_empty() {
+            None
+        } else {
+            state
+                .text
+                .icon_mask(&entry.icon, pixel_size)
+                .map(|mask| crate::metrics::TrayIcon {
+                    service: String::new(),
+                    title: entry.name.clone(),
+                    width: mask.width,
+                    height: mask.height,
+                    rgba: std::rc::Rc::new(crate::icon::tinted_rgba(&mask, tint)),
+                })
+        };
+        out.push(thumb);
+    }
+    out
 }
 
 /// Shell-joins argv with single-quote escaping for template commands.
@@ -382,6 +416,7 @@ fn parse_desktop(text: &str) -> Option<AppEntry> {
     let mut keywords = String::new();
     let mut exec: Option<String> = None;
     let mut try_exec: Option<String> = None;
+    let mut icon = String::new();
     let mut terminal = false;
     let mut in_entry = false;
     for line in text.lines() {
@@ -407,6 +442,7 @@ fn parse_desktop(text: &str) -> Option<AppEntry> {
             "GenericName" => generic = value.to_string(),
             "Keywords" => keywords = value.replace(';', " "),
             "Exec" => exec = Some(value.to_string()),
+            "Icon" => icon = value.to_string(),
             "TryExec" => try_exec = Some(value.to_string()),
             "Terminal" => terminal = value.eq_ignore_ascii_case("true"),
             "NoDisplay" | "Hidden" if value.eq_ignore_ascii_case("true") => return None,
@@ -432,6 +468,7 @@ fn parse_desktop(text: &str) -> Option<AppEntry> {
         keywords_lc: keywords.to_lowercase(),
         generic_lc: generic.to_lowercase(),
         name,
+        icon,
         argv,
         terminal,
     })
@@ -573,6 +610,7 @@ mod tests {
             generic_lc: generic.to_lowercase(),
             keywords_lc: keywords.to_lowercase(),
             name: name.to_string(),
+            icon: String::new(),
             argv: vec![name.to_string()],
             terminal: false,
         }
@@ -581,9 +619,10 @@ mod tests {
     #[test]
     fn parses_desktop_entry_and_skips_nodisplay() {
         let text = "\
-[Desktop Entry]\nType=Application\nName=Firefox\nGenericName=Web Browser\nKeywords=web;internet;\nExec=firefox %u\nTerminal=false\n";
+[Desktop Entry]\nType=Application\nName=Firefox\nGenericName=Web Browser\nKeywords=web;internet;\nExec=firefox %u\nIcon=firefox\nTerminal=false\n";
         let parsed = parse_desktop(text).unwrap();
         assert_eq!(parsed.name, "Firefox");
+        assert_eq!(parsed.icon, "firefox");
         assert_eq!(parsed.generic_lc, "web browser");
         assert_eq!(parsed.argv, vec!["firefox"]);
 

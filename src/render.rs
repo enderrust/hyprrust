@@ -309,8 +309,8 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
     // which invalidates its configure and must defer this frame.
     if plan.draw_panel
         && state.panel.panel_configured
-        && let Some(surface) = state.panel.panel_surface.as_ref()
-        && let Some(buffer) = state.panel.panel_buffer.as_mut()
+        && let Some(surface) = state.panel.panel_surface.clone()
+        && let Some(mut buffer) = state.panel.panel_buffer.take()
     {
         // Draw at zero progress too: `draw_panel` clears the buffer first, so a
         // closed panel leaves a fully transparent frame attached. A closed
@@ -321,6 +321,29 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             state.panel.panel_input_region.as_ref()
         };
         surface.set_input_region(input_region);
+
+        // Launcher app-icon thumbnails are resolved before the
+        // panel/rows borrows below are taken (resolution needs
+        // `&mut state` for the icon cache).
+        let is_launcher = matches!(
+            state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+            Some(PopupSource::Launcher)
+        );
+        let launcher_thumbs = if is_launcher {
+            let (px, tint) = {
+                let p = state
+                    .config
+                    .popup_panel(&state.panel.popup_name)
+                    .unwrap_or(&state.config.panel);
+                let lh = state.config.font.style(None).line_height
+                    * panel_scale
+                    * p.font_factor(state.config.font.size);
+                ((lh.ceil() as u32).clamp(1, 256), p.item_color)
+            };
+            crate::launcher::row_thumbs(state, px, tint)
+        } else {
+            Vec::new()
+        };
 
         // Built-in OSD popups inherit the [panel] title ("BLUETOOTH
         // DEVICES" by default) unless the user defined their own;
@@ -411,10 +434,12 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         );
         let view_thumbs = if is_wallpaper {
             state.wallpaper_menu.view_thumbs()
+        } else if is_launcher {
+            launcher_thumbs
         } else {
             Vec::new()
         };
-        let thumbs = is_wallpaper.then_some(view_thumbs.as_slice());
+        let thumbs = (is_wallpaper || is_launcher).then_some(view_thumbs.as_slice());
         let present_colors: Vec<&'static str> = if is_wallpaper {
             state.wallpaper_menu.present_colors()
         } else {
@@ -447,6 +472,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         surface.attach(Some(&buffer.proxy), 0, 0);
         surface.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
         surface.commit();
+        state.panel.panel_buffer = Some(buffer);
         state.panel.panel_released = false;
         state.panel.panel_dirty = false;
     }

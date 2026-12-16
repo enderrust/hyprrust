@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Launcher rows now show each entry's app icon (from `.desktop`
+  `Icon=`) in the panel thumbnail column, tinted monochrome with
+  the panel item color via the icon mask cache.
+
 - Module icons can now be files: `icon = "/path/to/icon.svg"` (or
   `~/icon.png`) or a themed name (`icon = "folder"`) renders as a
   tinted alpha-mask raster instead of a glyph. SVG files are
