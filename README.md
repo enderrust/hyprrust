@@ -1,4 +1,4 @@
-# Hyprrust (dumb edition)
+# Hyprrust (skeleton edition)
 
 A stdin-driven Wayland status bar — lemonbar for Wayland. It reads lines on
 stdin and draws them. No config file, no D-Bus, no threads, no metrics
