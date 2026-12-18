@@ -445,6 +445,7 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
         } else {
             Vec::new()
         };
+        let swatch_colors = is_wallpaper.then_some(present_colors.as_slice());
         let color_filter = if is_wallpaper {
             state.wallpaper_menu.color_filter
         } else {
@@ -463,9 +464,10 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             panel_scale,
             state.panel.selected_row,
             thumbs,
+            is_wallpaper,
             state.panel.scroll_offset,
             color_filter,
-            &present_colors,
+            swatch_colors,
         );
 
         surface.set_buffer_scale(panel_scale.round() as i32);
@@ -500,9 +502,10 @@ pub(crate) fn maybe_render(state: &mut State) -> Result<(), Box<dyn Error>> {
             scale,
             0,
             None,
+            false,
             0,
             None,
-            &[],
+            None,
         );
         // Entrance fade: scale every premultiplied channel by the
         // eased progress (<= ~100k pixels for a few frames).

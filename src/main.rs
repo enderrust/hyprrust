@@ -43,6 +43,7 @@ mod runtime;
 mod session;
 mod shm;
 mod state;
+mod svg;
 mod system;
 mod text;
 mod wallpaper;

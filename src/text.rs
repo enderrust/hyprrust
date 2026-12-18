@@ -348,6 +348,16 @@ impl TextRenderer {
         self.icons.resolve(spec, pixel_size)
     }
 
+    /// Resolves an icon spec to a full-color premultiplied RGBA image
+    /// fitted to `pixel_size`, from cache when possible.
+    pub(crate) fn icon_image(
+        &mut self,
+        spec: &str,
+        pixel_size: u32,
+    ) -> Option<std::rc::Rc<crate::icon::IconImage>> {
+        self.icons.resolve_image(spec, pixel_size)
+    }
+
     /// Swaps the font without rebuilding an already scanned system database.
     pub fn set_font(&mut self, font: &FontConfig) {
         let custom = font
