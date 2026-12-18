@@ -1232,9 +1232,14 @@ pub(crate) fn draw_panel(
     scale: f32,
     selected: usize,
     thumbs: Option<&[Option<crate::metrics::TrayIcon>]>,
+    // Draw a neutral placeholder for missing entries (wallpaper
+    // previews still decoding); false leaves the cell blank.
+    thumb_placeholders: bool,
     scroll_offset: usize,
     color_filter: Option<&'static str>,
-    present_colors: &[&'static str],
+    // `Some` only for the wallpaper chooser: enables its color-filter
+    // swatch bar (an empty slice still draws the "all" reset ring).
+    present_colors: Option<&[&'static str]>,
 ) {
     let scale = scale.max(1.0);
     let mut scaled_panel;
@@ -1365,7 +1370,9 @@ pub(crate) fn draw_panel(
     // ring followed by one filled circle per present category.
     // Drawn even with no matching rows so the filter stays
     // clearable. Geometry mirrors panel::wallpaper_filter_at.
-    if thumbs.is_some() {
+    if thumbs.is_some()
+        && let Some(present_colors) = present_colors
+    {
         let swatches =
             crate::panel::wallpaper_swatches(panel, line_height, spx(8, scale), present_colors);
         for sw in &swatches {
@@ -1483,7 +1490,7 @@ pub(crate) fn draw_panel(
                     icon.height,
                     &icon.rgba,
                 ),
-                None => fill_rect(
+                None if thumb_placeholders => fill_rect(
                     pixels,
                     width,
                     height,
@@ -1493,6 +1500,7 @@ pub(crate) fn draw_panel(
                     line_height,
                     Color::new(255, 255, 255, 24),
                 ),
+                None => {}
             }
         }
 

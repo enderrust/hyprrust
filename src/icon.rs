@@ -2,17 +2,23 @@
 //!
 //! Module icons may be a glyph (the historical path), a file path
 //! (`icon = "/path/to/icon.svg"` or `~/...`), or a themed icon name
-//! (`icon = "folder"`). Files resolve to a monochrome alpha mask
+//! (`icon = "folder"`). Files resolve to a tintable alpha mask
 //! cached per (path, pixel size) and tinted by the existing icon
 //! color at draw time — the same coverage-blend the glyph pipeline
 //! uses, so recoloring and state-rule icon swaps are free.
 //!
-//! SVG support is a deliberate subset: `<path>` `d` attribute
-//! (M/L/H/V/C/S/Q/T/A/Z, absolute and relative), `<rect>`
-//! (unrounded), `<circle>`, `<ellipse>`, `viewBox`, per-element
-//! `transform`, and `fill-rule`. Strokes, gradients, `<use>`, and
-//! text are ignored (such icons fall back to PNG or glyph).
-//! Rasterization runs at 4x supersampling, box-downsampled to
+//! Two cache flavours share the resolution: alpha masks (tinted module
+//! icons) and premultiplied RGBA images (launcher thumbnails), where
+//! achromatic/symbolic art is flagged `tintable` so callers can tint it
+//! while colorful logos keep their palette.
+//!
+//! SVG support is a hand-rolled fill+stroke subset (see `svg.rs`):
+//! `<path>` commands, `<rect>` (rounded too), `<circle>`, `<ellipse>`,
+//! `<polygon>`/`<polyline>`, nested group transforms and style
+//! inheritance, fractional opacity, `fill-rule`, approximated strokes,
+//! and basic `<use>` references. Definition subtrees are never painted;
+//! gradients paint flat, and text, filters, and dash patterns are
+//! ignored. Rasterization runs at 4x supersampling, box-downsampled to
 //! coverage — resolution-independent like glyphs.
 
 use std::{
@@ -21,11 +27,23 @@ use std::{
     rc::Rc,
 };
 
+use crate::svg::rasterize_svg;
+
 /// One cached icon: per-pixel alpha coverage, cropped to content.
 pub(crate) struct IconMask {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) alpha: Vec<u8>,
+}
+
+/// One cached color icon: premultiplied RGBA, cropped to content.
+/// `tintable` marks single-paint icons (symbolic themes, line art)
+/// that callers should tint instead of drawing in their own color.
+pub(crate) struct IconImage {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) rgba: Vec<u8>,
+    pub(crate) tintable: bool,
 }
 
 /// Hard cap on total cached mask bytes; the whole cache clears when
@@ -43,6 +61,9 @@ pub(crate) struct IconCache {
     /// filesystem, so it must not rerun per frame per row.
     by_spec: HashMap<(String, u32), Option<Rc<IconMask>>>,
     bytes: usize,
+    color_entries: HashMap<(PathBuf, u32), Rc<IconImage>>,
+    color_by_spec: HashMap<(String, u32), Option<Rc<IconImage>>>,
+    color_bytes: usize,
 }
 
 impl IconCache {
@@ -59,6 +80,44 @@ impl IconCache {
         }
         self.by_spec.insert(key, mask.clone());
         mask
+    }
+
+    /// Resolves an icon spec to a full-color (premultiplied RGBA)
+    /// image whose longest side is `pixel_size`, from cache when
+    /// possible. Uses its own cache so the alpha-mask users do not pay
+    /// for color pixels.
+    pub(crate) fn resolve_image(&mut self, spec: &str, pixel_size: u32) -> Option<Rc<IconImage>> {
+        let key = (spec.to_string(), pixel_size);
+        if let Some(hit) = self.color_by_spec.get(&key) {
+            return hit.clone();
+        }
+        let image = resolve_icon_path(spec).and_then(|path| self.image_for_path(&path, pixel_size));
+        if self.color_by_spec.len() >= 1024 {
+            self.color_by_spec.clear();
+        }
+        self.color_by_spec.insert(key, image.clone());
+        image
+    }
+
+    /// Loads (or returns the cached) color image for one file at one
+    /// size.
+    pub(crate) fn image_for_path(&mut self, path: &Path, pixel_size: u32) -> Option<Rc<IconImage>> {
+        if pixel_size == 0 {
+            return None;
+        }
+        let key = (path.to_path_buf(), pixel_size);
+        if let Some(image) = self.color_entries.get(&key) {
+            return Some(Rc::clone(image));
+        }
+        let image = Rc::new(load_image(path, pixel_size)?);
+        if self.color_bytes + image.rgba.len() > MAX_CACHE_BYTES {
+            self.color_entries.clear();
+            self.color_by_spec.clear();
+            self.color_bytes = 0;
+        }
+        self.color_bytes += image.rgba.len();
+        self.color_entries.insert(key, Rc::clone(&image));
+        Some(image)
     }
 
     /// Loads (or returns the cached) mask for one file at one size.
@@ -86,16 +145,16 @@ impl IconCache {
     }
 }
 
-/// Converts a mask to premultiplied RGBA tinted with `color` (the
-/// layout tray pixmaps use), for image-thumbnail draw paths.
-pub(crate) fn tinted_rgba(mask: &IconMask, color: crate::config::Color) -> Vec<u8> {
-    let mut out = Vec::with_capacity(mask.alpha.len() * 4);
-    for &a in &mask.alpha {
-        let a16 = a as u16;
-        out.push((color.r as u16 * a16 / 255) as u8);
-        out.push((color.g as u16 * a16 / 255) as u8);
-        out.push((color.b as u16 * a16 / 255) as u8);
-        out.push(a);
+/// Converts a color image to premultiplied RGBA tinted with `color`
+/// (same convention as `tinted_rgba`).
+pub(crate) fn tinted_image(image: &IconImage, color: crate::config::Color) -> Vec<u8> {
+    let mut out = Vec::with_capacity(image.rgba.len());
+    for px in image.rgba.as_chunks::<4>().0 {
+        let a = px[3] as u16;
+        out.push((color.r as u16 * a / 255) as u8);
+        out.push((color.g as u16 * a / 255) as u8);
+        out.push((color.b as u16 * a / 255) as u8);
+        out.push(px[3]);
     }
     out
 }
@@ -292,8 +351,40 @@ fn load_mask(path: &Path, pixel_size: u32) -> Option<IconMask> {
     crop_to_contents(raw)
 }
 
+/// Loads one icon file as a cropped, full-color image fitted to
+/// `pixel_size` on its longest side.
+fn load_image(path: &Path, pixel_size: u32) -> Option<IconImage> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() == 0 || meta.len() > MAX_SOURCE_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if ext == "svg"
+        || (ext != "png"
+            && bytes
+                .iter()
+                .find(|b| !b.is_ascii_whitespace())
+                .is_some_and(|b| *b == b'<'))
+    {
+        return crate::svg::rasterize_svg_color(&bytes, pixel_size);
+    }
+    let (w, h, rgba) = crate::png::decode_rgba(&bytes, 1024)?;
+    let tintable = rgba_is_tintable(&rgba);
+    let premultiplied = premultiply(&rgba);
+    let resized = resize_rgba(&premultiplied, w, h, pixel_size)?;
+    crop_image(IconImage {
+        tintable,
+        ..resized
+    })
+}
+
 /// Crops a mask to its non-transparent bounding box.
-fn crop_to_contents(mask: IconMask) -> Option<IconMask> {
+pub(crate) fn crop_to_contents(mask: IconMask) -> Option<IconMask> {
     let (w, h) = (mask.width as usize, mask.height as usize);
     let (mut min_x, mut min_y) = (w, h);
     let (mut max_x, mut max_y) = (0usize, 0usize);
@@ -319,6 +410,121 @@ fn crop_to_contents(mask: IconMask) -> Option<IconMask> {
         width: cw as u32,
         height: ch as u32,
         alpha,
+    })
+}
+
+/// Crops a color image to its non-transparent bounding box.
+pub(crate) fn crop_image(image: IconImage) -> Option<IconImage> {
+    let (w, h) = (image.width as usize, image.height as usize);
+    let (mut min_x, mut min_y) = (w, h);
+    let (mut max_x, mut max_y) = (0usize, 0usize);
+    for y in 0..h {
+        for x in 0..w {
+            if image.rgba[(y * w + x) * 4 + 3] > 0 {
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    if min_x > max_x {
+        return None;
+    }
+    let (cw, ch) = (max_x - min_x + 1, max_y - min_y + 1);
+    let mut rgba = Vec::with_capacity(cw * ch * 4);
+    for y in min_y..=max_y {
+        let start = (y * w + min_x) * 4;
+        rgba.extend_from_slice(&image.rgba[start..start + cw * 4]);
+    }
+    Some(IconImage {
+        width: cw as u32,
+        height: ch as u32,
+        rgba,
+        tintable: image.tintable,
+    })
+}
+
+/// Straight RGBA to premultiplied RGBA (the thumbnail draw path
+/// un-premultiplies when blending).
+fn premultiply(rgba: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(rgba.len());
+    for px in rgba.as_chunks::<4>().0 {
+        let a = px[3] as u16;
+        if a == 255 {
+            out.extend_from_slice(px);
+        } else {
+            out.push((px[0] as u16 * a / 255) as u8);
+            out.push((px[1] as u16 * a / 255) as u8);
+            out.push((px[2] as u16 * a / 255) as u8);
+            out.push(px[3]);
+        }
+    }
+    out
+}
+
+/// True when every visible pixel is achromatic (black/white/gray):
+/// symbolic line art that should be tinted rather than drawn as-is.
+/// Saturated pixels mean a real logo whose colors must survive.
+fn rgba_is_tintable(rgba: &[u8]) -> bool {
+    rgba.as_chunks::<4>().0.iter().all(|px| {
+        px[3] <= 32 || {
+            let max = px[0].max(px[1]).max(px[2]);
+            let min = px[0].min(px[1]).min(px[2]);
+            max - min <= 20
+        }
+    })
+}
+
+/// Bilinear resample of premultiplied RGBA so the longest side is
+/// `target`, preserving aspect ratio.
+fn resize_rgba(rgba: &[u8], w: u32, h: u32, target: u32) -> Option<IconImage> {
+    if w == 0 || h == 0 || rgba.len() != (w * h * 4) as usize || target == 0 {
+        return None;
+    }
+    let longest = w.max(h) as f32;
+    let scale = target as f32 / longest;
+    let (dw, dh) = (
+        ((w as f32 * scale).round() as u32).max(1),
+        ((h as f32 * scale).round() as u32).max(1),
+    );
+    if dw == w && dh == h {
+        return Some(IconImage {
+            width: w,
+            height: h,
+            rgba: rgba.to_vec(),
+            tintable: false,
+        });
+    }
+    let mut out = vec![0u8; (dw * dh * 4) as usize];
+    let at = |x: i64, y: i64, c: usize| -> f32 {
+        let xi = x.clamp(0, w as i64 - 1) as usize;
+        let yi = y.clamp(0, h as i64 - 1) as usize;
+        rgba[(yi * w as usize + xi) * 4 + c] as f32
+    };
+    for dy in 0..dh {
+        let sy = (dy as f32 + 0.5) * h as f32 / dh as f32 - 0.5;
+        let y0 = sy.floor();
+        let fy = sy - y0;
+        for dx in 0..dw {
+            let sx = (dx as f32 + 0.5) * w as f32 / dw as f32 - 0.5;
+            let x0 = sx.floor();
+            let fx = sx - x0;
+            let (x0i, y0i) = (x0 as i64, y0 as i64);
+            for c in 0..4 {
+                let v = (1.0 - fx) * (1.0 - fy) * at(x0i, y0i, c)
+                    + fx * (1.0 - fy) * at(x0i + 1, y0i, c)
+                    + (1.0 - fx) * fy * at(x0i, y0i + 1, c)
+                    + fx * fy * at(x0i + 1, y0i + 1, c);
+                out[((dy * dw + dx) * 4) as usize + c] = v.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    Some(IconImage {
+        width: dw,
+        height: dh,
+        rgba: out,
+        tintable: false,
     })
 }
 
@@ -365,928 +571,6 @@ fn resize_alpha(alpha: &[u8], w: u32, h: u32, target: u32) -> Option<IconMask> {
         height: dh,
         alpha: out,
     })
-}
-
-// ---------------------------------------------------------------------
-// SVG subset rasterizer
-
-type Pt = (f32, f32);
-
-/// 2D affine transform: x' = a*x + c*y + e, y' = b*x + d*y + f.
-#[derive(Clone, Copy)]
-struct Affine {
-    a: f32,
-    b: f32,
-    c: f32,
-    d: f32,
-    e: f32,
-    f: f32,
-}
-
-impl Affine {
-    const IDENTITY: Self = Self {
-        a: 1.0,
-        b: 0.0,
-        c: 0.0,
-        d: 1.0,
-        e: 0.0,
-        f: 0.0,
-    };
-
-    fn apply(&self, p: Pt) -> Pt {
-        (
-            self.a * p.0 + self.c * p.1 + self.e,
-            self.b * p.0 + self.d * p.1 + self.f,
-        )
-    }
-
-    /// `self ∘ other`: apply `other` first, then `self`.
-    fn mul(&self, o: &Self) -> Self {
-        Self {
-            a: self.a * o.a + self.c * o.b,
-            b: self.b * o.a + self.d * o.b,
-            c: self.a * o.c + self.c * o.d,
-            d: self.b * o.c + self.d * o.d,
-            e: self.a * o.e + self.c * o.f + self.e,
-            f: self.b * o.e + self.d * o.f + self.f,
-        }
-    }
-}
-
-fn parse_number_list(s: &str) -> Vec<f32> {
-    let mut out = Vec::new();
-    let chars: Vec<char> = s.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        while i < chars.len() && (chars[i].is_whitespace() || chars[i] == ',') {
-            i += 1;
-        }
-        if i >= chars.len() {
-            break;
-        }
-        let start = i;
-        if chars[i] == '-' || chars[i] == '+' {
-            i += 1;
-        }
-        while i < chars.len()
-            && (chars[i].is_ascii_digit() || chars[i] == '.' || chars[i] == 'e' || chars[i] == 'E')
-        {
-            // Stop an exponent's 'e' being consumed without digits is
-            // handled by float parsing failure below.
-            if (chars[i] == 'e' || chars[i] == 'E')
-                && i + 1 < chars.len()
-                && !(chars[i + 1].is_ascii_digit() || chars[i + 1] == '-' || chars[i + 1] == '+')
-            {
-                break;
-            }
-            i += 1;
-            if (chars[i - 1] == 'e' || chars[i - 1] == 'E')
-                && i < chars.len()
-                && (chars[i] == '-' || chars[i] == '+')
-            {
-                i += 1;
-            }
-        }
-        if let Ok(v) = chars[start..i].iter().collect::<String>().parse::<f32>() {
-            out.push(v);
-        } else {
-            break;
-        }
-    }
-    out
-}
-
-/// Parses an SVG `transform` attribute (translate/scale/rotate/
-/// matrix/skewX/skewY lists) into one affine. Unknown functions are
-/// skipped.
-fn parse_transform(s: &str) -> Affine {
-    let mut result = Affine::IDENTITY;
-    let chars: Vec<char> = s.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        while i < chars.len() && (chars[i].is_whitespace() || chars[i] == ',') {
-            i += 1;
-        }
-        if i >= chars.len() {
-            break;
-        }
-        let start = i;
-        while i < chars.len() && chars[i].is_ascii_alphabetic() {
-            i += 1;
-        }
-        let name: String = chars[start..i].iter().collect();
-        while i < chars.len() && chars[i].is_whitespace() {
-            i += 1;
-        }
-        if i >= chars.len() || chars[i] != '(' {
-            break;
-        }
-        i += 1;
-        let arg_start = i;
-        while i < chars.len() && chars[i] != ')' {
-            i += 1;
-        }
-        let args = parse_number_list(&chars[arg_start..i].iter().collect::<String>());
-        if i < chars.len() {
-            i += 1; // ')'
-        }
-        let m = match name.as_str() {
-            "translate" => Affine {
-                e: *args.first().unwrap_or(&0.0),
-                f: *args.get(1).unwrap_or(&0.0),
-                ..Affine::IDENTITY
-            },
-            "scale" => {
-                let sx = *args.first().unwrap_or(&1.0);
-                Affine {
-                    a: sx,
-                    d: *args.get(1).unwrap_or(&sx),
-                    ..Affine::IDENTITY
-                }
-            }
-            "rotate" => {
-                let (angle, cx, cy) = (
-                    args.first().copied().unwrap_or(0.0).to_radians(),
-                    args.get(1).copied().unwrap_or(0.0),
-                    args.get(2).copied().unwrap_or(0.0),
-                );
-                let (sin, cos) = angle.sin_cos();
-                let rot = Affine {
-                    a: cos,
-                    b: sin,
-                    c: -sin,
-                    d: cos,
-                    ..Affine::IDENTITY
-                };
-                let to_origin = Affine {
-                    e: -cx,
-                    f: -cy,
-                    ..Affine::IDENTITY
-                };
-                let back = Affine {
-                    e: cx,
-                    f: cy,
-                    ..Affine::IDENTITY
-                };
-                back.mul(&rot).mul(&to_origin)
-            }
-            "matrix" if args.len() >= 6 => Affine {
-                a: args[0],
-                b: args[1],
-                c: args[2],
-                d: args[3],
-                e: args[4],
-                f: args[5],
-            },
-            "skewX" => Affine {
-                c: args.first().copied().unwrap_or(0.0).to_radians().tan(),
-                ..Affine::IDENTITY
-            },
-            "skewY" => Affine {
-                b: args.first().copied().unwrap_or(0.0).to_radians().tan(),
-                ..Affine::IDENTITY
-            },
-            _ => Affine::IDENTITY,
-        };
-        result = result.mul(&m);
-    }
-    result
-}
-
-/// Attribute map for one tag: lowercased names to raw values.
-fn parse_attrs(tag_inner: &str) -> HashMap<String, String> {
-    let mut attrs = HashMap::new();
-    let chars: Vec<char> = tag_inner.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        while i < chars.len() && (chars[i].is_whitespace() || chars[i] == '/' || chars[i] == '>') {
-            i += 1;
-        }
-        if i >= chars.len() {
-            break;
-        }
-        let name_start = i;
-        while i < chars.len()
-            && !chars[i].is_whitespace()
-            && chars[i] != '='
-            && chars[i] != '>'
-            && chars[i] != '/'
-        {
-            i += 1;
-        }
-        let name: String = chars[name_start..i]
-            .iter()
-            .collect::<String>()
-            .to_ascii_lowercase();
-        while i < chars.len() && chars[i].is_whitespace() {
-            i += 1;
-        }
-        if i < chars.len() && chars[i] == '=' {
-            i += 1;
-            while i < chars.len() && chars[i].is_whitespace() {
-                i += 1;
-            }
-            if i < chars.len() && (chars[i] == '"' || chars[i] == '\'') {
-                let quote = chars[i];
-                i += 1;
-                let value_start = i;
-                while i < chars.len() && chars[i] != quote {
-                    i += 1;
-                }
-                let value: String = chars[value_start..i].iter().collect();
-                if i < chars.len() {
-                    i += 1;
-                }
-                attrs.insert(name, value);
-            }
-        }
-    }
-    attrs
-}
-
-fn dist(a: Pt, b: Pt) -> f32 {
-    ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
-}
-
-fn flatten_cubic(out: &mut Vec<Pt>, p0: Pt, p1: Pt, p2: Pt, p3: Pt, tol: f32, depth: u32) {
-    // Flatness: control points' distance to the chord.
-    let chord = dist(p0, p3).max(1e-6);
-    let d1 = ((p1.0 - p0.0) * (p3.1 - p0.1) - (p1.1 - p0.1) * (p3.0 - p0.0)).abs() / chord;
-    let d2 = ((p2.0 - p0.0) * (p3.1 - p0.1) - (p2.1 - p0.1) * (p3.0 - p0.0)).abs() / chord;
-    if (d1.max(d2) < tol || depth >= 12) && dist(p0, p3) > 0.0 {
-        out.push(p3);
-        return;
-    }
-    if depth >= 12 {
-        out.push(p3);
-        return;
-    }
-    let mid = |a: Pt, b: Pt| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
-    let m01 = mid(p0, p1);
-    let m12 = mid(p1, p2);
-    let m23 = mid(p2, p3);
-    let m012 = mid(m01, m12);
-    let m123 = mid(m12, m23);
-    let m = mid(m012, m123);
-    flatten_cubic(out, p0, m01, m012, m, tol, depth + 1);
-    flatten_cubic(out, m, m123, m23, p3, tol, depth + 1);
-}
-
-fn flatten_quad(out: &mut Vec<Pt>, p0: Pt, p1: Pt, p2: Pt, tol: f32, depth: u32) {
-    // Elevate to cubic and reuse the subdivision.
-    let c1 = (p0.0 + 2.0 * p1.0 / 3.0, p0.1 + 2.0 * p1.1 / 3.0);
-    let c2 = (p2.0 + 2.0 * p1.0 / 3.0, p2.1 + 2.0 * p1.1 / 3.0);
-    flatten_cubic(out, p0, c1, c2, p2, tol, depth);
-}
-
-/// Elliptical arc endpoints -> sampled points (spec F.6.5),
-/// excluding the start point, including the end point.
-#[allow(clippy::too_many_arguments)]
-fn flatten_arc(
-    out: &mut Vec<Pt>,
-    from: Pt,
-    to: Pt,
-    rx_in: f32,
-    ry_in: f32,
-    angle_deg: f32,
-    large_arc: bool,
-    sweep: bool,
-) {
-    let (mut rx, mut ry) = (rx_in.abs(), ry_in.abs());
-    if rx == 0.0 || ry == 0.0 || dist(from, to) == 0.0 {
-        out.push(to);
-        return;
-    }
-    let phi = angle_deg.to_radians();
-    let (sin_phi, cos_phi) = phi.sin_cos();
-    let dx = (from.0 - to.0) / 2.0;
-    let dy = (from.1 - to.1) / 2.0;
-    let x1p = cos_phi * dx + sin_phi * dy;
-    let y1p = -sin_phi * dx + cos_phi * dy;
-    let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
-    if lambda > 1.0 {
-        let s = lambda.sqrt();
-        rx *= s;
-        ry *= s;
-    }
-    let num = (rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p).max(0.0);
-    let den = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
-    let mut co = (num / den.max(1e-12)).sqrt();
-    if large_arc == sweep {
-        co = -co;
-    }
-    let cxp = co * rx * y1p / ry;
-    let cyp = -co * ry * x1p / rx;
-    let cx = cos_phi * cxp - sin_phi * cyp + (from.0 + to.0) / 2.0;
-    let cy = sin_phi * cxp + cos_phi * cyp + (from.1 + to.1) / 2.0;
-    let angle = |ux: f32, uy: f32, vx: f32, vy: f32| -> f32 {
-        let dot = ((ux * vx + uy * vy) / (ux.hypot(uy) * vx.hypot(vy)).max(1e-12)).clamp(-1.0, 1.0);
-        let mut a = dot.acos();
-        if ux * vy - uy * vx < 0.0 {
-            a = -a;
-        }
-        a
-    };
-    let theta1 = angle(1.0, 0.0, (x1p - cxp) / rx, (y1p - cyp) / ry);
-    let mut dtheta = angle(
-        (x1p - cxp) / rx,
-        (y1p - cyp) / ry,
-        (-x1p - cxp) / rx,
-        (-y1p - cyp) / ry,
-    );
-    if !sweep && dtheta > 0.0 {
-        dtheta -= 2.0 * std::f32::consts::PI;
-    }
-    if sweep && dtheta < 0.0 {
-        dtheta += 2.0 * std::f32::consts::PI;
-    }
-    let segments = (dtheta.abs() / (std::f32::consts::PI / 8.0)).ceil() as usize;
-    let segments = segments.clamp(1, 96);
-    for i in 1..=segments {
-        let t = theta1 + dtheta * i as f32 / segments as f32;
-        let (ex, ey) = (rx * t.cos(), ry * t.sin());
-        out.push((
-            cos_phi * ex - sin_phi * ey + cx,
-            sin_phi * ex + cos_phi * ey + cy,
-        ));
-    }
-}
-
-/// Tokenizer over path data.
-struct PathTokens {
-    chars: Vec<char>,
-    pos: usize,
-}
-
-impl PathTokens {
-    fn skip_separators(&mut self) {
-        while self.pos < self.chars.len()
-            && (self.chars[self.pos].is_whitespace() || self.chars[self.pos] == ',')
-        {
-            self.pos += 1;
-        }
-    }
-
-    fn peek(&mut self) -> Option<char> {
-        self.skip_separators();
-        self.chars.get(self.pos).copied()
-    }
-
-    fn next_command(&mut self) -> Option<char> {
-        let c = self.peek()?;
-        if c.is_ascii_alphabetic() {
-            self.pos += 1;
-            Some(c)
-        } else {
-            None
-        }
-    }
-
-    fn number(&mut self) -> Option<f32> {
-        self.skip_separators();
-        let start = self.pos;
-        if self.pos < self.chars.len()
-            && (self.chars[self.pos] == '-' || self.chars[self.pos] == '+')
-        {
-            self.pos += 1;
-        }
-        let mut seen_digit = false;
-        while self.pos < self.chars.len() && self.chars[self.pos].is_ascii_digit() {
-            self.pos += 1;
-            seen_digit = true;
-        }
-        if self.pos < self.chars.len() && self.chars[self.pos] == '.' {
-            self.pos += 1;
-            while self.pos < self.chars.len() && self.chars[self.pos].is_ascii_digit() {
-                self.pos += 1;
-                seen_digit = true;
-            }
-        }
-        if !seen_digit {
-            self.pos = start;
-            return None;
-        }
-        if self.pos < self.chars.len()
-            && (self.chars[self.pos] == 'e' || self.chars[self.pos] == 'E')
-        {
-            let save = self.pos;
-            self.pos += 1;
-            if self.pos < self.chars.len()
-                && (self.chars[self.pos] == '-' || self.chars[self.pos] == '+')
-            {
-                self.pos += 1;
-            }
-            let exp_start = self.pos;
-            while self.pos < self.chars.len() && self.chars[self.pos].is_ascii_digit() {
-                self.pos += 1;
-            }
-            if self.pos == exp_start {
-                self.pos = save;
-            }
-        }
-        self.chars[start..self.pos]
-            .iter()
-            .collect::<String>()
-            .parse::<f32>()
-            .ok()
-    }
-
-    fn flag(&mut self) -> Option<bool> {
-        self.skip_separators();
-        match self.chars.get(self.pos) {
-            Some('0') => {
-                self.pos += 1;
-                Some(false)
-            }
-            Some('1') => {
-                self.pos += 1;
-                Some(true)
-            }
-            _ => None,
-        }
-    }
-}
-
-/// Flattens path data into closed-for-fill subpaths (points in user
-/// space, before element/viewBox transforms).
-fn flatten_path(d: &str, tol: f32) -> Vec<Vec<Pt>> {
-    let mut tokens = PathTokens {
-        chars: d.chars().collect(),
-        pos: 0,
-    };
-    let mut subpaths: Vec<Vec<Pt>> = Vec::new();
-    let mut current: Vec<Pt> = Vec::new();
-    let mut cur: Pt = (0.0, 0.0);
-    let mut start: Pt = (0.0, 0.0);
-    let mut last_cubic_ctrl: Option<Pt> = None;
-    let mut last_quad_ctrl: Option<Pt> = None;
-    let mut cmd: Option<char> = None;
-
-    let finish = |subpaths: &mut Vec<Vec<Pt>>, current: &mut Vec<Pt>| {
-        if current.len() >= 2 {
-            subpaths.push(std::mem::take(current));
-        } else {
-            current.clear();
-        }
-    };
-
-    while let Some(c) = tokens.peek() {
-        let command = if c.is_ascii_alphabetic() {
-            tokens.next_command()
-        } else {
-            // Implicit repeat; moveto repeats become lineto.
-            match cmd {
-                Some('M') => Some('L'),
-                Some('m') => Some('l'),
-                other => other,
-            }
-        };
-        let Some(command) = command else { break };
-        cmd = Some(command);
-        let rel = command.is_lowercase();
-        let pt = |x: f32, y: f32, cur: Pt| {
-            if rel { (cur.0 + x, cur.1 + y) } else { (x, y) }
-        };
-        match command.to_ascii_uppercase() {
-            'M' => {
-                let (Some(x), Some(y)) = (tokens.number(), tokens.number()) else {
-                    break;
-                };
-                finish(&mut subpaths, &mut current);
-                cur = pt(x, y, cur);
-                start = cur;
-                current.push(cur);
-                last_cubic_ctrl = None;
-                last_quad_ctrl = None;
-            }
-            'L' => {
-                let (Some(x), Some(y)) = (tokens.number(), tokens.number()) else {
-                    break;
-                };
-                cur = pt(x, y, cur);
-                current.push(cur);
-                last_cubic_ctrl = None;
-                last_quad_ctrl = None;
-            }
-            'H' => {
-                let Some(x) = tokens.number() else { break };
-                cur = (pt(x, cur.1, cur).0, cur.1);
-                current.push(cur);
-                last_cubic_ctrl = None;
-                last_quad_ctrl = None;
-            }
-            'V' => {
-                let Some(y) = tokens.number() else { break };
-                cur = (cur.0, pt(cur.0, y, cur).1);
-                current.push(cur);
-                last_cubic_ctrl = None;
-                last_quad_ctrl = None;
-            }
-            'C' => {
-                let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x3), Some(y3)) = (
-                    tokens.number(),
-                    tokens.number(),
-                    tokens.number(),
-                    tokens.number(),
-                    tokens.number(),
-                    tokens.number(),
-                ) else {
-                    break;
-                };
-                let (p1, p2, p3) = (pt(x1, y1, cur), pt(x2, y2, cur), pt(x3, y3, cur));
-                flatten_cubic(&mut current, cur, p1, p2, p3, tol, 0);
-                last_cubic_ctrl = Some(p2);
-                last_quad_ctrl = None;
-                cur = p3;
-            }
-            'S' => {
-                let (Some(x2), Some(y2), Some(x3), Some(y3)) = (
-                    tokens.number(),
-                    tokens.number(),
-                    tokens.number(),
-                    tokens.number(),
-                ) else {
-                    break;
-                };
-                let p1 = match last_cubic_ctrl {
-                    Some(ctrl) => (2.0 * cur.0 - ctrl.0, 2.0 * cur.1 - ctrl.1),
-                    None => cur,
-                };
-                let (p2, p3) = (pt(x2, y2, cur), pt(x3, y3, cur));
-                flatten_cubic(&mut current, cur, p1, p2, p3, tol, 0);
-                last_cubic_ctrl = Some(p2);
-                last_quad_ctrl = None;
-                cur = p3;
-            }
-            'Q' => {
-                let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
-                    tokens.number(),
-                    tokens.number(),
-                    tokens.number(),
-                    tokens.number(),
-                ) else {
-                    break;
-                };
-                let (p1, p2) = (pt(x1, y1, cur), pt(x2, y2, cur));
-                flatten_quad(&mut current, cur, p1, p2, tol, 0);
-                last_quad_ctrl = Some(p1);
-                last_cubic_ctrl = None;
-                cur = p2;
-            }
-            'T' => {
-                let (Some(x2), Some(y2)) = (tokens.number(), tokens.number()) else {
-                    break;
-                };
-                let p1 = match last_quad_ctrl {
-                    Some(ctrl) => (2.0 * cur.0 - ctrl.0, 2.0 * cur.1 - ctrl.1),
-                    None => cur,
-                };
-                let p2 = pt(x2, y2, cur);
-                flatten_quad(&mut current, cur, p1, p2, tol, 0);
-                last_quad_ctrl = Some(p1);
-                last_cubic_ctrl = None;
-                cur = p2;
-            }
-            'A' => {
-                let (Some(rx), Some(ry), Some(rot), Some(large), Some(sweep), Some(x), Some(y)) = (
-                    tokens.number(),
-                    tokens.number(),
-                    tokens.number(),
-                    tokens.flag(),
-                    tokens.flag(),
-                    tokens.number(),
-                    tokens.number(),
-                ) else {
-                    break;
-                };
-                let to = pt(x, y, cur);
-                flatten_arc(&mut current, cur, to, rx, ry, rot, large, sweep);
-                last_cubic_ctrl = None;
-                last_quad_ctrl = None;
-                cur = to;
-            }
-            'Z' => {
-                if let Some(first) = current.first().copied()
-                    && cur != first
-                {
-                    current.push(first);
-                }
-                cur = start;
-                finish(&mut subpaths, &mut current);
-                current.push(cur);
-                last_cubic_ctrl = None;
-                last_quad_ctrl = None;
-            }
-            _ => break,
-        }
-    }
-    finish(&mut subpaths, &mut current);
-    subpaths
-}
-
-/// One fillable shape in device (supersampled) coordinates.
-struct Shape {
-    polygons: Vec<Vec<Pt>>,
-    evenodd: bool,
-}
-
-/// Rasterizes SVG bytes to a cropped alpha mask fitting
-/// `pixel_size` on the longest side. Fill-only subset.
-pub(crate) fn rasterize_svg(bytes: &[u8], pixel_size: u32) -> Option<IconMask> {
-    if pixel_size == 0 || bytes.is_empty() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(bytes);
-    let (view_box, shapes_user) = parse_svg_shapes(&text)?;
-    let (min_x, min_y, vb_w, vb_h) = view_box;
-    if vb_w <= 0.0 || vb_h <= 0.0 {
-        return None;
-    }
-    const SS: u32 = 4;
-    let scale0 = pixel_size as f32 / vb_w.max(vb_h);
-    let (out_w, out_h) = (
-        ((vb_w * scale0).round() as u32).max(1),
-        ((vb_h * scale0).round() as u32).max(1),
-    );
-    let to_device = |p: Pt| -> Pt {
-        (
-            (p.0 - min_x) * scale0 * SS as f32,
-            (p.1 - min_y) * scale0 * SS as f32,
-        )
-    };
-    let shapes: Vec<Shape> = shapes_user
-        .into_iter()
-        .map(|(polys, evenodd)| Shape {
-            polygons: polys
-                .into_iter()
-                .map(|poly| poly.into_iter().map(to_device).collect())
-                .collect(),
-            evenodd,
-        })
-        .collect();
-
-    let (sw, sh) = ((out_w * SS) as usize, (out_h * SS) as usize);
-    let mut coverage = vec![0u32; sw * sh];
-    for shape in &shapes {
-        // All subpaths of a shape fill together: evenodd holes and
-        // nonzero winding only make sense across the whole shape.
-        let mut edges: Vec<(Pt, Pt)> = Vec::new();
-        for poly in &shape.polygons {
-            edges.extend(
-                poly.iter()
-                    .zip(poly.iter().skip(1).chain(poly.iter().take(1)))
-                    .map(|(a, b)| (*a, *b)),
-            );
-        }
-        fill_edges(&mut coverage, sw, sh, &edges, shape.evenodd);
-    }
-    let mut alpha = vec![0u8; (out_w * out_h) as usize];
-    for y in 0..out_h as usize {
-        for x in 0..out_w as usize {
-            let mut sum = 0u32;
-            for dy in 0..SS as usize {
-                for dx in 0..SS as usize {
-                    sum += coverage[(y * SS as usize + dy) * sw + x * SS as usize + dx];
-                }
-            }
-            alpha[y * out_w as usize + x] = (sum * 255 / (SS * SS)).min(255) as u8;
-        }
-    }
-    crop_to_contents(IconMask {
-        width: out_w,
-        height: out_h,
-        alpha,
-    })
-}
-
-/// Scanline-fills a shape's edges into the coverage grid (counts
-/// clamp at downsample time, so overlapping shapes union).
-fn fill_edges(
-    coverage: &mut [u32],
-    grid_w: usize,
-    grid_h: usize,
-    edges: &[(Pt, Pt)],
-    evenodd: bool,
-) {
-    if edges.len() < 3 {
-        return;
-    }
-    let mut crossings: Vec<(f32, i32)> = Vec::new();
-    for row in 0..grid_h {
-        crossings.clear();
-        let yc = row as f32 + 0.5;
-        for &(a, b) in edges {
-            let (x0, y0) = a;
-            let (x1, y1) = b;
-            if (y0 <= yc && y1 > yc) || (y1 <= yc && y0 > yc) {
-                let x = x0 + (yc - y0) * (x1 - x0) / (y1 - y0);
-                crossings.push((x, if y1 > y0 { 1 } else { -1 }));
-            }
-        }
-        if crossings.len() < 2 {
-            continue;
-        }
-        crossings.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-        let fill_span = |coverage: &mut [u32], xa: f32, xb: f32| {
-            let start = ((xa - 0.5).ceil() as i32).max(0);
-            let end = ((xb - 0.5).ceil() as i32).min(grid_w as i32);
-            for px in start..end {
-                coverage[row * grid_w + px as usize] += 1;
-            }
-        };
-        if evenodd {
-            for pair in crossings.chunks(2) {
-                if pair.len() == 2 {
-                    fill_span(coverage, pair[0].0, pair[1].0);
-                }
-            }
-        } else {
-            let mut winding = 0i32;
-            for i in 0..crossings.len() {
-                winding += crossings[i].1;
-                if winding != 0 && i + 1 < crossings.len() {
-                    fill_span(coverage, crossings[i].0, crossings[i + 1].0);
-                }
-            }
-        }
-    }
-}
-
-/// Parsed shapes: polygons per shape, plus its fill rule.
-type SvgShapes = Vec<(Vec<Vec<Pt>>, bool)>;
-
-/// Parses the SVG subset into (viewBox, polygons per shape).
-/// Element transforms are baked into the points; viewBox mapping
-/// happens in the caller.
-fn parse_svg_shapes(text: &str) -> Option<((f32, f32, f32, f32), SvgShapes)> {
-    // --- viewBox / root size ---
-    let mut view_box: Option<(f32, f32, f32, f32)> = None;
-    let mut shapes: SvgShapes = Vec::new();
-    let mut tol_hint: f32 = 0.1;
-
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] != '<' {
-            i += 1;
-            continue;
-        }
-        // Comments / declarations.
-        if i + 1 < chars.len() && chars[i + 1] == '!' {
-            // Skip to '>' (comments may contain '>' rarely; good enough
-            // for icon files, and DOCTYPEs end at '>').
-            while i < chars.len() && chars[i] != '>' {
-                i += 1;
-            }
-            i += 1;
-            continue;
-        }
-        if i + 1 < chars.len() && chars[i + 1] == '/' {
-            // Closing tag: skip to '>'.
-            while i < chars.len() && chars[i] != '>' {
-                i += 1;
-            }
-            i += 1;
-            continue;
-        }
-        // Opening tag: find '>' respecting quotes.
-        let tag_start = i + 1;
-        let mut j = tag_start;
-        let mut quote: Option<char> = None;
-        while j < chars.len() {
-            match quote {
-                Some(q) => {
-                    if chars[j] == q {
-                        quote = None;
-                    }
-                }
-                None => {
-                    if chars[j] == '"' || chars[j] == '\'' {
-                        quote = Some(chars[j]);
-                    } else if chars[j] == '>' {
-                        break;
-                    }
-                }
-            }
-            j += 1;
-        }
-        if j >= chars.len() {
-            break;
-        }
-        let inner: String = chars[tag_start..j].iter().collect();
-        i = j + 1;
-        let mut name_end = 0;
-        let inner_chars: Vec<char> = inner.chars().collect();
-        while name_end < inner_chars.len()
-            && !inner_chars[name_end].is_whitespace()
-            && inner_chars[name_end] != '/'
-        {
-            name_end += 1;
-        }
-        let tag: String = inner_chars[..name_end]
-            .iter()
-            .collect::<String>()
-            .to_ascii_lowercase();
-        let attrs = parse_attrs(&inner[name_end..]);
-
-        if tag == "svg" && view_box.is_none() {
-            if let Some(vb) = attrs.get("viewbox") {
-                let nums = parse_number_list(vb);
-                if nums.len() == 4 {
-                    view_box = Some((nums[0], nums[1], nums[2], nums[3]));
-                }
-            }
-            if view_box.is_none() {
-                let w = attrs
-                    .get("width")
-                    .and_then(|v| parse_number_list(v).first().copied());
-                let h = attrs
-                    .get("height")
-                    .and_then(|v| parse_number_list(v).first().copied());
-                if let (Some(w), Some(h)) = (w, h)
-                    && w > 0.0
-                    && h > 0.0
-                {
-                    view_box = Some((0.0, 0.0, w, h));
-                }
-            }
-            continue;
-        }
-        if !matches!(tag.as_str(), "path" | "rect" | "circle" | "ellipse") {
-            continue;
-        }
-        let evenodd = attrs
-            .get("fill-rule")
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case("evenodd"));
-        let transform = attrs
-            .get("transform")
-            .map(|t| parse_transform(t))
-            .unwrap_or(Affine::IDENTITY);
-        let apply = |polys: Vec<Vec<Pt>>| -> Vec<Vec<Pt>> {
-            polys
-                .into_iter()
-                .map(|poly| poly.into_iter().map(|p| transform.apply(p)).collect())
-                .collect()
-        };
-        let polys: Vec<Vec<Pt>> = match tag.as_str() {
-            "path" => {
-                let Some(d) = attrs.get("d") else { continue };
-                // Tolerance refined after viewBox known; 0.05 user
-                // units is far finer than icon rendering needs.
-                flatten_path(d, tol_hint)
-            }
-            "rect" => {
-                let num = |k: &str, default: f32| {
-                    attrs
-                        .get(k)
-                        .and_then(|v| parse_number_list(v).first().copied())
-                        .unwrap_or(default)
-                };
-                let (x, y, w, h) = (
-                    num("x", 0.0),
-                    num("y", 0.0),
-                    num("width", 0.0),
-                    num("height", 0.0),
-                );
-                if w <= 0.0 || h <= 0.0 {
-                    continue;
-                }
-                vec![vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)]]
-            }
-            "circle" | "ellipse" => {
-                let num = |k: &str, default: f32| {
-                    attrs
-                        .get(k)
-                        .and_then(|v| parse_number_list(v).first().copied())
-                        .unwrap_or(default)
-                };
-                let (cx, cy) = (num("cx", 0.0), num("cy", 0.0));
-                let (rx, ry) = if tag == "circle" {
-                    let r = num("r", 0.0);
-                    (r, r)
-                } else {
-                    (num("rx", 0.0), num("ry", 0.0))
-                };
-                if rx <= 0.0 || ry <= 0.0 {
-                    continue;
-                }
-                let mut poly = Vec::new();
-                let steps = 48;
-                for k in 0..steps {
-                    let t = 2.0 * std::f32::consts::PI * k as f32 / steps as f32;
-                    poly.push((cx + rx * t.cos(), cy + ry * t.sin()));
-                }
-                vec![poly]
-            }
-            _ => continue,
-        };
-        if let Some((_, _, vb_w, vb_h)) = view_box {
-            tol_hint = (vb_w.min(vb_h) / 256.0).max(0.01);
-        }
-        shapes.push((apply(polys), evenodd));
-    }
-    let view_box = view_box?;
-    Some((view_box, shapes))
 }
 
 #[cfg(test)]
@@ -1392,13 +676,14 @@ mod tests {
     }
 
     #[test]
-    fn tinted_rgba_premultiplies() {
-        let mask = IconMask {
+    fn tinted_image_premultiplies() {
+        let image = IconImage {
             width: 2,
             height: 1,
-            alpha: vec![255, 128],
+            rgba: vec![255, 255, 255, 255, 128, 128, 128, 128],
+            tintable: true,
         };
-        let rgba = tinted_rgba(&mask, crate::config::Color::new(200, 100, 50, 255));
+        let rgba = tinted_image(&image, crate::config::Color::new(200, 100, 50, 255));
         // Full coverage keeps the color; half coverage halves it
         // (premultiplied) with alpha preserved.
         assert_eq!(rgba, vec![200, 100, 50, 255, 100, 50, 25, 128]);

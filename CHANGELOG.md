@@ -3,16 +3,21 @@
 ## [Unreleased]
 
 - Launcher rows now show each entry's app icon (from `.desktop`
-  `Icon=`) in the panel thumbnail column, tinted monochrome with
-  the panel item color via the icon mask cache.
+  `Icon=`) in the panel thumbnail column. Full-color app icons keep
+  their palette; achromatic/symbolic art is tinted with the panel
+  item color.
 
 - Module icons can now be files: `icon = "/path/to/icon.svg"` (or
   `~/icon.png`) or a themed name (`icon = "folder"`) renders as a
   tinted alpha-mask raster instead of a glyph. SVG files are
-  rasterized at runtime by a built-in fill-only subset parser
-  (path commands, rect/circle/ellipse, viewBox, transforms,
-  fill-rule) at 4× supersampling, cached per pixel size; PNGs use
-  their alpha channel. Unresolved specs fall back to text glyphs.
+  rasterized at runtime by a built-in subset parser (path commands,
+  rounded rect/circle/ellipse/polygon, viewBox, nested group
+  transforms and style inheritance, fractional opacity, fill-rule,
+  approximated strokes, basic `<use>`) at 4× supersampling, cached
+  per pixel size; PNGs use their alpha channel. Definition-only
+  subtrees are never painted; gradients paint flat, and text,
+  filters, and dash patterns are ignored. Unresolved specs fall back
+  to text glyphs.
 
 - Panel reveal and toast/OSD entrances now animate with an easing
   curve (new `[panel]`/`[[popup]]` key `easing`: `linear`,

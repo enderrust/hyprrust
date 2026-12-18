@@ -196,19 +196,25 @@ pub(crate) fn row_thumbs(
     let cap = state.launcher.rows_cap;
     let entries = filter_apps(&state.launcher.all, &state.launcher.query);
     let mut out = vec![None];
-    for entry in entries.iter().take(cap) {
+    for entry in entries.iter().take(cap.saturating_sub(1)) {
         let thumb = if entry.icon.is_empty() {
             None
         } else {
             state
                 .text
-                .icon_mask(&entry.icon, pixel_size)
-                .map(|mask| crate::metrics::TrayIcon {
+                .icon_image(&entry.icon, pixel_size)
+                .map(|image| crate::metrics::TrayIcon {
                     service: String::new(),
                     title: entry.name.clone(),
-                    width: mask.width,
-                    height: mask.height,
-                    rgba: std::rc::Rc::new(crate::icon::tinted_rgba(&mask, tint)),
+                    width: image.width,
+                    height: image.height,
+                    // Symbolic/line-art icons follow the panel tint;
+                    // full-color app icons keep their own palette.
+                    rgba: std::rc::Rc::new(if image.tintable {
+                        crate::icon::tinted_image(&image, tint)
+                    } else {
+                        image.rgba.clone()
+                    }),
                 })
         };
         out.push(thumb);
