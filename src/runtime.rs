@@ -86,6 +86,12 @@ fn reload_config(state: &mut State, qh: &wayland_client::QueueHandle<State>) {
 /// Applies a validated config and requests only the updates it needs.
 fn apply_config(state: &mut State, next: config::Config, qh: &wayland_client::QueueHandle<State>) {
     let old = std::mem::replace(&mut state.config, next);
+    let config_dir = state
+        .config_path
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_default();
+    state.text.set_icon_base_dir(config_dir.as_path());
 
     let font_changed = old.font != state.config.font;
     let bar_changed = old.bar != state.config.bar;
@@ -529,7 +535,7 @@ pub fn run(
         }
 
         // Key repeat: re-apply the held key when its deadline passed.
-        crate::wayland::poll_key_repeat(state, &qh);
+        crate::input::poll_key_repeat(state, &qh);
 
         // Delayed hover-open: fire once the pointer has dwelled on the
         // module for its configured delay (pending cleared on move-away).

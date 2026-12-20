@@ -348,6 +348,11 @@ impl TextRenderer {
         self.icons.resolve(spec, pixel_size)
     }
 
+    /// Sets the directory relative icon paths resolve against.
+    pub(crate) fn set_icon_base_dir(&mut self, dir: &std::path::Path) {
+        self.icons.set_base_dir(dir);
+    }
+
     /// Resolves an icon spec to a full-color premultiplied RGBA image
     /// fitted to `pixel_size`, from cache when possible.
     pub(crate) fn icon_image(

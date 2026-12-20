@@ -5,8 +5,13 @@
 
 use std::{
     io::{Read, Write},
-    os::fd::{AsRawFd, RawFd},
-    os::unix::net::{UnixListener, UnixStream},
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::{
+            fs::PermissionsExt,
+            net::{UnixListener, UnixStream},
+        },
+    },
     path::PathBuf,
 };
 
@@ -68,6 +73,12 @@ impl IpcServer {
             }
         }
         let listener = UnixListener::bind(path)?;
+        // The runtime dir is already 0700, but the socket must not be
+        // connectable by anyone else even if it moves: owner-only.
+        if let Err(error) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)) {
+            let _ = std::fs::remove_file(path);
+            return Err(error);
+        }
         listener.set_nonblocking(true)?;
         Ok(Self {
             listener,
@@ -91,7 +102,7 @@ impl IpcServer {
         loop {
             match self.listener.accept() {
                 Ok((stream, _)) => {
-                    if stream.set_nonblocking(true).is_err() {
+                    if !peer_is_self(&stream) || stream.set_nonblocking(true).is_err() {
                         continue;
                     }
                     if self.pending.len() >= MAX_PENDING {
@@ -144,6 +155,36 @@ impl Drop for IpcServer {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
+}
+
+/// Whether the accepted connection comes from this user: local IPC
+/// clients are untrusted, and state-changing commands must never run
+/// for another uid even if the socket permissions were loosened.
+fn peer_is_self(stream: &UnixStream) -> bool {
+    #[repr(C)]
+    struct PeerCred {
+        pid: libc::pid_t,
+        uid: libc::uid_t,
+        gid: libc::gid_t,
+    }
+    let mut cred = PeerCred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<PeerCred>() as libc::socklen_t;
+    // SAFETY: getsockopt fills a correctly sized, initialized struct
+    // for SO_PEERCRED on a connected AF_UNIX socket.
+    let ok = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut PeerCred).cast(),
+            &mut len,
+        ) == 0
+    };
+    ok && cred.uid == unsafe { libc::geteuid() }
 }
 
 /// Client side (`hyprrust toggle-popup <name>`): connects and sends
@@ -245,6 +286,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("live.sock");
         let first = IpcServer::bind_at(&path).unwrap();
+        // Owner-only socket, even though it lives in a shared tmp dir.
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
         // A second bind must not unlink the live owner's socket.
         assert!(IpcServer::bind_at(&path).is_err());
         assert!(path.exists());

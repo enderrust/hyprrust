@@ -531,24 +531,21 @@ impl State {
     }
 }
 
-/// Set by the SIGTERM/SIGINT handler so the main loop can tear down cleanly.
+/// Set by the shutdown-signal handler so the main loop can tear down cleanly.
 pub static SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn request_shutdown(_: libc::c_int) {
     SHUTDOWN.store(true, Ordering::Relaxed);
 }
 
-/// Turns SIGTERM and SIGINT into a normal loop exit instead of an abrupt kill.
+/// Turns SIGTERM, SIGINT, SIGQUIT and SIGHUP into a normal loop exit
+/// instead of an abrupt kill (a bar has no terminal state to restore,
+/// so a clean teardown is all that is needed).
 pub fn install_signal_handlers() {
-    unsafe {
-        libc::signal(
-            libc::SIGTERM,
-            request_shutdown as *const () as libc::sighandler_t,
-        );
-        libc::signal(
-            libc::SIGINT,
-            request_shutdown as *const () as libc::sighandler_t,
-        );
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGQUIT, libc::SIGHUP] {
+        unsafe {
+            libc::signal(signal, request_shutdown as *const () as libc::sighandler_t);
+        }
     }
 }
 

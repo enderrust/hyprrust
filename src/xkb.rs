@@ -3,8 +3,6 @@
 //! Falls back to the hardcoded US table in `launcher::key_char` when
 //! no keymap is available.
 //!
-//! shortcut: old keymaps/contexts are leaked on layout switch (rare,
-//! manual event); add unrefs if layout switches ever become hot.
 
 use std::{
     ffi::CString,
@@ -45,11 +43,29 @@ unsafe extern "C" {
         size: usize,
     ) -> i32;
     fn xkb_state_key_get_one_sym(state: *mut c_void, keycode: u32) -> u32;
+    fn xkb_state_unref(state: *mut c_void);
+    fn xkb_keymap_unref(keymap: *mut c_void);
+    fn xkb_context_unref(context: *mut c_void);
 }
 
-/// Live xkb state (pointers kept as addresses; single-threaded use).
+/// Live xkb state; owns its state, keymap and context and releases
+/// them on drop (single-threaded use).
 pub(crate) struct Xkb {
     state: usize,
+    keymap: usize,
+    context: usize,
+}
+
+impl Drop for Xkb {
+    fn drop(&mut self) {
+        // SAFETY: the three pointers are the ones created in
+        // from_keymap_text (non-null, uniquely owned by this value).
+        unsafe {
+            xkb_state_unref(self.state as *mut c_void);
+            xkb_keymap_unref(self.keymap as *mut c_void);
+            xkb_context_unref(self.context as *mut c_void);
+        }
+    }
 }
 
 impl Xkb {
@@ -58,8 +74,8 @@ impl Xkb {
         // Compositor fds may be NUL-padded past the keymap text.
         let text = text.split('\0').next().unwrap_or(text);
         let ctext = CString::new(text).ok()?;
-        // SAFETY: NULL-checked at each step; pointers stay valid for
-        // the process lifetime (never unrefed, see module shortcut).
+        // SAFETY: NULL-checked at each step; the pointers are owned by
+        // the returned value (Drop unrefs all three).
         unsafe {
             let context = xkb_context_new(0);
             if context.is_null() {
@@ -68,14 +84,19 @@ impl Xkb {
             let keymap =
                 xkb_keymap_new_from_string(context, ctext.as_ptr(), XKB_KEYMAP_FORMAT_TEXT_V1, 0);
             if keymap.is_null() {
+                xkb_context_unref(context);
                 return None;
             }
             let state = xkb_state_new(keymap);
             if state.is_null() {
+                xkb_keymap_unref(keymap);
+                xkb_context_unref(context);
                 return None;
             }
             Some(Self {
                 state: state as usize,
+                keymap: keymap as usize,
+                context: context as usize,
             })
         }
     }

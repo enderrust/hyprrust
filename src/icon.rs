@@ -64,9 +64,19 @@ pub(crate) struct IconCache {
     color_entries: HashMap<(PathBuf, u32), Rc<IconImage>>,
     color_by_spec: HashMap<(String, u32), Option<Rc<IconImage>>>,
     color_bytes: usize,
+    /// Directory relative icon paths resolve against (the config
+    /// file's directory), not the process CWD.
+    base_dir: Option<PathBuf>,
 }
 
 impl IconCache {
+    /// Sets the directory relative icon paths resolve against.
+    pub(crate) fn set_base_dir(&mut self, dir: &Path) {
+        self.base_dir = Some(dir.to_path_buf());
+        self.by_spec.clear();
+        self.color_by_spec.clear();
+    }
+
     /// Resolves an icon spec (path or themed name) to a mask whose
     /// longest side is `pixel_size` device pixels.
     pub(crate) fn resolve(&mut self, spec: &str, pixel_size: u32) -> Option<Rc<IconMask>> {
@@ -74,7 +84,8 @@ impl IconCache {
         if let Some(hit) = self.by_spec.get(&key) {
             return hit.clone();
         }
-        let mask = resolve_icon_path(spec).and_then(|path| self.mask_for_path(&path, pixel_size));
+        let mask = resolve_icon_path(spec, self.base_dir.as_deref())
+            .and_then(|path| self.mask_for_path(&path, pixel_size));
         if self.by_spec.len() >= 1024 {
             self.by_spec.clear();
         }
@@ -91,7 +102,8 @@ impl IconCache {
         if let Some(hit) = self.color_by_spec.get(&key) {
             return hit.clone();
         }
-        let image = resolve_icon_path(spec).and_then(|path| self.image_for_path(&path, pixel_size));
+        let image = resolve_icon_path(spec, self.base_dir.as_deref())
+            .and_then(|path| self.image_for_path(&path, pixel_size));
         if self.color_by_spec.len() >= 1024 {
             self.color_by_spec.clear();
         }
@@ -162,12 +174,17 @@ pub(crate) fn tinted_image(image: &IconImage, color: crate::config::Color) -> Ve
 /// Resolves a spec to an existing file: an explicit path (with `~`
 /// expansion) when it contains `/` or ends in .svg/.png, else a
 /// themed-name search.
-fn resolve_icon_path(spec: &str) -> Option<PathBuf> {
+fn resolve_icon_path(spec: &str, base_dir: Option<&Path>) -> Option<PathBuf> {
     let lower = spec.to_ascii_lowercase();
     let path_like = spec.contains('/') || lower.ends_with(".svg") || lower.ends_with(".png");
     if path_like {
         let expanded = crate::config::theme::expand_tilde(spec);
-        let path = PathBuf::from(expanded);
+        let mut path = PathBuf::from(expanded);
+        if path.is_relative()
+            && let Some(base) = base_dir
+        {
+            path = base.join(path);
+        }
         return path.is_file().then_some(path);
     }
     find_icon_file(spec)

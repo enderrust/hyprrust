@@ -31,6 +31,7 @@ mod dbus_fixtures;
 mod draw;
 mod hypr;
 mod icon;
+mod input;
 mod ipc;
 mod launcher;
 mod layout;
@@ -46,6 +47,7 @@ mod state;
 mod svg;
 mod system;
 mod text;
+mod transient;
 mod wallpaper;
 mod wayland;
 mod widget;
@@ -193,6 +195,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     install_signal_handlers();
 
     let (config_path, config, config_error, config_mtime) = config::load_startup();
+    let config_dir = config_path
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_default();
 
     // Retry in-process instead of exiting: when the compositor
     // socket is absent (service started before the session, or
@@ -304,7 +310,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             panel_close_deadline: None,
             popup_keyboard: false,
             hover_suppressed: false,
-        opened_by_hover: false,
+            opened_by_hover: false,
             hover_pending: None,
             panel_input_region: None,
         },
@@ -403,6 +409,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         dbus_monitor,
         text,
     };
+    state.text.set_icon_base_dir(config_dir.as_path());
 
     // Audio worker starts only when something reads audio state: typed
     // modules, generic audio./mic. sources, or volume/control popups.
