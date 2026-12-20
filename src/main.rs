@@ -30,8 +30,8 @@ use swash::{
     scale::{Render, ScaleContext, Source},
 };
 use wayland_client::{
-    Connection, Dispatch, QueueHandle,
-    protocol::{wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface},
+    Connection, Dispatch, Proxy, QueueHandle,
+    protocol::{wl_buffer, wl_compositor, wl_region, wl_registry, wl_shm, wl_shm_pool, wl_surface},
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
@@ -136,8 +136,8 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
                 let v = take(&mut i)?;
                 let (w, h, x, y) =
                     parse_geometry(&v).ok_or_else(|| format!("bad geometry {v:?}\n{USAGE}"))?;
-                opts.width = w;
-                opts.height = h.max(1);
+                opts.width = w.min(8192);
+                opts.height = h.clamp(1, 8192);
                 opts.margin_top = y;
                 opts.margin_left = x;
             }
@@ -151,12 +151,15 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             }
             "-f" => {
                 let v = take(&mut i)?;
-                if let Ok(size) = v.parse::<f32>()
-                    && size.is_finite()
-                    && size > 0.0
-                {
-                    opts.size = size;
+                let size: f32 = v
+                    .parse()
+                    .map_err(|_| format!("bad -f size {v:?}\n{USAGE}"))?;
+                if !size.is_finite() || size <= 0.0 {
+                    return Err(format!("bad -f size {v:?}\n{USAGE}"));
                 }
+                // Clamped: huge sizes overflow placement math and make the
+                // rasterizer allocate enormous glyph bitmaps.
+                opts.size = size.clamp(1.0, 512.0);
             }
             "-l" => {
                 let v = take(&mut i)?;
@@ -181,6 +184,8 @@ struct Run {
     text: String,
     fg: Color,
     bg: Option<Color>,
+    /// Advance width in pixels, measured once when the line is parsed.
+    width: f32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -188,6 +193,18 @@ struct Segments {
     left: Vec<Run>,
     center: Vec<Run>,
     right: Vec<Run>,
+}
+
+impl Segments {
+    /// Measures every run once (called when a line changes, never per
+    /// frame).
+    fn measure(&mut self, font: &mut Font) {
+        for runs in [&mut self.left, &mut self.center, &mut self.right] {
+            for run in runs {
+                run.width = run_width(font, &run.text);
+            }
+        }
+    }
 }
 
 /// Parses one stdin line into left/center/right runs (see module doc).
@@ -207,6 +224,7 @@ fn parse_line(line: &str, default_fg: Color) -> Segments {
                 text: ch.to_string(),
                 fg,
                 bg,
+                width: 0.0,
             }),
         }
     };
@@ -271,6 +289,8 @@ struct Font {
     ascent: f32,
     descent: f32,
     cache: std::collections::HashMap<u16, GlyphImg>,
+    /// Insertion order for FIFO eviction (the cache never wipes wholesale).
+    cache_order: std::collections::VecDeque<u16>,
     advances: std::collections::HashMap<u16, f32>,
 }
 
@@ -288,6 +308,7 @@ impl Font {
             ascent,
             descent,
             cache: std::collections::HashMap::new(),
+            cache_order: std::collections::VecDeque::new(),
             advances: std::collections::HashMap::new(),
         })
     }
@@ -309,32 +330,52 @@ impl Font {
         adv
     }
 
-    fn glyph(&mut self, gid: u16, size: f32) -> Option<&GlyphImg> {
+    fn glyph(&mut self, gid: u16) -> Option<&GlyphImg> {
         if !self.cache.contains_key(&gid) {
-            if self.cache.len() >= 4096 {
-                self.cache.clear();
-            }
-            let mut scaler = self.ctx.builder(self.font).size(size).hint(true).build();
-            let image = Render::new(&[Source::Outline])
-                .format(swash::zeno::Format::Alpha)
-                .render(&mut scaler, gid)?;
-            self.cache.insert(
-                gid,
-                GlyphImg {
-                    left: image.placement.left,
-                    top: image.placement.top,
-                    width: image.placement.width,
-                    height: image.placement.height,
-                    data: image.data,
-                },
-            );
+            self.render_glyph(gid);
         }
         self.cache.get(&gid)
+    }
+
+    /// Rasterizes and caches one glyph, evicting the oldest entry at the
+    /// cap instead of wiping the hot working set.
+    fn render_glyph(&mut self, gid: u16) {
+        let Font {
+            font,
+            ctx,
+            size,
+            cache,
+            cache_order,
+            ..
+        } = self;
+        let mut scaler = ctx.builder(*font).size(*size).hint(true).build();
+        let Some(image) = Render::new(&[Source::Outline])
+            .format(swash::zeno::Format::Alpha)
+            .render(&mut scaler, gid)
+        else {
+            return;
+        };
+        if cache.len() >= 4096
+            && let Some(old) = cache_order.pop_front()
+        {
+            cache.remove(&old);
+        }
+        cache_order.push_back(gid);
+        cache.insert(
+            gid,
+            GlyphImg {
+                left: image.placement.left,
+                top: image.placement.top,
+                width: image.placement.width,
+                height: image.placement.height,
+                data: image.data,
+            },
+        );
     }
 }
 
 fn blend(px: &mut [u8], fg: Color, cov: u8) {
-    if cov == 0 {
+    if cov == 0 || fg.a == 0 {
         return;
     }
     let sa = (cov as u32 * fg.a as u32 + 127) / 255;
@@ -342,26 +383,29 @@ fn blend(px: &mut [u8], fg: Color, cov: u8) {
         return;
     }
     let inv = 255 - sa;
-    for i in 0..3 {
-        let src = [fg.b, fg.g, fg.r][i] as u32;
-        px[i] = ((src * sa + px[i] as u32 * inv + 127) / 255) as u8;
+    for (dst, src) in px.iter_mut().zip([fg.b, fg.g, fg.r]) {
+        *dst = ((src as u32 * sa + *dst as u32 * inv + 127) / 255) as u8;
     }
     px[3] = (sa + px[3] as u32 * inv / 255).min(255) as u8;
 }
 
 #[allow(clippy::too_many_arguments)]
 fn fill_rect(pixels: &mut [u8], bw: u32, bh: u32, x: i32, y: i32, w: u32, h: u32, c: Color) {
-    for row in y..y + h as i32 {
-        if row < 0 || row >= bh as i32 {
-            continue;
-        }
-        for col in x..x + w as i32 {
-            if col < 0 || col >= bw as i32 {
-                continue;
-            }
-            let off = ((row as u32 * bw + col as u32) * 4) as usize;
-            pixels[off..off + 4].copy_from_slice(&c.bgra());
-        }
+    // Clip once in i64 (no overflow for absurd widths), then touch only
+    // the visible pixels.
+    let x0 = (x as i64).clamp(0, bw as i64);
+    let y0 = (y as i64).clamp(0, bh as i64);
+    let x1 = (x as i64 + w as i64).clamp(0, bw as i64);
+    let y1 = (y as i64 + h as i64).clamp(0, bh as i64);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let color = c.bgra();
+    let stride = bw as usize * 4;
+    for row in y0..y1 {
+        let start = row as usize * stride + x0 as usize * 4;
+        let end = row as usize * stride + x1 as usize * 4;
+        pixels[start..end].as_chunks_mut::<4>().0.fill(color);
     }
 }
 
@@ -375,30 +419,30 @@ fn draw_run(
     bw: u32,
     bh: u32,
     font: &mut Font,
-    size: f32,
     baseline: i32,
     mut x: f32,
     run: &Run,
 ) {
     if let Some(bg) = run.bg {
-        let w = run_width(font, &run.text);
-        fill_rect(pixels, bw, bh, x as i32, 0, w.ceil() as u32, bh, bg);
+        fill_rect(pixels, bw, bh, x as i32, 0, run.width.ceil() as u32, bh, bg);
     }
     for ch in run.text.chars() {
         let gid = font.gid(ch);
         let adv = font.advance(gid);
-        if let Some(img) = font.glyph(gid, size) {
+        if let Some(img) = font.glyph(gid) {
             let gx = x as i32 + img.left;
             let gy = baseline - img.top;
-            for row in 0..img.height as i32 {
-                for col in 0..img.width as i32 {
-                    let px = gx + col;
-                    let py = gy + row;
-                    if px < 0 || py < 0 || px >= bw as i32 || py >= bh as i32 {
-                        continue;
-                    }
-                    let cov = img.data[(row as u32 * img.width + col as u32) as usize];
-                    let off = ((py as u32 * bw + px as u32) * 4) as usize;
+            // Clip the glyph box once instead of testing every pixel.
+            let x0 = i64::from(gx).max(0);
+            let y0 = i64::from(gy).max(0);
+            let x1 = (i64::from(gx) + i64::from(img.width)).min(i64::from(bw));
+            let y1 = (i64::from(gy) + i64::from(img.height)).min(i64::from(bh));
+            for py in y0..y1 {
+                let src_row = (py - i64::from(gy)) as usize * img.width as usize;
+                let dst_row = py as usize * bw as usize;
+                for px in x0..x1 {
+                    let cov = img.data[src_row + (px - i64::from(gx)) as usize];
+                    let off = (dst_row + px as usize) * 4;
                     blend(&mut pixels[off..off + 4], run.fg, cov);
                 }
             }
@@ -408,24 +452,14 @@ fn draw_run(
 }
 
 fn draw_line(pixels: &mut [u8], bw: u32, bh: u32, font: &mut Font, opts: &Opts, seg: &Segments) {
-    for px in pixels.as_chunks_mut::<4>().0 {
-        px.copy_from_slice(&opts.bg.bgra());
-    }
+    pixels.as_chunks_mut::<4>().0.fill(opts.bg.bgra());
     let baseline = ((bh as f32 - (font.ascent + font.descent)) / 2.0 + font.ascent) as i32;
-    let center_w = seg
-        .center
-        .iter()
-        .map(|r| run_width(font, &r.text))
-        .sum::<f32>();
-    let right_w = seg
-        .right
-        .iter()
-        .map(|r| run_width(font, &r.text))
-        .sum::<f32>();
+    let center_w: f32 = seg.center.iter().map(|r| r.width).sum();
+    let right_w: f32 = seg.right.iter().map(|r| r.width).sum();
     let mut draw_seg = |runs: &[Run], mut x: f32| {
         for run in runs {
-            draw_run(pixels, bw, bh, font, opts.size, baseline, x, run);
-            x += run_width(font, &run.text);
+            draw_run(pixels, bw, bh, font, baseline, x, run);
+            x += run.width;
         }
     };
     draw_seg(&seg.left, 0.0);
@@ -501,6 +535,9 @@ impl ShmBuffer {
 
 impl Drop for ShmBuffer {
     fn drop(&mut self) {
+        // Safe to destroy here: the caller only drops a buffer after its
+        // Release (or at shutdown, when the connection is going away).
+        self.proxy.destroy();
         unsafe {
             libc::munmap(self.ptr, self.len);
         }
@@ -518,6 +555,10 @@ struct App {
     surface: Option<wl_surface::WlSurface>,
     layer: Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
     buffer: Option<ShmBuffer>,
+    /// Buffers replaced on resize whose `wl_buffer::Release` has not
+    /// arrived yet; destroyed only once the compositor is done with
+    /// them.
+    retired: Vec<ShmBuffer>,
     released: bool,
     configured: bool,
     width: u32,
@@ -525,6 +566,10 @@ struct App {
     segments: Segments,
     dirty: bool,
     running: bool,
+    /// Whether `wl_shm` advertised ARGB8888 (checked before use).
+    argb_supported: bool,
+    /// Empty input region: the bar handles no pointer input.
+    input_region: Option<wl_region::WlRegion>,
     opts: Opts,
     font: Font,
 }
@@ -570,8 +615,11 @@ impl Dispatch<wl_shm::WlShm, ()> for App {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let _ = state;
-        let _ = event;
+        if let wl_shm::Event::Format { format } = event
+            && format == wayland_client::WEnum::Value(wl_shm::Format::Argb8888)
+        {
+            state.argb_supported = true;
+        }
     }
 }
 
@@ -591,10 +639,22 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, BarRole> for App {
                 height,
             } => {
                 layer.ack_configure(serial);
-                if width == 0 || height == 0 {
-                    state.running = false;
-                    return;
-                }
+                // Zero means "client chooses", not "close": fall back to
+                // the requested/previous size.
+                let width = if width == 0 {
+                    state.width.max(state.opts.width).max(1)
+                } else {
+                    width
+                };
+                let height = if height == 0 {
+                    state.height.max(state.opts.height).max(1)
+                } else {
+                    height
+                };
+                // Clamp once, consistently with ShmBuffer::create, so the
+                // size check does not churn on every configure.
+                let width = width.min(8192);
+                let height = height.min(8192);
                 state.width = width;
                 state.height = height;
                 state.configured = true;
@@ -603,12 +663,32 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, BarRole> for App {
                     .as_ref()
                     .is_none_or(|b| b.width != width || b.height != height);
                 if needs {
-                    if let Some(old) = state.buffer.take() {
-                        old.proxy.destroy();
+                    let Some(shm) = state.shm.as_ref() else {
+                        eprintln!("wl_shm went away");
+                        state.running = false;
+                        return;
+                    };
+                    if !state.argb_supported {
+                        eprintln!("compositor does not advertise ARGB8888");
+                        state.running = false;
+                        return;
                     }
-                    match ShmBuffer::create(state.shm.as_ref().unwrap(), width, height, qh) {
+                    match ShmBuffer::create(shm, width, height, qh) {
                         Ok(buffer) => {
-                            state.buffer = Some(buffer);
+                            if let Some(old) = state.buffer.replace(buffer) {
+                                // Still in flight? Keep it until its own
+                                // Release arrives.
+                                if state.released {
+                                    drop(old);
+                                } else {
+                                    state.retired.push(old);
+                                    // A compositor that never releases
+                                    // must not grow us without bound.
+                                    if state.retired.len() > 8 {
+                                        state.retired.remove(0);
+                                    }
+                                }
+                            }
                             state.released = true;
                             state.dirty = true;
                         }
@@ -630,19 +710,27 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, BarRole> for App {
 impl Dispatch<wl_buffer::WlBuffer, ()> for App {
     fn event(
         state: &mut Self,
-        _: &wl_buffer::WlBuffer,
+        buffer: &wl_buffer::WlBuffer,
         event: wl_buffer::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_buffer::Event::Release = event {
+        if !matches!(event, wl_buffer::Event::Release) {
+            return;
+        }
+        // Route by buffer identity: a late release for a retired buffer
+        // must not mark the current one free.
+        if state.buffer.as_ref().is_some_and(|b| b.proxy == *buffer) {
             state.released = true;
+        } else if let Some(pos) = state.retired.iter().position(|b| b.proxy == *buffer) {
+            state.retired.remove(pos);
         }
     }
 }
 
 wayland_client::delegate_noop!(App: ignore wl_compositor::WlCompositor);
+wayland_client::delegate_noop!(App: ignore wl_region::WlRegion);
 wayland_client::delegate_noop!(App: ignore wl_surface::WlSurface);
 wayland_client::delegate_noop!(App: ignore wl_shm_pool::WlShmPool);
 wayland_client::delegate_noop!(App: ignore zwlr_layer_shell_v1::ZwlrLayerShellV1);
@@ -667,6 +755,87 @@ fn is_transient_io(error: &(dyn Error + 'static)) -> bool {
     false
 }
 
+/// Nonblocking stdin, with the old flags restored on exit: fd 0 shares its
+/// open file description with the parent shell, so the flag must not leak.
+struct StdinFlags(i32);
+
+impl Drop for StdinFlags {
+    fn drop(&mut self) {
+        unsafe {
+            libc::fcntl(0, libc::F_SETFL, self.0);
+        }
+    }
+}
+
+fn set_stdin_nonblocking() -> Option<StdinFlags> {
+    let old = unsafe { libc::fcntl(0, libc::F_GETFL) };
+    if old < 0 {
+        return None;
+    }
+    if unsafe { libc::fcntl(0, libc::F_SETFL, old | libc::O_NONBLOCK) } < 0 {
+        return None;
+    }
+    Some(StdinFlags(old))
+}
+
+/// Installs the shutdown handlers with `sigaction` and *no* `SA_RESTART`, so
+/// `poll` returns `EINTR` and the loop re-checks the flag instead of being
+/// restarted. The handler only stores an atomic.
+fn install_signal_handlers() {
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = request_shutdown as *const () as libc::sighandler_t;
+        action.sa_flags = 0;
+        libc::sigemptyset(&mut action.sa_mask);
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGQUIT, libc::SIGHUP] {
+            libc::sigaction(signal, &action, std::ptr::null_mut());
+        }
+    }
+}
+
+/// Longest accepted line; anything longer is discarded until its newline.
+const MAX_LINE: usize = 64 * 1024;
+
+/// Appends a stdin chunk, parses only the last complete line (each line
+/// replaces the bar, and the frame is drawn after the read), and enforces the
+/// line cap. Linear in the chunk size: one scan, one drain.
+fn feed_input(app: &mut App, buf: &mut Vec<u8>, discarding: &mut bool, chunk: &[u8]) {
+    buf.extend_from_slice(chunk);
+    if *discarding {
+        if let Some(newline) = buf.iter().position(|b| *b == b'\n') {
+            buf.drain(..=newline);
+            *discarding = false;
+        } else {
+            buf.clear();
+            return;
+        }
+    }
+    if let Some(last) = buf.iter().rposition(|b| *b == b'\n') {
+        let start = buf[..last]
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |i| i + 1);
+        apply_line(app, &buf[start..last]);
+        buf.drain(..=last);
+    }
+    if buf.len() > MAX_LINE {
+        buf.clear();
+        *discarding = true;
+    }
+}
+
+/// Parses and measures one line; redraws only when the bar content changed.
+fn apply_line(app: &mut App, line: &[u8]) {
+    let text = String::from_utf8_lossy(line);
+    let text = text.trim_end_matches('\r');
+    let mut segments = parse_line(text, app.opts.fg);
+    segments.measure(&mut app.font);
+    if segments != app.segments {
+        app.segments = segments;
+        app.dirty = true;
+    }
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let opts = match parse_opts(&args) {
@@ -676,21 +845,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             std::process::exit(2);
         }
     };
-    unsafe {
-        libc::signal(
-            libc::SIGTERM,
-            request_shutdown as *const () as libc::sighandler_t,
-        );
-        libc::signal(
-            libc::SIGINT,
-            request_shutdown as *const () as libc::sighandler_t,
-        );
-    }
-    // Nonblocking stdin: lines arrive via poll alongside Wayland.
-    unsafe {
-        let flags = libc::fcntl(0, libc::F_GETFL);
-        libc::fcntl(0, libc::F_SETFL, flags | libc::O_NONBLOCK);
-    }
+    install_signal_handlers();
+    let stdin_flags = set_stdin_nonblocking();
+    let stdin_fd = if stdin_flags.is_some() { 0 } else { -1 };
     let font =
         Font::new(opts.size).ok_or_else(|| io::Error::other("bundled font failed to load"))?;
 
@@ -722,6 +879,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         surface: None,
         layer: None,
         buffer: None,
+        retired: Vec::new(),
         released: false,
         configured: false,
         width: 0,
@@ -729,9 +887,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         segments: Segments::default(),
         dirty: true,
         running: true,
+        argb_supported: false,
+        input_region: None,
         opts,
         font,
     };
+    queue.roundtrip(&mut app)?;
+    // Second round: the globals bound above advertise their capabilities
+    // (wl_shm formats) in the next batch of events.
     queue.roundtrip(&mut app)?;
     let compositor = app
         .compositor
@@ -744,8 +907,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     if app.shm.is_none() {
         return Err(io::Error::other("wl_shm was not advertised").into());
     }
+    if !app.argb_supported {
+        return Err(io::Error::other("compositor does not advertise ARGB8888").into());
+    }
 
     let surface = compositor.create_surface(&qh, ());
+    // The bar handles no pointer input: an empty region keeps clicks out.
+    let empty_region = compositor.create_region(&qh, ());
+    surface.set_input_region(Some(&empty_region));
+    app.input_region = Some(empty_region);
     let layer = layer_shell.get_layer_surface(
         &surface,
         None,
@@ -761,13 +931,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     layer.set_anchor(anchor);
     layer.set_size(app.opts.width, app.opts.height);
     layer.set_margin(app.opts.margin_top, 0, 0, app.opts.margin_left);
-    layer.set_exclusive_zone(app.opts.height as i32 + app.opts.margin_top.max(0));
+    layer.set_exclusive_zone(
+        (i64::from(app.opts.height) + i64::from(app.opts.margin_top.max(0)))
+            .clamp(0, i64::from(i32::MAX)) as i32,
+    );
     layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
     app.surface = Some(surface);
     app.layer = Some(layer);
     app.surface.as_ref().unwrap().commit();
 
     let mut input_buf: Vec<u8> = Vec::new();
+    let mut discarding = false;
+    let mut pending_flush;
     while app.running && !SHUTDOWN.load(Ordering::Relaxed) {
         match queue.dispatch_pending(&mut app) {
             Ok(_) => {}
@@ -793,14 +968,18 @@ fn main() -> Result<(), Box<dyn Error>> {
             );
             let surf = app.surface.as_ref().unwrap();
             surf.attach(Some(&buffer.proxy), 0, 0);
-            surf.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
+            if surf.version() >= 4 {
+                surf.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
+            } else {
+                surf.damage(0, 0, buffer.width as i32, buffer.height as i32);
+            }
             surf.commit();
             app.released = false;
             app.dirty = false;
         }
         match conn.flush() {
-            Ok(()) => {}
-            Err(e) if is_transient_io(&e) => {}
+            Ok(()) => pending_flush = false,
+            Err(e) if is_transient_io(&e) => pending_flush = true,
             Err(e) => return Err(e.into()),
         }
         let Some(guard) = conn.prepare_read() else {
@@ -809,11 +988,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut fds = [
             libc::pollfd {
                 fd: conn.as_fd().as_raw_fd(),
-                events: libc::POLLIN,
+                events: libc::POLLIN | if pending_flush { libc::POLLOUT } else { 0 },
                 revents: 0,
             },
             libc::pollfd {
-                fd: 0,
+                fd: stdin_fd,
                 events: libc::POLLIN,
                 revents: 0,
             },
@@ -827,16 +1006,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             return Err(error.into());
         }
-        if result == 0 {
-            drop(guard);
-            continue;
-        }
-        if fds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
-            drop(guard);
-            break;
-        }
+        // Handle readable data before HUP/ERR so the last events are not lost.
         if fds[0].revents & libc::POLLIN != 0 {
             match guard.read() {
+                Ok(0) => break,
                 Ok(_) => {}
                 Err(e) if is_transient_io(&e) => {}
                 Err(e) => return Err(e.into()),
@@ -844,38 +1017,49 @@ fn main() -> Result<(), Box<dyn Error>> {
         } else {
             drop(guard);
         }
-        if fds[1].revents & libc::POLLIN != 0 {
-            // Raw fd read (not io::stdin): its internal buffer could
-            // hold bytes the poll fd no longer reports as ready.
-            let mut chunk = [0u8; 4096];
-            let n =
-                unsafe { libc::read(0, chunk.as_mut_ptr().cast::<libc::c_void>(), chunk.len()) };
-            if n == 0 {
-                break; // EOF: producer went away, exit like lemonbar
-            } else if n < 0 {
-                let e = io::Error::last_os_error();
-                if !matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ) {
-                    return Err(e.into());
-                }
-            } else {
-                input_buf.extend_from_slice(&chunk[..n as usize]);
-                while let Some(nl) = input_buf.iter().position(|b| *b == b'\n') {
-                    let line: Vec<u8> = input_buf.drain(..=nl).collect();
-                    let text = String::from_utf8_lossy(&line[..line.len() - 1])
-                        .trim_end_matches('\r')
-                        .to_string();
-                    app.segments = parse_line(&text, app.opts.fg);
-                    app.dirty = true;
+        if fds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0
+            && fds[0].revents & libc::POLLIN == 0
+        {
+            break;
+        }
+        if stdin_fd >= 0 && fds[1].revents & libc::POLLIN != 0 {
+            // Drain to EAGAIN so a burst of lines becomes one repaint.
+            loop {
+                let mut chunk = [0u8; 4096];
+                let n = unsafe {
+                    libc::read(0, chunk.as_mut_ptr().cast::<libc::c_void>(), chunk.len())
+                };
+                if n > 0 {
+                    feed_input(
+                        &mut app,
+                        &mut input_buf,
+                        &mut discarding,
+                        &chunk[..n as usize],
+                    );
+                } else if n == 0 {
+                    // EOF: flush a trailing line that lacked its newline.
+                    if !input_buf.is_empty() && !discarding {
+                        apply_line(&mut app, &input_buf);
+                    }
+                    break;
+                } else {
+                    let e = io::Error::last_os_error();
+                    match e.kind() {
+                        io::ErrorKind::WouldBlock => break,
+                        io::ErrorKind::Interrupted => continue,
+                        _ => return Err(e.into()),
+                    }
                 }
             }
         }
-        if fds[1].revents & (libc::POLLHUP | libc::POLLERR) != 0
+        if stdin_fd >= 0
+            && fds[1].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
             && fds[1].revents & libc::POLLIN == 0
         {
-            break;
+            if !input_buf.is_empty() && !discarding {
+                apply_line(&mut app, &input_buf);
+            }
+            break; // producer went away, exit like lemonbar
         }
     }
     if let Some(layer) = app.layer.take() {
@@ -903,6 +1087,33 @@ mod tests {
         let c = Color::parse("#80ff8800").unwrap();
         assert_eq!(c.a, 0x80);
         assert_eq!(Color::parse("red"), None);
+    }
+
+    #[test]
+    fn fill_rect_clips_to_the_buffer() {
+        let mut pixels = vec![0u8; 4 * 4 * 4];
+        let red = Color::new(255, 0, 0, 255);
+        // Huge, negative origin: only the visible part is touched and no
+        // arithmetic overflows.
+        fill_rect(&mut pixels, 4, 4, -100, -100, 1000, 1000, red);
+        assert!(pixels.as_chunks::<4>().0.iter().all(|px| *px == red.bgra()));
+        // Fully outside: nothing changes.
+        let mut pixels = vec![0u8; 4 * 4 * 4];
+        fill_rect(&mut pixels, 4, 4, 10, 10, 5, 5, red);
+        assert!(pixels.iter().all(|b| *b == 0));
+        // Partial: only the intersecting rows/columns.
+        fill_rect(&mut pixels, 4, 4, 3, 3, 5, 5, red);
+        let at = |x: usize, y: usize| &pixels[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4];
+        assert_eq!(at(3, 3), &red.bgra());
+        assert_eq!(at(2, 2), &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn bad_font_size_is_an_error_and_huge_sizes_clamp() {
+        assert!(parse_opts(&["-f".to_string(), "abc".to_string()]).is_err());
+        assert!(parse_opts(&["-f".to_string(), "-3".to_string()]).is_err());
+        let opts = parse_opts(&["-f".to_string(), "1e30".to_string()]).unwrap();
+        assert_eq!(opts.size, 512.0);
     }
 
     #[test]
