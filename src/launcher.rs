@@ -45,6 +45,8 @@ pub(crate) struct LauncherState {
     rows_cap: usize,
     scanned_at: Option<Instant>,
     dir_mtimes: Vec<(PathBuf, Option<SystemTime>)>,
+    /// IME composition text shown after the query (not part of it).
+    preedit: String,
 }
 
 impl Default for LauncherState {
@@ -63,6 +65,7 @@ impl Default for LauncherState {
             rows_cap: usize::MAX,
             scanned_at: None,
             dir_mtimes: Vec::new(),
+            preedit: String::new(),
         }
     }
 }
@@ -118,18 +121,29 @@ impl LauncherState {
         }
         if clear_query {
             self.query.clear();
+            self.preedit.clear();
         }
+        self.rebuild_rows();
+    }
+
+    /// Shows IME composition text after the query (display only).
+    pub(crate) fn set_preedit(&mut self, text: &str) {
+        if self.preedit == text {
+            return;
+        }
+        self.preedit = text.to_string();
         self.rebuild_rows();
     }
 
     fn rebuild_rows(&mut self) {
         // Row 0 is the search header showing the live query; real
         // entries start at row 1.
-        let header = if self.query.is_empty() {
-            format!("{}{}", self.prompt, self.placeholder)
+        let shown = if self.query.is_empty() && self.preedit.is_empty() {
+            self.placeholder.clone()
         } else {
-            format!("{}{}", self.prompt, self.query)
+            format!("{}{}", self.query, self.preedit)
         };
+        let header = format!("{}{}", self.prompt, shown);
         self.rows = std::iter::once(header)
             .chain(
                 filter_apps(&self.all, &self.query)
@@ -620,6 +634,21 @@ mod tests {
             argv: vec![name.to_string()],
             terminal: false,
         }
+    }
+
+    #[test]
+    fn preedit_shows_after_the_query_without_filtering() {
+        let mut launcher = LauncherState::default();
+        launcher.configure(None, 12);
+        launcher.query = "fi".to_string();
+        launcher.set_preedit("あ");
+        assert_eq!(launcher.rows[0], "> fiあ");
+        launcher.set_preedit("");
+        assert_eq!(launcher.rows[0], "> fi");
+        // With an empty query the preedit replaces the placeholder.
+        launcher.query.clear();
+        launcher.set_preedit("あ");
+        assert_eq!(launcher.rows[0], "> あ");
     }
 
     #[test]

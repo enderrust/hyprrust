@@ -197,10 +197,72 @@ pub(crate) struct PanelState {
     pub(crate) popup_keyboard: bool,
     /// True after a click closes the panel; hover cannot reopen until leave.
     pub(crate) hover_suppressed: bool,
+    /// Set by hover-open call sites so `open_popup` can keep focus
+    /// on demand instead of seizing the keyboard.
+    pub(crate) opened_by_hover: bool,
     /// Pending hover-open popup (name, module, deadline) awaiting its delay.
     pub(crate) hover_pending: Option<(String, usize, Instant)>,
     /// Empty region applied to the panel while it is closed, so it takes no input.
     pub(crate) panel_input_region: Option<wl_region::WlRegion>,
+}
+
+/// Cached key text: outer `None` = no keymap; inner = (lowercase, raw).
+pub(crate) type KeyChars = Option<(Option<char>, Option<char>)>;
+
+/// Compositor key-repeat settings (from `wl_keyboard.repeat_info`)
+/// and the key currently held down, if it repeats.
+#[derive(Default)]
+pub(crate) struct KeyRepeat {
+    /// Repeats per second; 0 disables repeating.
+    pub(crate) rate: i32,
+    pub(crate) delay_ms: i32,
+    /// Raw evdev code of the held key (key-up clears by this identity).
+    pub(crate) key: Option<u32>,
+    /// Canonical key the action dispatcher understands.
+    pub(crate) action: u32,
+    /// Cached (lowercase, raw) text of the held key, so repeating does
+    /// not re-run the xkb state machine.
+    pub(crate) chars: KeyChars,
+    pub(crate) deadline: Option<Instant>,
+}
+
+impl KeyRepeat {
+    /// Starts repeating `key` after the configured delay.
+    pub(crate) fn arm(&mut self, key: u32, action: u32, chars: KeyChars, now: Instant) {
+        if self.rate <= 0 {
+            return;
+        }
+        self.key = Some(key);
+        self.action = action;
+        self.chars = chars;
+        self.deadline = Some(now + Duration::from_millis(self.delay_ms.max(0) as u64));
+    }
+
+    /// Stops repeating if `key` is the held one (key-up).
+    pub(crate) fn release(&mut self, key: u32) {
+        if self.key == Some(key) {
+            self.clear();
+        }
+    }
+
+    /// Returns the held key once its deadline passed and schedules the
+    /// next repeat from `now`.
+    pub(crate) fn due(&mut self, now: Instant) -> Option<(u32, KeyChars)> {
+        if now < self.deadline? {
+            return None;
+        }
+        let action = self.action;
+        let chars = self.chars;
+        self.deadline = Some(now + Duration::from_micros(1_000_000 / self.rate.max(1) as u64));
+        Some((action, chars))
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.key = None;
+        self.action = 0;
+        self.chars = None;
+        self.deadline = None;
+    }
 }
 
 /// Pointer position and hover flags for the bar/panel surfaces.
@@ -213,6 +275,14 @@ pub(crate) struct InputState {
     pub(crate) pointer_on_bar: bool,
     pub(crate) pointer_on_panel: bool,
     pub(crate) pointer_on_transient: bool,
+    pub(crate) repeat: KeyRepeat,
+    /// IME text-input object (text-input-v3), bound with the seat.
+    pub(crate) text_input:
+        Option<wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ZwpTextInputV3>,
+    /// True while the text input is enabled for a focused text field.
+    pub(crate) text_input_enabled: bool,
+    /// Active IME composition text (empty when not composing).
+    pub(crate) preedit: String,
 }
 
 /// All runtime state owned by the single-threaded event loop.
@@ -235,6 +305,9 @@ pub(crate) struct State {
     pub(crate) viewporter: Option<wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter>,
     pub(crate) shm: Option<wl_shm::WlShm>,
     pub(crate) layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
+    pub(crate) text_input_manager: Option<
+        wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3,
+    >,
     pub(crate) seat: Option<wl_seat::WlSeat>,
     /// All bound outputs, in registry order.
     pub(crate) outputs: Vec<OutputInfo>,
@@ -482,4 +555,50 @@ pub fn install_signal_handlers() {
 /// Returns true after a shutdown signal was delivered.
 pub fn shutdown_requested() -> bool {
     SHUTDOWN.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod repeat_tests {
+    use super::KeyRepeat;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn delay_then_rate_schedules_repeats() {
+        let start = Instant::now();
+        let mut repeat = KeyRepeat {
+            rate: 20,
+            delay_ms: 500,
+            ..KeyRepeat::default()
+        };
+        repeat.arm(30, 30, Some((Some('a'), Some('a'))), start);
+        // Nothing before the delay.
+        assert_eq!(repeat.due(start + Duration::from_millis(499)), None);
+        // First repeat at the delay, then every 1/rate.
+        assert_eq!(
+            repeat.due(start + Duration::from_millis(500)),
+            Some((30, Some((Some('a'), Some('a')))))
+        );
+        assert_eq!(repeat.due(start + Duration::from_millis(540)), None);
+        assert!(repeat.due(start + Duration::from_millis(550)).is_some());
+    }
+
+    #[test]
+    fn release_and_zero_rate_stop_repeats() {
+        let start = Instant::now();
+        let mut repeat = KeyRepeat {
+            rate: 20,
+            delay_ms: 10,
+            ..KeyRepeat::default()
+        };
+        repeat.arm(30, 30, None, start);
+        repeat.release(31);
+        assert!(repeat.due(start + Duration::from_secs(1)).is_some());
+        repeat.release(30);
+        assert_eq!(repeat.due(start + Duration::from_secs(1)), None);
+        repeat.arm(30, 30, None, start);
+        repeat.rate = 0;
+        repeat.clear();
+        repeat.arm(30, 30, None, start);
+        assert_eq!(repeat.due(start + Duration::from_secs(1)), None);
+    }
 }

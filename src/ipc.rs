@@ -36,6 +36,10 @@ fn socket_path_from(
 pub(crate) struct IpcServer {
     listener: UnixListener,
     path: PathBuf,
+    /// Accepted-but-incomplete connections, each nonblocking with its
+    /// partial command buffer. Bounded; a client that connects and
+    /// never sends cannot stall the UI loop or grow memory.
+    pending: Vec<(UnixStream, Vec<u8>)>,
 }
 
 impl IpcServer {
@@ -68,6 +72,7 @@ impl IpcServer {
         Ok(Self {
             listener,
             path: path.to_path_buf(),
+            pending: Vec::new(),
         })
     }
 
@@ -75,26 +80,60 @@ impl IpcServer {
         self.listener.as_raw_fd()
     }
 
-    /// Accepts every pending connection and returns one command per
-    /// connection (first line, trimmed, capped). Never blocks.
-    pub(crate) fn poll_commands(&self) -> Vec<String> {
-        let mut commands = Vec::new();
+    /// Accepts pending connections and drains whatever they have
+    /// already sent, returning one command per completed line (first
+    /// line, trimmed, capped at 256 bytes). Never blocks: accepted
+    /// streams are switched to nonblocking, so a client that connects
+    /// and sends nothing cannot freeze the UI loop.
+    pub(crate) fn poll_commands(&mut self) -> Vec<String> {
+        const MAX_PENDING: usize = 16;
+        const MAX_COMMAND: usize = 256;
         loop {
             match self.listener.accept() {
-                Ok((mut stream, _)) => {
-                    let mut buf = [0u8; 256];
-                    if let Ok(n) = stream.read(&mut buf) {
-                        let text = String::from_utf8_lossy(&buf[..n]);
-                        if let Some(line) = text.lines().next() {
-                            let line = line.trim();
-                            if !line.is_empty() {
-                                commands.push(line.to_string());
-                            }
-                        }
+                Ok((stream, _)) => {
+                    if stream.set_nonblocking(true).is_err() {
+                        continue;
                     }
+                    if self.pending.len() >= MAX_PENDING {
+                        self.pending.remove(0);
+                    }
+                    self.pending.push((stream, Vec::new()));
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(_) => break,
+            }
+        }
+        let mut commands = Vec::new();
+        let mut index = 0;
+        while index < self.pending.len() {
+            let (stream, buffer) = &mut self.pending[index];
+            let mut chunk = [0u8; 256];
+            let mut finished = false;
+            match stream.read(&mut chunk) {
+                Ok(0) => finished = true,
+                Ok(n) => {
+                    buffer.extend_from_slice(&chunk[..n]);
+                    if buffer.len() >= MAX_COMMAND {
+                        finished = true;
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(_) => finished = true,
+            }
+            if buffer.contains(&b'\n') {
+                finished = true;
+            }
+            if finished {
+                let (_, buffer) = self.pending.remove(index);
+                let text = String::from_utf8_lossy(&buffer);
+                if let Some(line) = text.lines().next() {
+                    let line = line.trim();
+                    if !line.is_empty() {
+                        commands.push(line.to_string());
+                    }
+                }
+            } else {
+                index += 1;
             }
         }
         commands
@@ -157,14 +196,45 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
         listener.set_nonblocking(true).unwrap();
-        let server = IpcServer {
+        let mut server = IpcServer {
             listener,
             path: path.clone(),
+            pending: Vec::new(),
         };
         let mut stream = UnixStream::connect(&path).unwrap();
         stream.write_all(b"toggle:launcher\n").unwrap();
         let commands = server.poll_commands();
         assert_eq!(commands, vec!["toggle:launcher".to_string()]);
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn silent_and_partial_clients_never_block() {
+        let dir = std::env::temp_dir().join(format!("hyprrust-ipc-slow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("slow.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut server = IpcServer {
+            listener,
+            path: path.clone(),
+            pending: Vec::new(),
+        };
+        // Connected but silent: nothing returned, no blocking.
+        let mut silent = UnixStream::connect(&path).unwrap();
+        assert!(server.poll_commands().is_empty());
+        // Half a command: still nothing until the newline arrives.
+        let mut slow = UnixStream::connect(&path).unwrap();
+        slow.write_all(b"toggle:").unwrap();
+        assert!(server.poll_commands().is_empty());
+        slow.write_all(b"launcher\n").unwrap();
+        assert_eq!(server.poll_commands(), vec!["toggle:launcher".to_string()]);
+        // A client that hangs up mid-line is discarded, not retried.
+        silent.write_all(b"partial").unwrap();
+        drop(silent);
+        assert!(server.poll_commands().is_empty());
         drop(server);
         let _ = std::fs::remove_dir_all(&dir);
     }

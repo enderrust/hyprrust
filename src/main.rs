@@ -268,6 +268,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         viewporter: None,
         shm: None,
         layer_shell: None,
+        text_input_manager: None,
         seat: None,
         outputs: Vec::new(),
         bars: Vec::new(),
@@ -303,6 +304,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             panel_close_deadline: None,
             popup_keyboard: false,
             hover_suppressed: false,
+        opened_by_hover: false,
             hover_pending: None,
             panel_input_region: None,
         },
@@ -330,6 +332,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             pointer_on_bar: false,
             pointer_on_panel: false,
             pointer_on_transient: false,
+            repeat: crate::state::KeyRepeat::default(),
+            text_input: None,
+            text_input_enabled: false,
+            preedit: String::new(),
         },
         dirty: true,
         argb8888_supported: false,
@@ -477,7 +483,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     panel_layer.set_margin(top, right, bottom, left);
     panel_layer.set_exclusive_zone(0);
-    panel_layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::OnDemand);
+    panel_layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
     state.panel.panel_surface = Some(panel_surface);
     state.panel.panel_layer = Some(panel_layer);
     state.panel.panel_output = state.outputs.first().map(|o| o.id);

@@ -44,6 +44,7 @@ unsafe extern "C" {
         buffer: *mut c_char,
         size: usize,
     ) -> i32;
+    fn xkb_state_key_get_one_sym(state: *mut c_void, keycode: u32) -> u32;
 }
 
 /// Live xkb state (pointers kept as addresses; single-threaded use).
@@ -126,6 +127,16 @@ impl Xkb {
             let bytes: Vec<u8> = buf[..n as usize].iter().map(|c| *c as u8).collect();
             String::from_utf8(bytes).ok()
         }
+    }
+
+    /// Keysym produced by `evdev` under the current state (after
+    /// `key_text` updated it), e.g. `0xff1b` for Escape or `0x6b` for
+    /// `k`. Used to recognize special keys independently of the raw
+    /// evdev code, which virtual keyboards and remapped layouts do
+    /// not keep stable.
+    pub(crate) fn key_sym(&self, evdev: u32) -> u32 {
+        // SAFETY: state pointer from from_keymap_text, never freed.
+        unsafe { xkb_state_key_get_one_sym(self.state as *mut c_void, evdev + 8) }
     }
 }
 

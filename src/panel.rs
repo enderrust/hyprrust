@@ -92,7 +92,6 @@ pub(crate) fn network_activate(state: &mut State, row: usize) {
                 let path = ap.path.clone();
                 state.network_password = None;
                 sync_network_rows(state);
-                set_panel_keyboard_exclusive(state, false);
                 if let Some(monitor) = state.dbus_monitor.as_mut() {
                     monitor.activate_network_ap(&path);
                 }
@@ -112,7 +111,7 @@ pub(crate) fn network_activate(state: &mut State, row: usize) {
             text: String::new(),
         });
         sync_network_rows(state);
-        set_panel_keyboard_exclusive(state, true);
+        update_panel_keyboard_focus(state);
         state.panel.panel_dirty = true;
         resize_panel(state);
     } else {
@@ -351,7 +350,7 @@ pub(crate) fn network_password_cancel(state: &mut State) -> bool {
         return false;
     }
     sync_network_rows(state);
-    set_panel_keyboard_exclusive(state, false);
+    update_panel_keyboard_focus(state);
     state.panel.panel_dirty = true;
     resize_panel(state);
     true
@@ -1472,6 +1471,7 @@ pub(crate) fn open_popup(
     module: Option<usize>,
     qh: &wayland_client::QueueHandle<crate::state::State>,
 ) {
+    let hover_open = std::mem::take(&mut state.panel.opened_by_hover);
     let Some(_) = state.config.popup(name) else {
         return;
     };
@@ -1605,32 +1605,46 @@ pub(crate) fn open_popup(
         let output_id = bar.id;
         crate::wayland::ensure_panel_output(state, output_id, qh);
     }
-    // The launcher and wallpaper chooser take exclusive keyboard
-    // focus while open so typing (search) works immediately;
-    // every other popup restores OnDemand.
-    let exclusive = matches!(
-        state.config.popup(name).map(|(_, s)| s),
-        Some(PopupSource::Launcher | PopupSource::Wallpaper | PopupSource::Dashboard)
-    );
-    set_panel_keyboard_exclusive(state, exclusive);
+    update_panel_keyboard_focus_inner(state, hover_open);
     resize_panel(state);
     refresh_popup(state, Instant::now(), true);
 }
 
-/// Switches the panel layer between exclusive (launcher/wallpaper
-/// search typing) and on-demand keyboard interactivity.
-fn set_panel_keyboard_exclusive(state: &State, exclusive: bool) {
-    let Some(layer) = state.panel.panel_layer.as_ref() else {
-        return;
-    };
-    layer.set_keyboard_interactivity(if exclusive {
+/// Focus rule for the panel: closed takes no keyboard; text fields and
+/// key/IPC-opened popups take exclusive focus (they must receive keys
+/// immediately); pointer-opened non-text popups stay on demand (a click
+/// focuses them). Also keeps IME text-input in sync with the field.
+pub(crate) fn update_panel_keyboard_focus(state: &mut State) {
+    update_panel_keyboard_focus_inner(state, false);
+}
+
+fn update_panel_keyboard_focus_inner(state: &mut State, hover_open: bool) {
+    let exclusive = state.panel.panel_open
+        && (!hover_open
+            || state.network_password.is_some()
+            || matches!(
+                state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                Some(
+                    PopupSource::Launcher
+                        | PopupSource::Wallpaper
+                        | PopupSource::Dashboard
+                        | PopupSource::Clipboard
+                )
+            ));
+    let mode = if !state.panel.panel_open {
+        zwlr_layer_surface_v1::KeyboardInteractivity::None
+    } else if exclusive {
         zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive
     } else {
         zwlr_layer_surface_v1::KeyboardInteractivity::OnDemand
-    });
-    if let Some(surface) = state.panel.panel_surface.as_ref() {
-        surface.commit();
+    };
+    if let Some(layer) = state.panel.panel_layer.as_ref() {
+        layer.set_keyboard_interactivity(mode);
+        if let Some(surface) = state.panel.panel_surface.as_ref() {
+            surface.commit();
+        }
     }
+    crate::wayland::sync_text_input(state);
 }
 
 /// Closes the current popup and starts the reveal animation.
@@ -1638,10 +1652,11 @@ pub(crate) fn close_panel(state: &mut State) {
     if !state.panel.panel_open {
         return;
     }
-    set_panel_keyboard_exclusive(state, false);
     state.network_password = None;
+    state.input.repeat.clear();
     state.panel.popup_keyboard = false;
     state.panel.panel_open = false;
+    update_panel_keyboard_focus(state);
     state.panel.selected_row = 0;
     state.panel.animation_deadline = Some(Instant::now());
     state.panel.panel_close_deadline = None;

@@ -12,6 +12,9 @@ use wayland_client::{
         wl_seat, wl_shm, wl_shm_pool, wl_surface,
     },
 };
+use wayland_protocols::wp::text_input::zv3::client::{
+    zwp_text_input_manager_v3, zwp_text_input_v3,
+};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 use crate::{
@@ -77,6 +80,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 }
                 "zwlr_layer_shell_v1" if state.layer_shell.is_none() => {
                     state.layer_shell = Some(registry.bind(name, version.min(1), qh, ()));
+                }
+                "zwp_text_input_manager_v3" if state.text_input_manager.is_none() => {
+                    state.text_input_manager = Some(registry.bind(name, version.min(1), qh, ()));
+                    ensure_text_input(state, qh);
                 }
                 _ => {}
             },
@@ -181,6 +188,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
             {
                 state.input.keyboard = Some(seat.get_keyboard(qh, ()));
             }
+            ensure_text_input(state, qh);
         }
     }
 }
@@ -588,6 +596,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                                 .unwrap_or(0);
                             if delay_ms == 0 {
                                 state.panel.hover_pending = None;
+                                state.panel.opened_by_hover = true;
                                 open_popup(state, &name, Some(index), qh);
                             } else if state
                                 .panel
@@ -652,6 +661,150 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
         }
     }
 }
+/// Creates the IME text-input object once both the manager and seat
+/// are known (registry order is not guaranteed).
+fn ensure_text_input(state: &mut State, qh: &QueueHandle<State>) {
+    if state.input.text_input.is_some() {
+        return;
+    }
+    let (Some(manager), Some(seat)) = (state.text_input_manager.as_ref(), state.seat.as_ref())
+    else {
+        return;
+    };
+    state.input.text_input = Some(manager.get_text_input(seat, qh, ()));
+}
+
+/// Which popup text field (if any) currently owns IME input.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextTarget {
+    Launcher,
+    Wallpaper,
+    Password,
+}
+
+fn text_target(state: &State) -> Option<TextTarget> {
+    if !state.panel.panel_open {
+        return None;
+    }
+    match state.config.popup(&state.panel.popup_name).map(|(_, s)| s) {
+        Some(crate::config::PopupSource::Launcher) => Some(TextTarget::Launcher),
+        Some(crate::config::PopupSource::Wallpaper) => Some(TextTarget::Wallpaper),
+        Some(crate::config::PopupSource::Network) if state.network_password.is_some() => {
+            Some(TextTarget::Password)
+        }
+        _ => None,
+    }
+}
+
+/// Feeds IME-committed text into the active field.
+fn text_insert(state: &mut State, text: &str) {
+    for c in text.chars() {
+        match text_target(state) {
+            Some(TextTarget::Launcher) => {
+                crate::launcher::type_char(state, Some(c));
+            }
+            Some(TextTarget::Wallpaper) => {
+                crate::panel::wallpaper_type_char(state, Some(c));
+            }
+            Some(TextTarget::Password) => {
+                crate::panel::network_type_char(state, Some(c));
+            }
+            None => break,
+        }
+    }
+}
+
+/// Applies the IME's pending deletions to the field before the cursor.
+fn text_backspace(state: &mut State, count: u32) {
+    for _ in 0..count {
+        match text_target(state) {
+            Some(TextTarget::Launcher) => {
+                crate::launcher::type_char(state, None);
+            }
+            Some(TextTarget::Wallpaper) => {
+                crate::panel::wallpaper_type_char(state, None);
+            }
+            Some(TextTarget::Password) => {
+                crate::panel::network_type_char(state, None);
+            }
+            None => break,
+        }
+    }
+}
+
+/// Enables text-input-v3 while a text field is active (and the panel
+/// surface exists), disables it otherwise. Idempotent.
+pub(crate) fn sync_text_input(state: &mut State) {
+    let Some(text_input) = state.input.text_input.clone() else {
+        return;
+    };
+    let wanted = text_target(state).is_some() && state.panel.panel_surface.is_some();
+    if wanted == state.input.text_input_enabled {
+        return;
+    }
+    if wanted {
+        text_input.set_content_type(
+            zwp_text_input_v3::ContentHint::None,
+            zwp_text_input_v3::ContentPurpose::Normal,
+        );
+        text_input.enable();
+    } else {
+        text_input.disable();
+        state.input.preedit.clear();
+        if matches!(text_target(state), Some(TextTarget::Launcher)) {
+            state.launcher.set_preedit("");
+        }
+    }
+    text_input.commit();
+    state.input.text_input_enabled = wanted;
+}
+
+/// IME events: preedit display, committed text, and deletions.
+impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &zwp_text_input_v3::ZwpTextInputV3,
+        event: zwp_text_input_v3::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_text_input_v3::Event::Enter { .. } => {}
+            zwp_text_input_v3::Event::Leave { .. } => {
+                state.input.preedit.clear();
+                if matches!(text_target(state), Some(TextTarget::Launcher)) {
+                    state.launcher.set_preedit("");
+                    state.panel.panel_dirty = true;
+                    state.dirty = true;
+                }
+            }
+            zwp_text_input_v3::Event::PreeditString { text, .. } => {
+                state.input.preedit = text.unwrap_or_default();
+                if matches!(text_target(state), Some(TextTarget::Launcher)) {
+                    let preedit = state.input.preedit.clone();
+                    state.launcher.set_preedit(&preedit);
+                    state.panel.panel_dirty = true;
+                    state.dirty = true;
+                }
+            }
+            zwp_text_input_v3::Event::CommitString { text } => {
+                state.input.preedit.clear();
+                if matches!(text_target(state), Some(TextTarget::Launcher)) {
+                    state.launcher.set_preedit("");
+                }
+                if let Some(text) = text {
+                    text_insert(state, &text);
+                }
+            }
+            zwp_text_input_v3::Event::DeleteSurroundingText { before_length, .. } => {
+                text_backspace(state, before_length);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Keyboard focus for the popup panel: arrows move the selection,
 /// Enter activates it, digits 1-9 invoke notification actions, Esc closes.
 impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
@@ -693,6 +846,15 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 }
                 return;
             }
+            wl_keyboard::Event::RepeatInfo { rate, delay } => {
+                state.input.repeat.rate = *rate;
+                state.input.repeat.delay_ms = *delay;
+                if *rate <= 0 {
+                    state.input.repeat.key = None;
+                    state.input.repeat.deadline = None;
+                }
+                return;
+            }
             wl_keyboard::Event::Enter { keys, .. } => {
                 if let Some(xkb) = state.input.xkb.as_mut() {
                     for keycode in keys {
@@ -715,160 +877,237 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
         // Feed xkb on press AND release so modifier/dead-key state tracks.
         // Outer None = no keymap (US fallback); inner None = key types nothing.
         // Tuple: (lowercased for matching, raw case for passwords).
-        let xkb_char: Option<(Option<char>, Option<char>)> = state.input.xkb.as_mut().map(|xkb| {
+        let xkb_char: crate::state::KeyChars = state.input.xkb.as_mut().map(|xkb| {
             let text = xkb.key_text(key, pressed);
             (
                 text.as_deref().and_then(crate::xkb::text_char),
                 text.as_deref().and_then(crate::xkb::text_char_raw),
             )
         });
-        if !pressed || !state.panel.panel_open {
+        // Keysym-based identity for special keys: wtype/remapped layouts
+        // do not keep evdev codes at their physical positions.
+        let sym = state.input.xkb.as_ref().map(|xkb| xkb.key_sym(key));
+        let canonical = canonical_key(key, sym);
+        if !pressed {
+            state.input.repeat.release(key);
             return;
         }
-        let is_launcher = matches!(
-            state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
-            Some(crate::config::PopupSource::Launcher)
-        );
-        let is_network_pw = matches!(
-            state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
-            Some(crate::config::PopupSource::Network)
-        ) && state.network_password.is_some();
-        let is_wallpaper = matches!(
-            state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
-            Some(crate::config::PopupSource::Wallpaper)
-        );
-        // wl_keyboard delivers raw evdev keycodes.
-        match key {
-            1 => {
-                // Esc: cancel password entry first, else close.
-                if !crate::panel::network_password_cancel(state) {
-                    close_panel(state);
-                }
+        if !state.panel.panel_open {
+            return;
+        }
+        // An active IME composition owns the keyboard; Esc still
+        // cancels it (closing the popup disables the text input).
+        if !state.input.preedit.is_empty() && key != 1 {
+            return;
+        }
+        handle_key_event(state, canonical, xkb_char, qh);
+        if repeatable_key(state, canonical, xkb_char) {
+            state
+                .input
+                .repeat
+                .arm(key, canonical, xkb_char, Instant::now());
+        }
+    }
+}
+
+/// Maps a keysym to the evdev code the key handler understands (Esc,
+/// Enter, Backspace, arrows, digits); plain text keys map to 0 so they
+/// only reach the typing fallback. Without a keymap the raw code is
+/// already the evdev identity.
+fn canonical_key(key: u32, sym: Option<u32>) -> u32 {
+    let Some(sym) = sym else {
+        return key;
+    };
+    match sym {
+        0xff1b => 1,
+        0xff0d | 0xff8d => 28,
+        0xff08 => 14,
+        0xff52 => 103,
+        0xff54 => 108,
+        s @ 0x31..=0x39 => (s - 0x30) + 1,
+        _ => 0,
+    }
+}
+
+/// Applies one key press to the open popup (also called by the repeat
+/// timer with the cached text, without re-running xkb).
+fn handle_key_event(
+    state: &mut State,
+    key: u32,
+    xkb_char: crate::state::KeyChars,
+    qh: &QueueHandle<State>,
+) {
+    let is_launcher = matches!(
+        state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+        Some(crate::config::PopupSource::Launcher)
+    );
+    let is_network_pw = matches!(
+        state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+        Some(crate::config::PopupSource::Network)
+    ) && state.network_password.is_some();
+    let is_wallpaper = matches!(
+        state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+        Some(crate::config::PopupSource::Wallpaper)
+    );
+    // wl_keyboard delivers raw evdev keycodes.
+    match key {
+        1 => {
+            // Esc: cancel password entry first, else close.
+            if !crate::panel::network_password_cancel(state) {
+                close_panel(state);
             }
-            108 => {
-                // Down
-                let max = crate::panel::panel_row_count(state);
-                if max > 0 {
-                    state.panel.selected_row = (state.panel.selected_row + 1).min(max - 1);
-                    crate::panel::ensure_panel_visible(state);
-                    state.panel.panel_dirty = true;
-                }
-            }
-            103 => {
-                // Up
-                state.panel.selected_row = state.panel.selected_row.saturating_sub(1);
+        }
+        108 => {
+            // Down
+            let max = crate::panel::panel_row_count(state);
+            if max > 0 {
+                state.panel.selected_row = (state.panel.selected_row + 1).min(max - 1);
                 crate::panel::ensure_panel_visible(state);
                 state.panel.panel_dirty = true;
             }
-            28 | 96 => {
-                // Enter / KP Enter
-                let row = state.panel.selected_row;
-                if state.panel.popup_name == "__tray_menu" {
-                    if let Some(monitor) = state.dbus_monitor.as_mut() {
-                        monitor.tray_menu_activate(row);
-                    }
+        }
+        103 => {
+            // Up
+            state.panel.selected_row = state.panel.selected_row.saturating_sub(1);
+            crate::panel::ensure_panel_visible(state);
+            state.panel.panel_dirty = true;
+        }
+        28 | 96 => {
+            // Enter / KP Enter
+            let row = state.panel.selected_row;
+            if state.panel.popup_name == "__tray_menu" {
+                if let Some(monitor) = state.dbus_monitor.as_mut() {
+                    monitor.tray_menu_activate(row);
+                }
+                close_panel(state);
+            } else if matches!(
+                state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                Some(crate::config::PopupSource::Notifications)
+            ) && let Some(monitor) = state.dbus_monitor.as_mut()
+                && monitor.dismiss_notification(row)
+            {
+                state.dirty = true;
+            } else if matches!(
+                state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                Some(crate::config::PopupSource::Launcher)
+            ) {
+                if crate::launcher::activate(state, row) {
                     close_panel(state);
-                } else if matches!(
-                    state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
-                    Some(crate::config::PopupSource::Notifications)
-                ) && let Some(monitor) = state.dbus_monitor.as_mut()
-                    && monitor.dismiss_notification(row)
-                {
-                    state.dirty = true;
-                } else if matches!(
-                    state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
-                    Some(crate::config::PopupSource::Launcher)
-                ) {
-                    if crate::launcher::activate(state, row) {
-                        close_panel(state);
-                    }
-                } else if matches!(
-                    state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
-                    Some(crate::config::PopupSource::Clipboard)
-                ) {
-                    if crate::clipboard::activate(state, row) {
-                        close_panel(state);
-                    }
-                } else if matches!(
-                    state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
-                    Some(crate::config::PopupSource::Network)
-                ) {
-                    crate::panel::network_activate(state, row);
-                } else if matches!(
-                    state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
-                    Some(crate::config::PopupSource::Wallpaper)
-                ) {
-                    if crate::panel::wallpaper_activate(state, row) {
-                        close_panel(state);
-                    }
-                } else if let Some(action) = crate::panel::popup_row_action(state, row) {
-                    run_action(state, &action, None, qh);
                 }
-            }
-            2..=10 if !is_launcher && !is_network_pw && !is_wallpaper => {
-                // Digit keys 1-9: invoke that notification action.
-                // (Launcher typing falls through to the catch-all.)
-                let row = state.panel.selected_row;
-                let action_idx = (key - 2) as usize;
-                if matches!(
-                    state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
-                    Some(crate::config::PopupSource::Notifications)
-                ) && let Some(monitor) = state.dbus_monitor.as_mut()
-                    && monitor.dismiss_notification_action(row, Some(action_idx))
-                {
-                    state.dirty = true;
+            } else if matches!(
+                state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                Some(crate::config::PopupSource::Clipboard)
+            ) {
+                if crate::clipboard::activate(state, row) {
+                    close_panel(state);
                 }
+            } else if matches!(
+                state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                Some(crate::config::PopupSource::Network)
+            ) {
+                crate::panel::network_activate(state, row);
+            } else if matches!(
+                state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                Some(crate::config::PopupSource::Wallpaper)
+            ) {
+                if crate::panel::wallpaper_activate(state, row) {
+                    close_panel(state);
+                }
+            } else if let Some(action) = crate::panel::popup_row_action(state, row) {
+                run_action(state, &action, None, qh);
             }
-            _ => {
-                // Launcher typing: printable keys build the query,
-                // backspace (22) edits it. Lowercase only; matching is
-                // case-insensitive.
-                if matches!(
-                    state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
-                    Some(crate::config::PopupSource::Launcher)
-                ) {
-                    if key == 14 {
-                        crate::launcher::type_char(state, None);
-                    } else {
-                        let c = match xkb_char {
-                            Some((v, _)) => v,
-                            None => crate::launcher::key_char(key),
-                        };
-                        if let Some(c) = c {
-                            crate::launcher::type_char(state, Some(c));
-                        }
+        }
+        2..=10 if !is_launcher && !is_network_pw && !is_wallpaper => {
+            // Digit keys 1-9: invoke that notification action.
+            // (Launcher typing falls through to the catch-all.)
+            let row = state.panel.selected_row;
+            let action_idx = (key - 2) as usize;
+            if matches!(
+                state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                Some(crate::config::PopupSource::Notifications)
+            ) && let Some(monitor) = state.dbus_monitor.as_mut()
+                && monitor.dismiss_notification_action(row, Some(action_idx))
+            {
+                state.dirty = true;
+            }
+        }
+        _ => {
+            // Launcher typing: printable keys build the query,
+            // backspace (22) edits it. Lowercase only; matching is
+            // case-insensitive.
+            if matches!(
+                state.config.popup(&state.panel.popup_name).map(|(_, s)| s),
+                Some(crate::config::PopupSource::Launcher)
+            ) {
+                if key == 14 {
+                    crate::launcher::type_char(state, None);
+                } else {
+                    let c = match xkb_char {
+                        Some((v, _)) => v,
+                        None => crate::launcher::key_char(key),
+                    };
+                    if let Some(c) = c {
+                        crate::launcher::type_char(state, Some(c));
                     }
-                } else if is_wallpaper {
-                    // Wallpaper search typing: same key handling as
-                    // the launcher query.
-                    if key == 14 {
-                        crate::panel::wallpaper_type_char(state, None);
-                    } else {
-                        let c = match xkb_char {
-                            Some((v, _)) => v,
-                            None => crate::launcher::key_char(key),
-                        };
-                        if let Some(c) = c {
-                            crate::panel::wallpaper_type_char(state, Some(c));
-                        }
+                }
+            } else if is_wallpaper {
+                // Wallpaper search typing: same key handling as
+                // the launcher query.
+                if key == 14 {
+                    crate::panel::wallpaper_type_char(state, None);
+                } else {
+                    let c = match xkb_char {
+                        Some((v, _)) => v,
+                        None => crate::launcher::key_char(key),
+                    };
+                    if let Some(c) = c {
+                        crate::panel::wallpaper_type_char(state, Some(c));
                     }
-                } else if is_network_pw {
-                    // Wi-Fi password typing: raw case from xkb, evdev
-                    // fallback (lowercase) when no keymap is live.
-                    if key == 14 {
-                        crate::panel::network_type_char(state, None);
-                    } else {
-                        let c = match xkb_char {
-                            Some((_, raw)) => raw,
-                            None => crate::launcher::key_char(key),
-                        };
-                        if let Some(c) = c {
-                            crate::panel::network_type_char(state, Some(c));
-                        }
+                }
+            } else if is_network_pw {
+                // Wi-Fi password typing: raw case from xkb, evdev
+                // fallback (lowercase) when no keymap is live.
+                if key == 14 {
+                    crate::panel::network_type_char(state, None);
+                } else {
+                    let c = match xkb_char {
+                        Some((_, raw)) => raw,
+                        None => crate::launcher::key_char(key),
+                    };
+                    if let Some(c) = c {
+                        crate::panel::network_type_char(state, Some(c));
                     }
                 }
             }
         }
+    }
+}
+
+/// True for keys that may auto-repeat: selection arrows anywhere, plus
+/// text editing keys while a text field is active. Enter/Esc/digits
+/// never repeat (they activate or dismiss).
+fn repeatable_key(state: &State, key: u32, xkb_char: crate::state::KeyChars) -> bool {
+    if matches!(key, 103 | 108) {
+        return true;
+    }
+    let source = state.config.popup(&state.panel.popup_name).map(|(_, s)| s);
+    let text_field = matches!(
+        source,
+        Some(crate::config::PopupSource::Launcher | crate::config::PopupSource::Wallpaper)
+    ) || (matches!(source, Some(crate::config::PopupSource::Network))
+        && state.network_password.is_some());
+    text_field && (key == 14 || xkb_char.is_some_and(|(c, _)| c.is_some()))
+}
+
+/// Fires the held key's repeat when its deadline passed, then schedules
+/// the next one. Called from the event loop (deadline is in its wake set).
+pub(crate) fn poll_key_repeat(state: &mut State, qh: &QueueHandle<State>) {
+    if !state.panel.panel_open || !state.input.preedit.is_empty() {
+        state.input.repeat.clear();
+        return;
+    }
+    if let Some((key, chars)) = state.input.repeat.due(Instant::now()) {
+        handle_key_event(state, key, chars, qh);
     }
 }
 
@@ -1373,6 +1612,7 @@ pub fn pump_session_bus(state: &mut State, qh: &QueueHandle<State>) {
         if let Some(id) = trigger_bar {
             ensure_panel_output(state, id, qh);
         }
+        crate::panel::update_panel_keyboard_focus(state);
         crate::panel::resize_panel(state);
     }
 }
@@ -1857,7 +2097,7 @@ pub(crate) fn ensure_transient_surface(state: &mut State, output_id: u32, qh: &Q
         format!("{APP_ID}-toast").to_string(),
         zwlr_layer_shell_v1::Layer::Overlay,
         zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Right,
-        zwlr_layer_surface_v1::KeyboardInteractivity::OnDemand,
+        zwlr_layer_surface_v1::KeyboardInteractivity::None,
         (initial_w.max(1), initial_h.max(1)),
         0,
         SurfaceRole::Transient,
@@ -1895,7 +2135,7 @@ pub(crate) fn ensure_panel_output(state: &mut State, output_id: u32, qh: &QueueH
         format!("{APP_ID}-panel").to_string(),
         zwlr_layer_shell_v1::Layer::Overlay,
         crate::panel::panel_anchor(&state.config.panel),
-        zwlr_layer_surface_v1::KeyboardInteractivity::OnDemand,
+        zwlr_layer_surface_v1::KeyboardInteractivity::None,
         (state.panel.panel_width, state.panel.panel_height),
         0,
         SurfaceRole::Panel,
@@ -2017,6 +2257,7 @@ delegate_noop!(State: ignore wl_region::WlRegion);
 delegate_noop!(State: ignore wl_surface::WlSurface);
 delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(State: ignore zwlr_layer_shell_v1::ZwlrLayerShellV1);
+delegate_noop!(State: ignore zwp_text_input_manager_v3::ZwpTextInputManagerV3);
 
 delegate_noop!(State: ignore wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
 delegate_noop!(State: ignore wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter);

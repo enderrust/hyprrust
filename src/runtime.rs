@@ -484,7 +484,7 @@ pub fn run(
 ) -> Result<(), Box<dyn Error>> {
     // IPC socket for `hyprrust toggle-popup <name>` (optional: the bar
     // runs fine without XDG_RUNTIME_DIR, it just cannot be keybound).
-    let ipc = match crate::ipc::IpcServer::bind() {
+    let mut ipc = match crate::ipc::IpcServer::bind() {
         Ok(server) => Some(server),
         Err(error) => {
             eprintln!("Hyprrust: IPC socket unavailable: {error}");
@@ -528,6 +528,9 @@ pub fn run(
             break;
         }
 
+        // Key repeat: re-apply the held key when its deadline passed.
+        crate::wayland::poll_key_repeat(state, &qh);
+
         // Delayed hover-open: fire once the pointer has dwelled on the
         // module for its configured delay (pending cleared on move-away).
         if let Some((name, index, deadline)) = state.panel.hover_pending.clone()
@@ -535,6 +538,7 @@ pub fn run(
         {
             state.panel.hover_pending = None;
             if state.bars.iter().any(|b| b.hover_module == Some(index)) {
+                state.panel.opened_by_hover = true;
                 open_popup(state, &name, Some(index), &qh);
             }
         }
@@ -743,6 +747,7 @@ pub fn run(
             .chain(state.transient.deadline)
             .chain(crate::panel::transient_frame_deadline(state, now))
             .chain(state.panel.hover_pending.as_ref().map(|(_, _, at)| *at))
+            .chain(state.input.repeat.deadline)
             .fold(next_tick, Instant::min);
         if state.panel.popup_running {
             // Wake soon to apply the worker's result instead of waiting for
@@ -846,7 +851,7 @@ pub fn run(
             }
 
             if fds[5].revents != 0
-                && let Some(server) = ipc.as_ref()
+                && let Some(server) = ipc.as_mut()
             {
                 for command in server.poll_commands() {
                     apply_ipc_command(state, &command, &qh);
