@@ -41,7 +41,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_l
 
 const FONT_BYTES: &[u8] = include_bytes!("../assets/fonts/GoogleSansFlex-SemiBold.ttf");
 const USAGE: &str =
-    "usage: hyprrust [-g WxH+X+Y] [-F #rrggbb] [-B #rrggbb] [-f px] [-l layer] < lines";
+    "usage: hyprrust [-g WxH+X+Y] [-F #rrggbb] [-B #rrggbb] [-f px] [-l layer] [-h] < lines";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Color {
@@ -1099,10 +1099,13 @@ wayland_client::delegate_noop!(App: ignore wl_shm_pool::WlShmPool);
 wayland_client::delegate_noop!(App: ignore zwlr_layer_shell_v1::ZwlrLayerShellV1);
 
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+/// Signal that requested shutdown (0 = none), re-raised on exit.
+static SHUTDOWN_SIGNAL: AtomicI32 = AtomicI32::new(0);
 /// Write end of the signal wake pipe (`-1` when unavailable).
 static SIGNAL_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
 
-extern "C" fn request_shutdown(_: libc::c_int) {
+extern "C" fn request_shutdown(signal: libc::c_int) {
+    SHUTDOWN_SIGNAL.store(signal, Ordering::Relaxed);
     SHUTDOWN.store(true, Ordering::Relaxed);
     let fd = SIGNAL_WRITE_FD.load(Ordering::Relaxed);
     if fd >= 0 {
@@ -1495,6 +1498,20 @@ fn bounded_roundtrip(
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    let result = run();
+    // Re-raise a shutdown signal with its default disposition so the exit
+    // status reflects how we were stopped (128+signal), not a plain 0.
+    let signal = SHUTDOWN_SIGNAL.load(Ordering::Relaxed);
+    if signal != 0 {
+        unsafe {
+            libc::signal(signal, libc::SIG_DFL);
+            libc::raise(signal);
+        }
+    }
+    result
+}
+
+fn run() -> Result<(), Box<dyn Error>> {
     // argv is OsString on purpose: a non-UTF-8 argument must be a usage
     // error, not a panic.
     let args: Vec<String> = match std::env::args_os()
