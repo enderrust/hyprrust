@@ -19,17 +19,18 @@ protocol approach before layer-shell work began.
 
 ## P3: status bar
 
-The bar prototype became the production crate. It uses a
-`zwlr_layer_surface_v1` overlay, direct ARGB8888 shared-memory rendering,
-`cosmic-text` shaping, event-driven Hyprland, BlueZ, and notification input,
-and no background render loop.
+The bar prototype became the production crate on what is now the `shell`
+branch: a `zwlr_layer_surface_v1` overlay with direct ARGB8888 shared-memory
+rendering, event-driven Hyprland, BlueZ, and notification input, and no
+background render loop. The `main` skeleton keeps only the layer surface, the
+SHM renderer and the stdin protocol.
 
 ## P4: text stack
 
-Compared bitmap, `fontdue`, and `cosmic-text` approaches. `cosmic-text` won
-because it provides shaping, system fallback, CJK, and emoji support without a
-separate shaping stack. The bundled font was later reduced to a small Latin
-subset, with system fonts loaded only on demand.
+Compared bitmap, `fontdue`, and `cosmic-text` approaches for the shell; those
+results belong to the `shell` branch. The `main` skeleton is different: it
+uses `swash` with one bundled Google Sans Flex subset, no system font scan,
+and no complex shaping.
 
 ## P5: shared services
 

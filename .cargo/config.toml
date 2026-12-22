@@ -1,2 +1,5 @@
-[target.'cfg(target_os = "linux")']
-rustflags = ["-C", "link-arg=-Wl,--icf=all"]
+# ICF (identical code folding) shaves a little size off the binary, but
+# -Wl,--icf=all only works with an ICF-capable linker (rust-lld, gold or
+# mold; GNU ld rejects it). Uncomment when building with one of those.
+# [target.'cfg(target_os = "linux")']
+# rustflags = ["-C", "link-arg=-Wl,--icf=all"]

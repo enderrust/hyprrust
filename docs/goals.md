@@ -115,7 +115,9 @@ The prototype is deliberately small. We prove the fundamentals before building t
 
 ### Stage 1 — Prove the Foundation (Current Phase)
 
-Working Wayland surface, event loop, rendering, buffer lifecycle, clock and clean resource handling.
+Working Wayland surface, event loop, rendering, buffer lifecycle, and clean
+resource handling. (The skeleton is stdin-driven; a clock is the producer's
+job, not the bar's.)
 
 ### Stage 2 — Build the Framework
 
