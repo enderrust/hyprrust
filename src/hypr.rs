@@ -642,6 +642,7 @@ struct MinRustWindow {
     title: String,
     floating: bool,
     fullscreen: bool,
+    covering: bool,
     output: usize,
     pinned: bool,
 }
@@ -664,11 +665,13 @@ fn parse_minrust_window_line(line: &str) -> Option<MinRustWindow> {
     let mut tokens = fields.split_whitespace();
     let floating = tokens.next() == Some("true");
     let mut fullscreen = false;
+    let mut covering = false;
     let mut output = 0usize;
     let mut pinned = false;
     for (key, value) in tokens.filter_map(|token| token.split_once('=')) {
         match key {
             "fullscreen" => fullscreen = value == "true",
+            "covering" => covering = value == "true",
             "output" => output = value.parse().unwrap_or(0),
             "pinned" => pinned = value == "true",
             _ => {}
@@ -683,6 +686,7 @@ fn parse_minrust_window_line(line: &str) -> Option<MinRustWindow> {
         title: clean_label(title),
         floating,
         fullscreen,
+        covering,
         output,
         pinned,
     })
@@ -770,6 +774,16 @@ fn minrust_info_from_replies(
             .or_default()
             .insert(window.ws.clone());
     }
+    let mut covering_by_monitor: std::collections::HashMap<
+        String,
+        std::collections::HashSet<String>,
+    > = std::collections::HashMap::new();
+    for window in windows.iter().filter(|w| w.covering) {
+        covering_by_monitor
+            .entry(window.output.to_string())
+            .or_default()
+            .insert(window.ws.clone());
+    }
     let active_by_monitor: std::collections::HashMap<String, String> = active_by_index
         .iter()
         .map(|(idx, ws)| (idx.to_string(), ws.clone()))
@@ -794,7 +808,7 @@ fn minrust_info_from_replies(
         occupied_by_monitor,
         fullscreen_by_monitor,
         maximized_by_monitor: std::collections::HashMap::new(),
-        covering_by_monitor: std::collections::HashMap::new(),
+        covering_by_monitor,
         cover_latch: std::collections::HashMap::new(),
     })
 }
@@ -1741,11 +1755,12 @@ mod tests {
         let current = parse_minrust_window_line(
             "*0 ws=1 app=mpv title=a float=b fullscreen=false float=false fullscreen=true \
              maximized=false minimized=false urgent=false group=none tearing=vsync \
-             output=1 pinned=true rect=0,0,1920x1080",
+             output=1 pinned=true rect=0,0,1920x1080 covering=true",
         )
         .unwrap();
         assert_eq!(current.title, "a float=b fullscreen=false");
         assert!(current.fullscreen && current.pinned && !current.floating);
+        assert!(current.covering);
         assert_eq!(current.output, 1);
         assert!(parse_minrust_window_line("garbage").is_none());
     }
@@ -1882,6 +1897,21 @@ mod tests {
             indexed.occupied_by_monitor.get("HDMI-A-1").map(|v| v.len()),
             Some(1)
         );
+    }
+
+    #[test]
+    fn minrust_covering_window_fills_the_covering_map() {
+        let info = minrust_info_from_replies(
+            Some("2"),
+            None,
+            Some("7 ws=2 app=game title=g float=true fullscreen=false output=1 covering=true"),
+            None,
+            &std::collections::HashMap::new(),
+            None,
+        )
+        .unwrap();
+        assert!(info.covering_by_monitor["1"].contains("2"));
+        assert!(info.fullscreen_by_monitor.is_empty());
     }
 
     #[test]
