@@ -647,8 +647,9 @@ struct MinRustWindow {
 }
 
 /// Parses one `query windows` line:
-/// `{*}{id} ws={} app={} title={} float={} fullscreen={}`. The title is
-/// free text, so the float/fullscreen suffixes are cut from the right.
+/// `{*}{id} ws={} app={} title={} float={} key=value ...`. The title is
+/// free text, so the fields are read from the last ` float=` on; unknown
+/// keys are skipped, so MinRustWM can add more.
 fn parse_minrust_window_line(line: &str) -> Option<MinRustWindow> {
     let (focused, rest) = match line.strip_prefix('*') {
         Some(rest) => (true, rest),
@@ -658,35 +659,21 @@ fn parse_minrust_window_line(line: &str) -> Option<MinRustWindow> {
     let rest = rest.strip_prefix("ws=")?;
     let (ws, rest) = rest.split_once(" app=")?;
     let (app, rest) = rest.split_once(" title=")?;
+    let (title, fields) = rest.rsplit_once(" float=").unwrap_or((rest, ""));
 
-    // Trailing fields (newer replies append output=/pinned= after
-    // fullscreen=): cut them from the right first, then the
-    // fullscreen/float suffixes, leaving the free-text title.
-    let mut tail = rest;
-    let mut pinned = false;
-    if let Some(at) = tail.rfind(" pinned=") {
-        pinned = tail[at + " pinned=".len()..].trim() == "true";
-        tail = &tail[..at];
-    }
-    let mut output = 0usize;
-    if let Some(at) = tail.rfind(" output=") {
-        output = tail[at + " output=".len()..].trim().parse().unwrap_or(0);
-        tail = &tail[..at];
-    }
-    let mut title_end = tail.len();
+    let mut tokens = fields.split_whitespace();
+    let floating = tokens.next() == Some("true");
     let mut fullscreen = false;
-    if let Some(at) = tail.rfind(" fullscreen=") {
-        fullscreen = tail[at + " fullscreen=".len()..].trim() == "true";
-        title_end = at;
+    let mut output = 0usize;
+    let mut pinned = false;
+    for (key, value) in tokens.filter_map(|token| token.split_once('=')) {
+        match key {
+            "fullscreen" => fullscreen = value == "true",
+            "output" => output = value.parse().unwrap_or(0),
+            "pinned" => pinned = value == "true",
+            _ => {}
+        }
     }
-    let bounded = &tail[..title_end];
-    let (title, floating) = match bounded.rfind(" float=") {
-        Some(at) => (
-            &bounded[..at],
-            bounded[at + " float=".len()..].trim() == "true",
-        ),
-        None => (bounded, false),
-    };
 
     Some(MinRustWindow {
         focused,
@@ -1751,6 +1738,15 @@ mod tests {
         .unwrap();
         assert_eq!(spaced.ws, "my ws");
         assert!(spaced.fullscreen);
+        let current = parse_minrust_window_line(
+            "*0 ws=1 app=mpv title=a float=b fullscreen=false float=false fullscreen=true \
+             maximized=false minimized=false urgent=false group=none tearing=vsync \
+             output=1 pinned=true rect=0,0,1920x1080",
+        )
+        .unwrap();
+        assert_eq!(current.title, "a float=b fullscreen=false");
+        assert!(current.fullscreen && current.pinned && !current.floating);
+        assert_eq!(current.output, 1);
         assert!(parse_minrust_window_line("garbage").is_none());
     }
 
