@@ -1,4 +1,4 @@
-# Hyprrust — Implementation Roadmap
+# Hyprrust - Implementation Roadmap
 
 > **Status:** Working roadmap. The status bar exists; later milestones remain planning.
 > Architecture remains the source of design direction. This roadmap breaks it into small, testable milestones.
@@ -14,7 +14,7 @@
 - If further recon, crate comparisons, or unfamiliar platform research is needed, delegate that investigation to OpenCode.
 - Validate each slice with automated tests and real-system checks where available. Never call a feature complete merely because it compiles.
 
-## Milestone 1 — Core foundation
+## Milestone 1 - Core foundation
 
 ### Slice 1: Project baseline and bootstrap
 - Establish the Rust project layout and supported build/test commands.
@@ -78,7 +78,7 @@ For each slice, record:
 Do not mark acceptance items as passed without observed evidence.
 
 
-## Progress — Lifecycle slice implementation (repository-level)
+## Progress - Lifecycle slice implementation (repository-level)
 
 - Added `src/lifecycle.rs` with the `Active`, `Suspended`, and `Disabled` states and a transition API.
 - Repeated transitions to the current state are idempotent no-ops.
@@ -89,7 +89,7 @@ Do not mark acceptance items as passed without observed evidence.
 - **Not yet build/test verified:** the available session can inspect and commit repository files but cannot execute Cargo locally. Run `cargo test` in the user's environment to confirm compile and test results.
 
 
-## Progress — Resource ownership and cancellation slice (repository-level)
+## Progress - Resource ownership and cancellation slice (repository-level)
 
 - Added `src/resources.rs` with a cloneable cancellation-observation token and an owner-bound `ResourceScope`.
 - Scope shutdown signals cancellation before running cleanup callbacks, in reverse registration order.

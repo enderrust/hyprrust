@@ -100,7 +100,7 @@ pub(crate) fn body_string(value: &str) -> Vec<u8> {
 /// Body for two strings (`ss`), built in one buffer so the second
 /// string stays 4-aligned (concatenating `body_string` results breaks
 /// alignment whenever the first string's length is not a multiple
-/// of 4 past its header — the broker drops such peers).
+/// of 4 past its header - the broker drops such peers).
 pub(crate) fn body_two_strings(first: &str, second: &str) -> Vec<u8> {
     let mut body = Vec::new();
     put_string(&mut body, first);
@@ -142,7 +142,7 @@ pub(crate) fn body_three_objects(first: &str, second: &str, third: &str) -> Vec<
 }
 
 /// Body for an empty `a{sv}` dictionary: length field (0, at
-/// 4-alignment) plus padding to the 8-byte entry alignment — 8 zero
+/// 4-alignment) plus padding to the 8-byte entry alignment - 8 zero
 /// bytes total, matching libdbus/GDBus on the wire. A bare length
 /// field gets the connection dropped by strict brokers.
 pub(crate) fn body_empty_dict() -> Vec<u8> {

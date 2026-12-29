@@ -28,7 +28,7 @@
 - Fix: `GetServerInformation` replies are now encoded as `ssss`
   (four separate strings). The previous array-encoded body did not
   match the signature, so dbus-broker dropped the session connection
-  whenever a libnotify client called it first — notifications from
+  whenever a libnotify client called it first - notifications from
   such clients never arrived (and the bus reconnect-looped).
 - Fix: transient Wayland IO classification now unwraps
   `WaylandError`/`DispatchError` directly. `WaylandError` exposes its
@@ -56,7 +56,7 @@
 - Startup no longer exits when the compositor socket is absent:
   the Wayland connect retries in-process (throttled logging,
   prompt SIGTERM exit), and transient WouldBlock errors from
-  dispatch/flush/read under load no longer kill the bar — both
+  dispatch/flush/read under load no longer kill the bar - both
   previously turned session switching into a systemd restart
   loop burning CPU. Thumbnail decode worker runs at SCHED_IDLE.
 
@@ -126,7 +126,7 @@
   engine` and (re)launches `linux-wallpaperengine` as a transient
   user unit that survives bar restarts; picking a static image
   persists `[wallpaper] path`, clears `engine`, and stops the
-  engine — switching no longer depends on whichever process
+  engine - switching no longer depends on whichever process
   happened to be running.
 
 - Control center gains power rows: `lock`, `suspend`, `restart`,
@@ -198,9 +198,9 @@
 ## [0.3.1] - 2026-12-11
 
 - Fix launcher/panel keyboard: wl_keyboard delivers raw evdev
-  keycodes, but the handler assumed evdev+8 — every key typed the
+  keycodes, but the handler assumed evdev+8 - every key typed the
   wrong character (a→u, s→i, d→o) and several keys did nothing.
-  Digit keys 1–9 also never reached launcher search (shadowed by
+  Digit keys 1-9 also never reached launcher search (shadowed by
   the notification-action arm).
 
 ## [0.3.0] - 2026-12-11
@@ -297,7 +297,7 @@
 - `State` groups workspace/command fields into sub-structs.
 - `toml` downgraded 0.9 → 0.8 (single `winnow`).
 
-### Notes / limitations (as of 0.2.0 — superseded since)
+### Notes / limitations (as of 0.2.0 - superseded since)
 - Fractional HiDPI scaling measured not implemented then; fractional
   scales shipped later and hitbox normalization completed in 0.4.0.
 - The popup panel surface stayed on the first output then; it now

@@ -30,7 +30,7 @@ Or grab the tarball from the [releases page](https://github.com/enderrust/hyprru
 
 - A Wayland compositor with `zwlr_layer_shell_v1` (Hyprland works; MinRustWM works via its IPC backend).
 - At runtime: `libpulse`, `libfreetype`, `libharfbuzz` and
-  `libxkbcommon` — any normal desktop already has these.
+  `libxkbcommon` - any normal desktop already has these.
 - To build: Rust 1.89+ and those same libraries' dev packages
   (`libpulse-dev libfreetype-dev libharfbuzz-dev libxkbcommon-dev` on
   Debian/Ubuntu, equivalents elsewhere).
@@ -70,7 +70,7 @@ multi-output, fractional scaling. Modules can be grouped into pills,
 styled per state (`value < 20` turns red, that sort of thing), and
 wired to clicks/scrolls.
 
-Custom widgets are plain TOML files — rows of bindings with formats
+Custom widgets are plain TOML files - rows of bindings with formats
 and actions, no compiling:
 
 ```sh
@@ -83,11 +83,11 @@ Anything else can be an `exec:` command module or action.
 
 ## Docs
 
-- [Configuration reference](docs/configuration.md) — every key, module
+- [Configuration reference](docs/configuration.md) - every key, module
   type, action and popup source.
-- [Architecture](docs/architecture.md) — how it's put together and the
+- [Architecture](docs/architecture.md) - how it's put together and the
   resource budgets it tries to keep.
-- [Examples](examples/) — a full rice config and widget templates.
+- [Examples](examples/) - a full rice config and widget templates.
 - [Changelog](CHANGELOG.md)
 
 ## License

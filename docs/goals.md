@@ -1,4 +1,4 @@
-# Hyprrust — Project Goals
+# Hyprrust - Project Goals
 
 ## The End Goal
 
@@ -84,10 +84,10 @@ We do not want separate systems for built-in features and custom widgets. Both s
 
 Core concepts:
 
-- **Components** — reusable visual building blocks
-- **Widgets** — UI, information and interaction
-- **Modules** — feature logic and configuration
-- **Services** — shared data sources and operations
+- **Components** - reusable visual building blocks
+- **Widgets** - UI, information and interaction
+- **Modules** - feature logic and configuration
+- **Services** - shared data sources and operations
 
 ## 5. Integrations Without Locking the Core to Everything
 
@@ -112,7 +112,7 @@ Long-term customization goals include:
 
 The aim is flexibility without an unmanageable configuration system.
 
-## 7. Extensions — Eventually
+## 7. Extensions - Eventually
 
 We deliberately do not want to rush into a plugin system.
 
@@ -131,23 +131,23 @@ Native extensions, plugin APIs, compatibility systems and distribution infrastru
 
 The prototype is deliberately small. We prove the fundamentals before building the rest.
 
-### Stage 1 — Prove the Foundation (Current Phase)
+### Stage 1 - Prove the Foundation (Current Phase)
 
 Working Wayland surface, event loop, rendering, buffer lifecycle, clock and clean resource handling.
 
-### Stage 2 — Build the Framework
+### Stage 2 - Build the Framework
 
 Rendering and UI foundations, components, state, runtime, lifecycle and resource ownership.
 
-### Stage 3 — Real Shell Features
+### Stage 3 - Real Shell Features
 
 Workspace integration, system status, services, interactions, surfaces and built-in modules.
 
-### Stage 4 — Customization
+### Stage 4 - Customization
 
 Configuration, themes, custom widget creation, editing, validation and preview.
 
-### Stage 5 — Expansion
+### Stage 5 - Expansion
 
 More shell interfaces, reusable widget packages, integrations and advanced extensions.
 

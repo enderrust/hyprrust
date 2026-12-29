@@ -1,4 +1,4 @@
-# Hyprrust rice — monochrome vertical bar + dashboard popup.
+# Hyprrust rice - monochrome vertical bar + dashboard popup.
 # Palette lives in the vars table (retint here).
 [vars]
 layer1 = "#000000d9"

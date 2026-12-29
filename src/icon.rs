@@ -4,7 +4,7 @@
 //! (`icon = "/path/to/icon.svg"` or `~/...`), or a themed icon name
 //! (`icon = "folder"`). Files resolve to a tintable alpha mask
 //! cached per (path, pixel size) and tinted by the existing icon
-//! color at draw time — the same coverage-blend the glyph pipeline
+//! color at draw time - the same coverage-blend the glyph pipeline
 //! uses, so recoloring and state-rule icon swaps are free.
 //!
 //! Two cache flavours share the resolution: alpha masks (tinted module
@@ -19,7 +19,7 @@
 //! and basic `<use>` references. Definition subtrees are never painted;
 //! gradients paint flat, and text, filters, and dash patterns are
 //! ignored. Rasterization runs at 4x supersampling, box-downsampled to
-//! coverage — resolution-independent like glyphs.
+//! coverage - resolution-independent like glyphs.
 
 use std::{
     collections::HashMap,
@@ -194,7 +194,7 @@ fn resolve_icon_path(spec: &str, base_dir: Option<&Path>) -> Option<PathBuf> {
 /// Prefers `-symbolic.svg`, then any `.svg`, then `.png` (fixed-size
 /// dirs largest-first for downsampling quality). The `hicolor`
 /// theme is searched first (its symbolic set is guaranteed), then
-/// other installed themes alphabetically — deterministic but not
+/// other installed themes alphabetically - deterministic but not
 /// theme-aware; pass an explicit path in config for exact control.
 fn find_icon_file(name: &str) -> Option<PathBuf> {
     if name.is_empty() || name.contains("..") {

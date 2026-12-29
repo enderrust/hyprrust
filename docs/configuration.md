@@ -46,7 +46,7 @@ The file is checked once per second while the bar runs.
 | `background` | color | `#1b1f25` | Bar fill |
 | `border_width` | integer | `0` | Border thickness |
 | `border_color` | color | `#00000000` | Border color |
-| `supersample` | integer (1–4) | `1` | Rasterize bar buffers at this multiple of the output scale; the compositor downscales, which smooths edges on 1x displays. Costs more per redraw, nothing at idle |
+| `supersample` | integer (1-4) | `1` | Rasterize bar buffers at this multiple of the output scale; the compositor downscales, which smooths edges on 1x displays. Costs more per redraw, nothing at idle |
 | `auto_hide_fullscreen` | bool | `false` | Hide the bar (and release its exclusive zone) while a fullscreen window is active on its output. Floating windows covering the whole output (games faking fullscreen) count too, and stay hidden through resize/mode wobbles until tiled again |
 
 The tested Hyprland version needs `overlay` for the bar to receive pointer
@@ -158,7 +158,7 @@ by path, or an icon-theme name. Names search the usual icon roots
 (`$XDG_DATA_HOME/icons`, `$XDG_DATA_DIRS/icons`, `~/.icons`, pixmaps),
 preferring `-symbolic.svg`, then `.svg` (scalable and fixed-size dirs,
 Papirus layout included), then `.png`. Files become monochrome alpha
-masks cached per pixel size and tinted with `icon_color` — recoloring
+masks cached per pixel size and tinted with `icon_color` - recoloring
 and state swaps apply. SVG support is a fill-only subset (`<path>`
 commands, `<rect>`, `<circle>`, `<ellipse>`, `viewBox`, element
 `transform`, `fill-rule`; no strokes/gradients/text), rasterized at 4×
@@ -186,8 +186,8 @@ out:
 | `exec:<command>` | First non-empty line of a shell command, refreshed every `interval` seconds |
 | `static:<text>` | Fixed text |
 
-Bus-backed sources (`audio.*`, `media.*`, `network.*`, …) also start
-their worker when used via `source` alone — no matching `type` needed.
+Bus-backed sources (`audio.*`, `media.*`, `network.*`, ...) also start
+their worker when used via `source` alone - no matching `type` needed.
 
 `render` chooses the presentation:
 
@@ -271,14 +271,14 @@ An action is one of:
   `mic:mute` adjust volume via the audio worker. Scrolling on `audio`,
   `mic`, and `brightness` modules adjusts them natively (module `step`
   percent at a time). Adjustments clamp at the top-level `max_volume`
-  percent (default `100`, range 100–150).
+  percent (default `100`, range 100-150).
 - `wifi:toggle`, `bluetooth:toggle`, `notifications:dnd` toggle radios
   and notification silent mode (used by the control center popup).
 - `brightness:up` / `brightness:down` adjust backlight via sysfs, falling
   back to logind `SetBrightness` when the sysfs file is not writable. If
   neither works (typical with a systemd user service, which is outside any
   logind session scope), install `packaging/90-hyprrust-backlight.rules`
-  to `/etc/udev/rules.d/` once and reload udev rules — it grants the
+  to `/etc/udev/rules.d/` once and reload udev rules - it grants the
   backlight file to the `video` group (`chgrp video`, `0664`; uaccess
   ACLs do not apply to sysfs files), so add yourself to `video` and
   re-login.
@@ -353,7 +353,7 @@ Predicates compare `value` (`<`, `<=`, `>`, `>=`, `==`, `!=`) or named values
 with `==`, `!=`, and `*=` (contains): Bluetooth `state` (`on`/`off`),
 network `state`/`interface`/`ssid`/`strength`, and media
 `state`/`title`/`artist`/`player`. Rules may set `color`, `background`,
-`border_color`, and `icon` — the last swaps the module's icon glyph while
+`border_color`, and `icon` - the last swaps the module's icon glyph while
 the rule matches (the example rice uses it for wifi/ethernet/disconnected
 network icons).
 
@@ -377,7 +377,7 @@ layout and colors (`title`, `format`, `padding_x`, `max_rows`, `radius`,
 | `rescan_secs` | integer | `launcher` only: catalogue rescan age in seconds; default `30` |
 | `max_query_chars` | integer | `launcher` only: query length cap; default `64` |
 | `terminal_template` | string | `launcher` only: shell template for `Terminal=true` entries; `{cmd}` is the quoted argv (e.g. `"wezterm start {cmd}"`) |
-| `max_clips` | integer | `clipboard` only: history entries kept; default `50`, clamped 1–500 |
+| `max_clips` | integer | `clipboard` only: history entries kept; default `50`, clamped 1-500 |
 | `week_start` | string | `calendar` only: `"monday"` (default) or `"sunday"` |
 | `today_format` | string | `calendar` only: today marker template; `{day}` is the day number (default `"[{day}]"`) |
 
@@ -435,12 +435,12 @@ The `wallpaper` source is a wallpaper chooser: it lists animated
 Wallpaper Engine workshop scenes first (`~/.local/share/Steam/steamapps/workshop/content/431960`,
 shown with a `[live]` prefix and their workshop title; video-type
 workshop items appear as `[video]` rows pointing at their media
-file and play through `mpvpaper` when picked — install `mpvpaper`
+file and play through `mpvpaper` when picked - install `mpvpaper`
 (AUR `mpvpaper-git`) for those), then
 PNG/JPEG files from `wallpaper_dirs` (default: the current
 wallpaper's directory, else `~/Pictures/Wallpapers`), newest first.
 Color swatch buttons above the list filter by average-color
-category (ring = all). Just start typing to search — the panel title shows the query and
+category (ring = all). Just start typing to search - the panel title shows the query and
 matching is case-insensitive over the file/scene name, the entry's
 average-color category (`red`, `orange`, `yellow`, `green`,
 `cyan`, `blue`, `purple`, `pink`, `brown`, `grey`, `white`,
@@ -469,7 +469,7 @@ The `dashboard` source is a fullscreen overview surface: date/time,
 the calendar month, recent notifications, now-playing, system status
 (CPU/RAM/temp/disk/battery/brightness/network/volume), and the
 canonical control rows (clickable/Enter-activatable like `control`,
-including the delegated `power:lock` → `hyprlock` row — hyprrust never
+including the delegated `power:lock` → `hyprlock` row - hyprrust never
 implements its own lock/auth). It always opens fullscreen with
 exclusive keyboard focus (Esc closes) and needs no trigger module:
 `hyprrust toggle-popup dashboard` from a keybind works out of the box,
@@ -483,7 +483,7 @@ The `calendar` source accepts 12 month names in `lines` plus an optional
 
 Volume/brightness OSDs are popups named `volume`/`brightness` (built in
 when undefined). Their duration, bar glyphs/cells, label formats, and
-built-in titles come from the `[panel]` OSD keys below — or from a user
+built-in titles come from the `[panel]` OSD keys below - or from a user
 `[[popup]]` with the same name, like every other popup.
 
 Notification toasts and volume/brightness OSDs share a dedicated
@@ -491,7 +491,7 @@ transient surface (top-right, below a horizontal bar), independent of
 the popup panel: they appear without opening, closing, or being
 blocked by a popup, take no keyboard focus, and are destroyed when
 they expire (`toast_ms`, default 5000, for notifications; `osd_ms`
-for OSDs) — click dismisses early. A toast shows for each newly
+for OSDs) - click dismisses early. A toast shows for each newly
 arrived notification (updates/replacements of an existing one do not
 toast) unless notifications are muted (DND); the newest transient
 replaces any showing one. Toast styling comes from the
@@ -578,7 +578,7 @@ limited to 16 levels.
 | `network` | `{state}`, `{interface}`, `{ssid}`, `{strength}`, `{vpn}` | NetworkManager state and icon |
 | `audio` / `mic` | `{value}`, `{muted}`, `{state}` | Sink/source volume and mute |
 | `media` | `{title}`, `{artist}`, `{status}` | MPRIS player; hover popup with transport |
-| `tray` | — | StatusNotifier icons; click activates, right-click opens menu |
+| `tray` | - | StatusNotifier icons; click activates, right-click opens menu |
 | `idle` | `{state}` | Idle inhibitor state (click toggles) |
 | `privacy` | `{camera}`, `{microphone}` | Camera/mic in-use indicators |
 | `gpu` | `{value}` | AMD GPU busy percentage |
@@ -696,7 +696,7 @@ bindings (`sys.*`, `wm.*`, `clock`, `audio.*`, `mic.*`, `network.*`,
 `privacy.*`, `exec:`, `static:`), formats, state rules, and actions.
 Rows accept the module keys above except container/command-specific ones
 (`command`, `interval`, `labels`, `persistent`, workspace-pill colors,
-`group`/`modules`/`inner_gap`) — unknown row keys are rejected.
+`group`/`modules`/`inner_gap`) - unknown row keys are rejected.
 With `hide_if_missing`, `audio.muted` / `mic.muted` rows only render
 while muted, and `notifications.*` rows only while the count is
 non-zero (the quickshell-style indicator behavior). Widget files share the
@@ -714,11 +714,11 @@ radius = 12
 Starter templates live in `examples/widgets/` (`blank`, `scaffold`,
 `prebuilt`). CLI helpers:
 
-- `hyprrust widget init <blank|scaffold|prebuilt> <path>` — copy a template.
-- `hyprrust check [config]` — validate config + widgets without Wayland.
-- `hyprrust --version` — print the version.
-- `hyprrust --preview <out.png> [config]` — render the bar offscreen to PNG.
-- `hyprrust toggle-popup <name>` — tell the already-running bar to open
+- `hyprrust widget init <blank|scaffold|prebuilt> <path>` - copy a template.
+- `hyprrust check [config]` - validate config + widgets without Wayland.
+- `hyprrust --version` - print the version.
+- `hyprrust --preview <out.png> [config]` - render the bar offscreen to PNG.
+- `hyprrust toggle-popup <name>` - tell the already-running bar to open
   a popup (or close it when already open) over a Unix socket in
   `$XDG_RUNTIME_DIR/hyprrust.sock` (override: `$HYPRRUST_IPC_SOCK`).
   For compositor keybinds, e.g. Hyprland:
@@ -728,10 +728,10 @@ Starter templates live in `examples/widgets/` (`blank`, `scaffold`,
   bind = SUPER, C, exec, hyprrust toggle-popup dashboard
   ```
 
-- `hyprrust screenshot [--edit] [--full]` — run the screenshot action
+- `hyprrust screenshot [--edit] [--full]` - run the screenshot action
   (grim/slurp/satty) in the running bar. Region captures prompt with
   `slurp`; the file lands in `$XDG_PICTURES_DIR/Screenshots` and on
   the clipboard.
-- `hyprrust reload` — tell the running bar to re-read its config
+- `hyprrust reload` - tell the running bar to re-read its config
   (same IPC socket, for a manual reload bind; config otherwise
   reloads live on file change as described above).

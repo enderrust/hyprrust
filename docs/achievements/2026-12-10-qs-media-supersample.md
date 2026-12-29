@@ -13,8 +13,7 @@ Live-verified 2026-12-10 (single 1080p output, scale 1).
   (seconds). MPRIS `Position` (top-level GetAll) and `mpris:length`
   (metadata) are parsed through a new `Basic::Long` variant in the
   hand-written D-Bus wire reader. Players don't stream Position, so
-  the metrics tick polls the playing player once per tick (~1s) —
-  same cadence as the clock redraw.
+  the metrics tick polls the playing player once per tick (~1s) -   same cadence as the clock redraw.
 - **Bottom pill copied from quickshell's vertical indicator column**:
   one fully-round pill: tray, then `volume_off` (only while muted),
   `mic_off` (only while mic muted), keyboard layout, notification
@@ -26,7 +25,7 @@ Live-verified 2026-12-10 (single 1080p output, scale 1).
   sources return nothing under `hide_if_missing` unless muted;
   `notifications.*` sources/modules likewise when the count is 0.
   New `keyboard.layout` source binding.
-- **`[bar] supersample`** (1–4, default 1): bar buffers are rasterized
+- **`[bar] supersample`** (1-4, default 1): bar buffers are rasterized
   at `output_scale × supersample` and the viewport shrinks them to
   logical size, so edges anti-alias on 1x displays without any SVG
   renderer. Hitboxes are normalized back to the unsupersampled scale

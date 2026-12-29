@@ -20,7 +20,7 @@ Slice=session.slice
 # Deliberately NOT set: MemoryDenyWriteExecute, SystemCallFilter,
 # SystemCallArchitectures, RestrictAddressFamilies, RestrictSUIDSGID,
 # NoNewPrivileges. They persist across execve, and hyprrust launches user
-# applications (launcher, module actions) — verified killers of launched
+# applications (launcher, module actions) - verified killers of launched
 # apps: NoNewPrivileges, SystemCallArchitectures, RestrictAddressFamilies
 # (AF_UNIX-only breaks every app that opens a TCP socket), SystemCallFilter.
 LockPersonality=yes

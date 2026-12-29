@@ -22,7 +22,7 @@ handoffs that a shell actually needs at cutover.
   password (masked, raw-case typing) and join via
   `AddAndActivateConnection` with hand-rolled `a{sa{sv}}` encoding.
   Dict wire layout matches libdbus/GDBus (length excludes
-  post-length padding; empty dict = 8 zero bytes) — captured from
+  post-length padding; empty dict = 8 zero bytes) - captured from
   gdbus on the wire after a malformed dict dropped the bus connection.
 - AP security from `Flags` bits (current NM has no `WPAFlags`).
 

@@ -482,7 +482,7 @@ fn engine_switch(target: &Path, outputs: &[String], generation: u64) {
             }
         }
     }
-    // Dead-pid fallback resurrects a crashed launch — but never a
+    // Dead-pid fallback resurrects a crashed launch - but never a
     // launch the stop phase just killed on purpose at the user's
     // newer static pick (stale check again: the stop phase above
     // can take seconds, long enough for the choice to change).
@@ -503,7 +503,7 @@ pub(crate) fn engine_launch_command(target: &Path, outputs: &[String]) -> String
     let unit = player_units(kind)[0];
     // Without a screen specification the WE build creates no layer
     // surface at all (verified live): scene argv carries an
-    // explicit `--screen-root … --bg …` per output. mpvpaper argv
+    // explicit `--screen-root ... --bg ...` per output. mpvpaper argv
     // names one output or ALL.
     let engine_args = player_argv(kind, target, outputs)
         .iter()

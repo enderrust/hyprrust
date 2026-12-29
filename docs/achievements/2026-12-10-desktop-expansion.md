@@ -11,14 +11,14 @@ See CHANGELOG.md "Unreleased" for the user-facing list.
   extensions, pixmap arrays), demand-driven bus startup.
 - **Hyprland:** submap + keyboard-layout tracking/modules,
   per-monitor workspace maps feeding per-output workspace pills.
-- **Outputs:** `Vec<BarSurface>` — every `wl_output` gets its own
+- **Outputs:** `Vec<BarSurface>` - every `wl_output` gets its own
   bar/buffer/layout/hover; stable output ids survive hotplug;
   config `bar.outputs` filter; integer HiDPI via buffer scale with
   geometry scaled at measure time.
 - **D-Bus features:** notification server (own name, tracked entries,
   expiry, `NotificationClosed`, monitor fallback), MPRIS media +
   `media:*` actions, NetworkManager network module, SNI tray host
-  (IconPixmap, activate/scroll) — all signal-driven, no polling.
+  (IconPixmap, activate/scroll) - all signal-driven, no polling.
 - **Brightness** from sysfs backlight; **audio** via libpulse on one
   worker thread (started only with an `audio` module).
 

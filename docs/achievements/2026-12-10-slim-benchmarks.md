@@ -12,7 +12,7 @@
 
 Runtime libs now linked directly: `libpulse.so.0`, `libfreetype.so.6`,
 `libharfbuzz.so.0` (all standard on desktop systems). HarfBuzz gotcha
-found by probe: use `hb_ft_font_create_referenced` — the two-arg
+found by probe: use `hb_ft_font_create_referenced` - the two-arg
 `hb_ft_font_create` destroy callback crashes on destroy.
 
 ## Limits tightened

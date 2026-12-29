@@ -77,7 +77,7 @@ pub(crate) enum WallKind {
 
 /// One chooser entry. For animated entries `path` is the workshop
 /// directory and `preview` its preview image (often .gif, which the
-/// thumbnail decoder cannot read — those show a placeholder).
+/// thumbnail decoder cannot read - those show a placeholder).
 #[derive(Clone, Debug)]
 pub(crate) struct WallpaperEntry {
     pub(crate) path: std::path::PathBuf,
@@ -616,7 +616,7 @@ fn exif_orientation(data: &[u8]) -> Option<u16> {
     None
 }
 
-/// Applies an EXIF orientation (1–8) to stored RGBA pixels, returning
+/// Applies an EXIF orientation (1-8) to stored RGBA pixels, returning
 /// the visual pixels and dimensions.
 fn apply_orientation(rgba: Vec<u8>, w: u32, h: u32, orientation: u16) -> (u32, u32, Vec<u8>) {
     if !(2..=8).contains(&orientation) || w == 0 || h == 0 {
@@ -644,7 +644,7 @@ fn apply_orientation(rgba: Vec<u8>, w: u32, h: u32, orientation: u16) -> (u32, u
 }
 
 /// Cheap validity probe for config validation: PNG signature + IHDR
-/// dimensions, or JPEG headers via zune — no full decode. Enforces
+/// dimensions, or JPEG headers via zune - no full decode. Enforces
 /// the same pixel cap as loading.
 pub(crate) fn probe_image(path: &Path) -> Result<(), String> {
     let mut file =

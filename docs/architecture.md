@@ -1,12 +1,10 @@
-# Hyprrust — Architecture Notes
+# Hyprrust - Architecture Notes
 
 > **Status (2026-12-11):** Historical design notes, written before the
 > implementation. Much of it was realized differently: the crate is a
 > single binary (not `hyprrust-core/-runtime/-render/-ui/-platform`),
 > rendering is hand-written pixels + FreeType/HarfBuzz FFI (not
-> tiny-skia candidates), and features marked MVP/deferred there —
-> launcher, tray menus, control center, multi-output, vertical bars —
-> have shipped. Read it as design rationale, not current fact.
+> tiny-skia candidates), and features marked MVP/deferred there - > launcher, tray menus, control center, multi-output, vertical bars - > have shipped. Read it as design rationale, not current fact.
 > **Decision labels:** **Direction** = agreed design intent; **Proposal** = recommended but not locked; **Open** = requires later investigation or prototype.
 > Architecture choices should be validated with small prototypes and real measurements before they become implementation commitments.
 
@@ -280,9 +278,9 @@ Do not implement a plugin manager or marketplace early. Native extensions would 
 
 The initial model should have three distinct parts:
 
-1. **Widget manifest** — stable identity, name, version, description, and declared compatibility.
-2. **Widget definition** — a declarative component tree describing the UI and its layout.
-3. **Runtime bindings and actions** — narrowly defined connections between UI properties, typed state, events, and supported operations.
+1. **Widget manifest** - stable identity, name, version, description, and declared compatibility.
+2. **Widget definition** - a declarative component tree describing the UI and its layout.
+3. **Runtime bindings and actions** - narrowly defined connections between UI properties, typed state, events, and supported operations.
 
 The main configuration continues to decide whether a widget instance is enabled and where it is placed. A widget definition describes what that widget presents; it must not independently start services or own platform connections.
 
@@ -640,7 +638,7 @@ tick, metrics sample, render, font scan) exceeding `n` ms.
   decoded and fill-cropped synchronously (bounded: 32 MiB file, 12 MP),
   then only the cropped frame per output is retained.
 - **Hyprland resync queries**: rename/create/monitor events and socket
-  reconnects trigger `workspace_status()` — up to six short IPC queries,
+  reconnects trigger `workspace_status()` - up to six short IPC queries,
   each with a 250 ms read timeout. Rare (user-driven events only).
 - **Fallback polling when the Hyprland event socket is unavailable**:
   `workspace_status()` retry every 500 ms (documented in `hypr.rs`); each

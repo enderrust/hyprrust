@@ -25,7 +25,7 @@ pub(crate) fn decode_rgba_limited(
 
 /// Cover-crop decode straight to target-sized BGRA (the wallpaper
 /// path): rows are unfiltered and expanded one at a time, sampling
-/// only the covered columns — no full-image intermediate copies
+/// only the covered columns - no full-image intermediate copies
 /// beyond the inflated raw buffer. Pixel selection matches
 /// `wallpaper::fill_crop` exactly.
 #[allow(clippy::too_many_arguments)]

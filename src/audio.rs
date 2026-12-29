@@ -1,5 +1,5 @@
 //! Audio volume via libpulse on one worker thread (covers PipeWire's
-//! `pipewire-pulse`). Hand-written FFI over `libc` — no binding crate:
+//! `pipewire-pulse`). Hand-written FFI over `libc` - no binding crate:
 //! the dozen entry points below are the whole surface we use. The
 //! thread owns the mainloop/context; the event loop reads snapshots
 //! from the shared `AudioInfo` and sends `AudioCmd`s. Started only
@@ -454,7 +454,7 @@ unsafe fn run(shared: Arc<Mutex<AudioInfo>>, rx: mpsc::Receiver<AudioCmd>, mut m
         if connected && refresh_needed.load(Ordering::Relaxed) && !server_asked {
             // Subscription refresh: also re-ask sink/source info, or
             // external volume/mute changes (fn keys, other apps) never
-            // reach the snapshot — the by-name guards below would
+            // reach the snapshot - the by-name guards below would
             // otherwise see the same name and skip.
             sink_asked_for = None;
             source_asked_for = None;

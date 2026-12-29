@@ -4,7 +4,7 @@
 
 ## 1. Purpose and project scope
 
-Hyprrust is a Rust-based, lightweight desktop shell/bar for Wayland, initially focused on Hyprland. The initial product is a useful, reliable bar—not a complete desktop environment or an all-features shell.
+Hyprrust is a Rust-based, lightweight desktop shell/bar for Wayland, initially focused on Hyprland. The initial product is a useful, reliable bar - not a complete desktop environment or an all-features shell.
 
 The project should grow from a small, testable foundation into a configurable shell with built-in features, user widgets, reusable layouts/themes, integrations, and additional surfaces as they become justified.
 
@@ -95,7 +95,7 @@ Rules: widgets do not directly talk to Hyprland IPC; UI components do not collec
 
 ## 5. Proposed workspace organization
 
-Logical target only—not a mandate to create every crate or directory at the start.
+Logical target only - not a mandate to create every crate or directory at the start.
 
 ```
 hyprrust/
@@ -156,7 +156,7 @@ Features/services follow resource-aware states:
 Resources have explicit owners and lifetimes. Tasks are owned and cancellable. Subscriptions are removed. Timers are stopped. Surfaces and buffers are released. Shutdown should be orderly and dependency-aware.
 
 ### Shared services
-A shared service starts when its first consumer requires it, is reused by additional consumers, and shuts down when its final consumer releases it—unless a documented independent requirement keeps it active. A service must not be duplicated per widget.
+A shared service starts when its first consumer requires it, is reused by additional consumers, and shuts down when its final consumer releases it - unless a documented independent requirement keeps it active. A service must not be duplicated per widget.
 
 The exact activation mechanism (leases, reference counts, dependency graph, or another design) is open for prototype.
 
@@ -256,7 +256,7 @@ click_action = "open-calendar"
 ```
 
 ### Layouts and themes
-Reusable layouts may be referenced by bars, popups and panels; shared composition should not duplicate state. Layout primitives can include containers, spacing, padding, alignment, constraints and responsive behavior as the system matures—do not overbuild the initial engine.
+Reusable layouts may be referenced by bars, popups and panels; shared composition should not duplicate state. Layout primitives can include containers, spacing, padding, alignment, constraints and responsive behavior as the system matures - do not overbuild the initial engine.
 
 Theme layering proposal: system defaults -> active theme -> surface styles -> local widget overrides. Tokens may cover colors, opacity, borders, radius, spacing, typography, icons, density, shadows/blur where supported, states and animation. Keep inheritance simple (at most one parent initially).
 
@@ -466,4 +466,4 @@ Prototypes should be isolated, small, reversible, measurable, and discardable if
 
 ## 21. Recommended next phase
 
-The planning architecture is consolidated. Next, move into **technical prototypes and dependency evaluation**, not full implementation yet. Prioritize the highest-risk foundations—Wayland surface/event loop, rendering/text, and resource/lifecycle behavior—with tiny throwaway experiments and measurements. Select dependencies only after the prototypes answer the key questions. Then begin M0/M1 with a validated foundation.
+The planning architecture is consolidated. Next, move into **technical prototypes and dependency evaluation**, not full implementation yet. Prioritize the highest-risk foundations - Wayland surface/event loop, rendering/text, and resource/lifecycle behavior - with tiny throwaway experiments and measurements. Select dependencies only after the prototypes answer the key questions. Then begin M0/M1 with a validated foundation.
