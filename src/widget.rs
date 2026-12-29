@@ -28,9 +28,8 @@ use crate::config::{Color, ModuleConfig, ModuleKind, RenderKind, StateRule, Zone
 pub(crate) struct WidgetFile {
     // Accepted for documentation/validation; expansion re-reads the
     // section from the raw text in theme::expand_merged.
-    #[serde(default)]
-    #[allow(dead_code)]
-    vars: HashMap<String, toml::Value>,
+    #[serde(rename = "vars", default)]
+    _vars: HashMap<String, toml::Value>,
     #[serde(rename = "row", default)]
     rows: Vec<WidgetRow>,
 }
