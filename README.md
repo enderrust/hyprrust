@@ -1,6 +1,6 @@
 # Hyprrust (skeleton edition)
 
-A stdin-driven Wayland status bar — lemonbar for Wayland. It reads lines on
+A stdin-driven Wayland status bar - lemonbar for Wayland. It reads lines on
 stdin and draws them. No config file, no D-Bus, no threads, no metrics
 sampling: your producer owns all state, this only renders.
 
@@ -30,8 +30,8 @@ Each line replaces the whole bar. `%l`, `%c`, and `%r` (or the lemonbar
 spellings `%{l}`, `%{c}`, `%{r}`) switch to the left/center/right segment;
 `%%` is a literal percent. Lines longer than 64 KiB are discarded.
 
-- `%{F#rrggbb}` — foreground for following text (`%{F-}` = default `-F`)
-- `%{B#rrggbb}` — background behind following text (`%{B-}` = bar background)
+- `%{F#rrggbb}` - foreground for following text (`%{F-}` = default `-F`)
+- `%{B#rrggbb}` - background behind following text (`%{B-}` = bar background)
 - `#RGB`, `#RRGGBB`, and `#AARRGGBB` (alpha first) colors are accepted.
   Other `%{...}` forms are parsed and ignored. There are no clickable
   areas. Control and bidi/zero-width characters from the producer are
@@ -69,7 +69,7 @@ and either `ARGB8888` or `XRGB8888` shared memory.
 ## Limitations (by design)
 
 - Top edge only, one surface. No clicks, no keyboard.
-- No config file, no live reload — restart with new flags.
+- No config file, no live reload - restart with new flags.
 - Full-width bars reserve the bar height plus top margin as an exclusive
   zone; fixed-width bars reserve nothing (a corner anchor cannot reserve).
 - HiDPI is handled via the compositor's buffer scale; fractional scaling

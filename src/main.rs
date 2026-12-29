@@ -2,7 +2,7 @@
 //!
 //! Lemonbar for Wayland. Read lines on stdin, draw them. No config
 //! file, no D-Bus, no threads, no metrics, no popups: the producer
-//! owns all state, this only renders. Wilful minimalism — the full
+//! owns all state, this only renders. Wilful minimalism - the full
 //! shell lives on the `shell` branch.
 //!
 //! Line protocol (lemonbar subset):
